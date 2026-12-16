@@ -1,0 +1,304 @@
+{
+  "entities": {
+    "user": {
+      "title": "User",
+      "description": "Pullman Zamzam Makkah HSE staff and management user account",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier for the user account"
+        },
+        "loginId": {
+          "type": "string",
+          "description": "Employee badge or login ID number"
+        },
+        "username": {
+          "type": "string",
+          "description": "System username for login"
+        },
+        "email": {
+          "type": "string",
+          "description": "Personal or corporate email address"
+        },
+        "pin": {
+          "type": "string",
+          "description": "Salted hashed credential"
+        },
+        "name": {
+          "type": "string",
+          "description": "Full staff member name"
+        },
+        "nameAr": {
+          "type": "string",
+          "description": "Arabic script name"
+        },
+        "nameEn": {
+          "type": "string",
+          "description": "English transliterated name"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "manager",
+            "deputy_manager",
+            "lead_supervisor",
+            "supervisor",
+            "safety_monitor",
+            "officer"
+          ],
+          "description": "Staff role within HSE hierarchy"
+        },
+        "department": {
+          "type": "string",
+          "description": "Hospitality or HSE department"
+        },
+        "assignedShift": {
+          "type": "string",
+          "enum": ["morning", "evening", "night"],
+          "description": "Primary assigned operational shift"
+        },
+        "defaultShift": {
+          "type": "string",
+          "enum": ["morning", "evening", "night"],
+          "description": "Default shift alias synced alongside assignedShift"
+        },
+        "shiftFrom": {
+          "type": "string",
+          "description": "Shift start hour in HH:MM 24h format"
+        },
+        "shiftTo": {
+          "type": "string",
+          "description": "Shift end hour in HH:MM 24h format"
+        },
+        "shiftHours": {
+          "type": "object",
+          "description": "Shift start and end hours pair { from, to }"
+        },
+        "weeklyRestDays": {
+          "type": "array",
+          "description": "Up to two weekly rest days (WeekdayKey values)"
+        },
+        "isCore": {
+          "type": "boolean",
+          "description": "Whether this is a core default seed account"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation timestamp in ISO-8601"
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last modification timestamp in ISO-8601"
+        }
+      },
+      "required": ["id", "loginId", "name", "role", "pin"]
+    },
+    "settings": {
+      "title": "SystemSettings",
+      "description": "Global hotel floors list, customizable quick-select hotel areas/locations, deleted user tombstones, and schema metadata",
+      "type": "object",
+      "properties": {
+        "floors": { "type": "array" },
+        "hotelAreas": { "type": "array" },
+        "deletedUserIds": { "type": "array" },
+        "deletedRecordIds": { "type": "array" },
+        "referenceCounters": { "type": "object" },
+        "seeded": { "type": "boolean" },
+        "schemaVersion": { "type": "number" },
+        "formTemplatesVersion": { "type": "string" },
+        "formTemplatesUpdatedAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["updatedAt"]
+    },
+    "daily_inspection_axes": {
+      "title": "DailyInspectionAxes",
+      "description": "Customizable Daily HSE Report inspection axes managed by Supervisors, Senior Supervisors, Deputy Manager, Safety Manager (3569), and Technical Support (0000)",
+      "type": "object",
+      "properties": {
+        "axes": { "type": "array" },
+        "updatedAt": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["axes", "updatedAt"]
+    },
+    "shift_handover": {
+      "title": "ShiftHandover",
+      "description": "Strictly two-party shift and equipment custody handover between Sender and Designated Receiver",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "shift": { "type": "string", "enum": ["morning", "evening", "night"] },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "receiverId": { "type": "string" },
+        "receiverName": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending_receiver", "confirmed"] },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "date", "shift", "senderId", "receiverId", "status"]
+    },
+    "performance_alert": {
+      "title": "PerformanceAlert",
+      "description": "Manager-initiated disciplinary/performance notice or automated monthly non-compliance alert with acknowledgement tracking",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetLoginId": { "type": "string" },
+        "targetUserName": { "type": "string" },
+        "targetUserRole": { "type": "string" },
+        "category": {
+          "type": "string",
+          "enum": [
+            "task_followup",
+            "safety_violation",
+            "attendance_punctuality",
+            "reporting_handover",
+            "custom"
+          ]
+        },
+        "customCategoryLabel": { "type": "string" },
+        "severity": { "type": "string", "enum": ["first_notice", "formal_warning"] },
+        "source": { "type": "string", "enum": ["manager_manual", "system_auto"] },
+        "incidentDate": { "type": "string" },
+        "evaluationMonth": { "type": "string" },
+        "titleAr": { "type": "string" },
+        "titleEn": { "type": "string" },
+        "description": { "type": "string" },
+        "issuedById": { "type": "string" },
+        "issuedByName": { "type": "string" },
+        "issuedAt": { "type": "string" },
+        "updatedAt": { "type": "string" },
+        "acknowledgedAt": { "type": "string" },
+        "acknowledgedById": { "type": "string" },
+        "acknowledgedByName": { "type": "string" },
+        "complianceScoreAtIssue": { "type": "number" }
+      },
+      "required": [
+        "id",
+        "targetUserId",
+        "targetUserName",
+        "category",
+        "severity",
+        "source",
+        "incidentDate",
+        "description",
+        "issuedById",
+        "issuedByName",
+        "issuedAt"
+      ]
+    },
+    "notification": {
+      "title": "HseNotification",
+      "description": "Targeted recipient-scoped HSE notification (global broadcast strictly restricted to critical medical emergencies)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "recipientIds": { "type": "array" },
+        "isGlobalEmergency": { "type": "boolean" },
+        "targetRole": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetUserIds": { "type": "array" },
+        "targetRoute": { "type": "string" },
+        "reportId": { "type": "string" },
+        "medicalCaseId": { "type": "string" },
+        "performanceAlertId": { "type": "string" },
+        "priority": { "type": "string", "enum": ["urgent", "normal"] },
+        "titleAr": { "type": "string" },
+        "titleEn": { "type": "string" },
+        "bodyAr": { "type": "string" },
+        "bodyEn": { "type": "string" },
+        "read": { "type": "boolean" },
+        "readByUserIds": { "type": "array" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "titleAr", "read", "createdAt"]
+    },
+    "form_template": {
+      "title": "FormTemplate",
+      "description": "Dynamic form track, sub-category, checklist group, or dropdown option template synced across INC-, RPT-, DLY-, and INSP- tracks",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "trackId": { "type": "string", "enum": ["inc", "rpt", "dly", "insp"] },
+        "sharedTrackIds": { "type": "array" },
+        "kind": {
+          "type": "string",
+          "enum": ["track_meta", "subcategory", "checklist_group", "dropdown_group"]
+        },
+        "sectionKey": { "type": "string", "maxLength": 80 },
+        "titleAr": { "type": "string", "maxLength": 200 },
+        "descriptionAr": { "type": "string", "maxLength": 600 },
+        "order": { "type": "number" },
+        "active": { "type": "boolean" },
+        "items": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedById": { "type": "string", "maxLength": 64 },
+        "updatedByName": { "type": "string", "maxLength": 160 }
+      },
+      "required": [
+        "id",
+        "trackId",
+        "kind",
+        "titleAr",
+        "order",
+        "active",
+        "items",
+        "updatedAt",
+        "updatedById",
+        "updatedByName"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "user",
+      "description": "Registered employee and staff records (all 6 roles)"
+    },
+    "/reports/{reportId}": {
+      "description": "HSE reports, incidents, and floor inspections (media stored in Firebase Storage)"
+    },
+    "/tasks/{taskId}": {
+      "description": "Executive directives and field safety tasks"
+    },
+    "/notifications/{notifId}": {
+      "schema": "notification",
+      "description": "Targeted recipient-scoped system notifications queried server-side by recipientIds or isGlobalEmergency with limit(20)"
+    },
+    "/shift_attendances/{recordId}": {
+      "description": "Shift attendance records"
+    },
+    "/shift_handovers/{handoverId}": {
+      "schema": "shift_handover",
+      "description": "Strictly two-party Shift & Equipment Handover records"
+    },
+    "/supervisor_daily_reports/{reportId}": {
+      "description": "Consolidated 24-hour 3-shift (Morning + Evening + Night) daily operational HSE reports with two-stage approval and official digital stamps"
+    },
+    "/medical_cases/{caseId}": {
+      "description": "Medical & emergency cases with Duty Manager canvas signatures stored in Firebase Storage"
+    },
+    "/performance_alerts/{alertId}": {
+      "schema": "performance_alert",
+      "description": "Manager-initiated disciplinary notices and automated monthly performance non-compliance alerts"
+    },
+    "/system/settings": {
+      "schema": "settings",
+      "description": "Shared hotel floors directory, quick-select areas, and deletion tombstones"
+    },
+    "/system/daily_inspection_axes": {
+      "schema": "daily_inspection_axes",
+      "description": "Dedicated settings document storing Daily HSE Report inspection axes synced live across all devices"
+    },
+    "/form_templates/{templateId}": {
+      "schema": "form_template",
+      "description": "Global dynamic form templates, sub-categories, checklist items, and dropdown options with order and trackId across INC-, RPT-, DLY-, and INSP- tracks"
+    }
+  }
+}

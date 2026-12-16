@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <title>فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية</title>
+    <meta
+      name="description"
+      content="نظام إدارة السلامة والصحة المهنية والعمليات الوقائية لفندق بولمان زمزم مكة."
+    />
+    <meta name="theme-color" content="#3B443B" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta
+      name="apple-mobile-web-app-title"
+      content="السلامة مكة"
+    />
+    <link rel="manifest" href="/manifest.json?v=3" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg?v=3" />
+    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=3" />
+    <link rel="shortcut icon" href="/favicon.ico?v=3" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png?v=3" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
+    <meta
+      property="og:title"
+      content="فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية"
+    />
+    <meta
+      property="og:description"
+      content="نظام إدارة السلامة والصحة المهنية والعمليات الوقائية لفندق بولمان زمزم مكة."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      /* Suppress and safely handle Vite HMR WebSocket connection attempts in the AI Studio preview environment */
+      (function () {
+        if (typeof window === 'undefined') return;
+
+        // Catch unhandled promise rejections originating from Vite WebSocket close/disconnect
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event && event.reason;
+          var msg = (reason && (reason.message || reason.stack || String(reason))) || '';
+          if (
+            msg.indexOf('WebSocket') !== -1 ||
+            msg.indexOf('ws://') !== -1 ||
+            msg.indexOf('wss://') !== -1 ||
+            msg.indexOf('@vite/client') !== -1 ||
+            msg.indexOf('closed without opened') !== -1
+          ) {
+            event.preventDefault();
+            if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+          }
+        });
+
+        // Catch window errors originating from Vite client WebSocket
+        window.addEventListener('error', function (event) {
+          var msg = (event && (event.message || '')) || '';
+          var file = (event && (event.filename || '')) || '';
+          if (
+            msg.indexOf('WebSocket') !== -1 ||
+            file.indexOf('@vite/client') !== -1 ||
+            msg.indexOf('closed without opened') !== -1
+          ) {
+            event.preventDefault();
+            if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+          }
+        });
+
+        // Gracefully handle "vite-hmr" WebSocket connections in sandboxed / iframe environments
+        var NativeWebSocket = window.WebSocket;
+        if (!NativeWebSocket) return;
+
+        window.WebSocket = function (url, protocols) {
+          var isViteHmr = false;
+          if (
+            protocols === 'vite-hmr' ||
+            (Array.isArray(protocols) && protocols.indexOf('vite-hmr') !== -1)
+          ) {
+            isViteHmr = true;
+          }
+          if (
+            !isViteHmr &&
+            typeof url === 'string' &&
+            url.indexOf('token=') !== -1 &&
+            url.indexOf('vite') !== -1
+          ) {
+            isViteHmr = true;
+          }
+
+          if (isViteHmr) {
+            var listeners = {};
+            var dummy = {
+              readyState: 1, // OPEN
+              OPEN: 1,
+              CLOSED: 3,
+              CLOSING: 2,
+              CONNECTING: 0,
+              url: url,
+              protocol: 'vite-hmr',
+              extensions: '',
+              bufferedAmount: 0,
+              binaryType: 'blob',
+              addEventListener: function (type, listener) {
+                if (!listeners[type]) listeners[type] = [];
+                listeners[type].push(listener);
+                if (type === 'open') {
+                  setTimeout(function () {
+                    try {
+                      listener({ type: 'open' });
+                    } catch (e) {}
+                  }, 0);
+                }
+              },
+              removeEventListener: function (type, listener) {
+                if (!listeners[type]) return;
+                listeners[type] = listeners[type].filter(function (l) {
+                  return l !== listener;
+                });
+              },
+              dispatchEvent: function () {
+                return true;
+              },
+              send: function () {},
+              close: function () {
+                this.readyState = 3;
+                var closeListeners = listeners['close'] || [];
+                closeListeners.forEach(function (l) {
+                  try {
+                    l({ type: 'close', wasClean: true, code: 1000 });
+                  } catch (e) {}
+                });
+              },
+            };
+            return dummy;
+          }
+
+          return new NativeWebSocket(url, protocols);
+        };
+        window.WebSocket.prototype = NativeWebSocket.prototype;
+        window.WebSocket.CONNECTING = NativeWebSocket.CONNECTING;
+        window.WebSocket.OPEN = NativeWebSocket.OPEN;
+        window.WebSocket.CLOSING = NativeWebSocket.CLOSING;
+        window.WebSocket.CLOSED = NativeWebSocket.CLOSED;
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Aref+Ruqaa:wght@400;700&family=Cairo:wght@400;500;600;700;800&family=Dancing+Script:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#F4F6F4] text-[#242B25] antialiased min-h-screen selection:bg-[#4ADE80]/40 selection:text-[#1B241D]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Pullman Zamzam Makkah HSE",
+  "description": "نظام إدارة السلامة والصحة المهنية والعمليات الوقائية لفندق بولمان زمزم مكة | Pullman Zamzam Makkah Health, Safety \u0026 Environment Management System.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

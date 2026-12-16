@@ -1,0 +1,9093 @@
+import { CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AutomatedDispatchModal } from './components/AutomatedDispatchModal';
+import { DailyInspectionAxesModal } from './components/DailyInspectionAxesModal';
+import { EmailAccountModal } from './components/EmailAccountModal';
+import { DailyAttendancePromptModal } from './components/DailyAttendancePromptModal';
+import { EmailSendConfirmModal } from './components/EmailSendConfirmModal';
+import { EmployeeProfileModal } from './components/EmployeeProfileModal';
+import { HotelAreasManagerModal } from './components/HotelAreasManagerModal';
+import { DEFAULT_DAILY_INSPECTION_AXES } from './constants';
+import { KpiShareModal } from './components/KpiShareModal';
+import {
+  LoginScreen,
+  type AdminUnlockResult,
+  type LoginAttemptResult,
+} from './components/LoginScreen';
+import { NotificationsModal } from './components/NotificationsModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { buildOfficialStamp } from './components/OfficialDigitalStamp';
+import { PerformanceAlertsModal } from './components/PerformanceAlertsModal';
+import { PhotoLightboxModal } from './components/PhotoLightboxModal';
+import { PrintDailyReportSheet } from './components/PrintDailyReportSheet';
+import { PrintEmployeePerformanceSheet } from './components/PrintEmployeePerformanceSheet';
+import { PrintKpiSheet } from './components/PrintKpiSheet';
+import { PrintMedicalCaseSheet } from './components/PrintMedicalCaseSheet';
+import { PrintReportSheet } from './components/PrintReportSheet';
+import { PrintShiftAttendanceSheet } from './components/PrintShiftAttendanceSheet';
+import { PrintShiftHandoverSheet } from './components/PrintShiftHandoverSheet';
+import { ReportDetailModal } from './components/ReportDetailModal';
+import { type NavRouteItem, Sidebar } from './components/Sidebar';
+import {
+  SuperAdminDeleteConfirmModal,
+  SuperAdminEditModal,
+  type SuperAdminRecordTarget,
+} from './components/SuperAdminRecordModals';
+import { TopBar } from './components/TopBar';
+import { WhatsAppShareModal } from './components/WhatsAppShareModal';
+import { getLocalizedUserName, getRoleLabel, getShiftLabel, t } from './i18n';
+import {
+  GmailAuthExpiredError,
+  buildReportEmailDraft,
+  sendGmailMessage,
+} from './services/gmailService';
+import {
+  clearMemoryGoogleSession,
+  connectGoogleAccount,
+  getMemoryAccessToken,
+  getMemoryGoogleSession,
+  initGoogleAuthListener,
+} from './services/googleAuth';
+import { firestoreUpgradeUrl } from './services/firebaseApp';
+import {
+  acknowledgePerformanceAlertInFirestore,
+  allocateSequentialReferenceId,
+  batchApproveRecordsInFirestore,
+  batchPurgeMonthlyArchiveInFirestore,
+  clearAllNotificationsInFirestore,
+  deleteLinkedNotificationsFromFirestore,
+  deleteMedicalCaseFromFirestore,
+  deleteNotificationFromFirestore,
+  deletePerformanceAlertFromFirestore,
+  deleteReportFromFirestore,
+  deleteShiftAttendanceEntryFromFirestore,
+  deleteShiftAttendanceFromFirestore,
+  deleteShiftHandoverFromFirestore,
+  deleteSupervisorDailyReportFromFirestore,
+  deleteTaskFromFirestore,
+  deleteUserFromFirestore,
+  factoryResetAllCloudAndLocalData,
+  findDailyReportByDateInFirestore,
+  findUserInFirestoreByIdentifier,
+  getDeletedNotificationIds,
+  isDailyReportDateDeleted,
+  isWriteQuotaExhausted,
+  loadAuthUsersFromFirestore,
+  loadStateFromFirestore,
+  markDailyReportDateDeletedLocally,
+  markNotificationIdsDeleted,
+  markNotificationsReadInFirestore,
+  mergeStates,
+  onQuotaStateChange,
+  recordAutoLoginCheckInToFirestore,
+  resetQuotaCircuitBreaker,
+  saveAutoTaskConfigToFirestore,
+  saveDailyInspectionAxesToFirestore,
+  saveHotelAreasToFirestore,
+  saveMedicalCaseToFirestore,
+  saveNotificationsToFirestore,
+  savePerformanceAlertToFirestore,
+  saveReportToFirestore,
+  loadDropdownOptionsConfigFromFirestore,
+  saveDropdownOptionsConfigToFirestore,
+  saveShiftAttendanceToFirestore,
+  saveShiftHandoverToFirestore,
+  saveSingleUserToFirestore,
+  saveStateToFirestore,
+  confirmTaskAssigneeInFirestore,
+  saveSupervisorDailyReportToFirestore,
+  saveTaskToFirestore,
+  subscribeToDailyInspectionAxes,
+  subscribeToMedicalCases,
+  subscribeToNotifications,
+  subscribeToPerformanceAlerts,
+  subscribeToReports,
+  subscribeToShiftAttendances,
+  subscribeToShiftHandovers,
+  subscribeToSupervisorDailyReports,
+  subscribeToSystemSettings,
+  subscribeToTasks,
+  syncLocalWithRemote,
+  testFirestoreConnection,
+  transferShiftAttendanceEntryInFirestore,
+  unmarkDailyReportDateDeletedInFirestore,
+  unmarkDailyReportDateDeletedLocally,
+  updateDailyReportLockInFirestore,
+  updateMedicalCaseInFirestore,
+  updateReportInFirestore,
+  updateReportLockInFirestore,
+  updateShiftAttendanceInFirestore,
+  updateShiftAttendanceLockInFirestore,
+  updateShiftHandoverInFirestore,
+  updateSupervisorDailyReportInFirestore,
+  updateTaskInFirestore,
+  type FirestoreWriteResult,
+} from './services/firestoreSync';
+import {
+  buildDeletedUserSet,
+  buildTaskAssigneeTokens,
+  clearLegacyWindowBackup,
+  exportStateBackupJson,
+  isProtectedCoreUser,
+  isProtectedSystemAccount,
+  isTaskAssignedToUser,
+  isUserDeleted,
+  loadActiveSessionUserId,
+  loadPersistedState,
+  normalizeCredentialInput,
+  normalizeInput,
+  parseBackupJson,
+  persistState,
+  PRIMARY_CORE_MANAGER_BADGE,
+  PRIMARY_CORE_MANAGER_ID,
+  purgeLegacyLocalOperationalCache,
+  refreshCoreLoginAccess,
+  resolveTaskAssigneeUserIds,
+  saveActiveSessionUserId,
+  saveActiveSessionUserProfile,
+  SUPPORT_CORE_USER_ID,
+} from './storage';
+import {
+  initAudioUnlockListeners,
+  playMedicalAlertChime,
+  showDeviceNotification,
+} from './utils/alertSound';
+import { compileDailyUnifiedReportFromRecords } from './utils/dailyReportAutoCompiler';
+import {
+  getDefaultDropdownOptionsConfig,
+  loadCachedDropdownOptionsConfig,
+  sanitizeDropdownOptionsConfig,
+  saveCachedDropdownOptionsConfig,
+} from './utils/dropdownOptionsConfig';
+import { getDefaultInspectionTemplatesConfig } from './utils/inspectionTemplatesConfig';
+import {
+  allocateLocalInvestigationId,
+  getDefaultReportBuilderConfig,
+} from './utils/reportBuilderConfig';
+import {
+  type AutoDistributionAssignment,
+  type AutoTaskConfig,
+  getDefaultAutoTaskConfig,
+  loadCachedAutoTaskConfig,
+  sanitizeAutoTaskConfig,
+  saveCachedAutoTaskConfig,
+} from './utils/autoTaskDistributor';
+import { buildKpiShareText } from './utils/kpiExport';
+import type { KpiSummary } from './utils/kpiMetrics';
+import {
+  SHIFT_SCHEDULE_BY_TYPE,
+  formatMakkahTimestamp,
+  getEmployeeAssignedShift,
+  getMakkahCurrentYear,
+  getMakkahDateParts,
+  getMakkahTodayDateStr,
+  getMakkahYesterdayIsoDate,
+  getOperationalDateForShift,
+  getStandardShiftWindow,
+  hasPassedMakkahMorningCutoff,
+  isEmployeeOnWeeklyRestDay,
+  normalizeWeeklyRestDays,
+  processAutoAttendance,
+} from './utils/makkahTime';
+import {
+  buildTargetedRecipientIds,
+  findSupervisorByName,
+  getUserNotificationQueryTokens,
+  pickRotatingManagerApprovalAppreciation,
+  resolveActiveShiftSupervisors,
+  resolveManagementApprovalRecipientTokens,
+  resolveSafetyManagerRecipientTokens,
+} from './utils/motivationalMessages';
+import { downloadReportAsHtml } from './utils/reportExport';
+import {
+  buildAutoArabicShiftSummary,
+  computeWholeHourCheckout,
+  getDefaultShiftHours,
+  getMedicalActionLabel,
+  getMedicalCaseTypeLabel,
+  getPriorityLabelOfficial,
+} from './utils/whatsappTemplates';
+import { hashCredential, isValidEmailAddress } from './utils/security';
+import {
+  isManagerTier,
+  isSupervisorTier,
+  type CloudSyncStatus,
+  type DailyInspectionAxis,
+  type DropdownOptionsConfig,
+  type EmailDraft,
+  type GoogleAccountSession,
+  type HotelAreaOption,
+  type HseNotification,
+  type HseReport,
+  type HseState,
+  type HseTask,
+  type InspectionTemplatesConfig,
+  type MedicalCase,
+  type OfficialApprovalStamp,
+  type PerformanceAlert,
+  type ReportBuilderConfig,
+  type ReportCategory,
+  type ReportUpdateLogEntry,
+  type RouteId,
+  type SeverityLevel,
+  type ShiftAttendanceEntry,
+  type ShiftAttendanceRecord,
+  type ShiftHandoverRecord,
+  type ShiftType,
+  type SupervisorDailyReport,
+  type ToastMessage,
+  type UnifiedWorkflowPayload,
+  type UserAccount,
+  type UserRole,
+  type WeekdayKey,
+  type WorkflowStatus,
+} from './types';
+import {
+  buildAttendancePromptKey,
+  computeAttendanceSummary,
+  hasConfirmedAttendanceForToday,
+  matchesAttendanceEntryUser,
+  shouldPromptAttendance,
+} from './utils/attendanceHelpers';
+import type {
+  AutoNonComplianceCandidate,
+  EmployeeMonthlyEvaluation,
+} from './utils/employeePerformanceMetrics';
+import {
+  isDailyReportPurgeable,
+  isFieldReportPurgeable,
+  isInspectionPurgeable,
+  isMedicalCasePurgeable,
+  isShiftAttendancePurgeable,
+  type MonthlyArchiveDataset,
+} from './utils/monthlyArchiveExport';
+import {
+  canAccessIncidentInvestigation,
+  canAutoCheckInUser,
+  canConfirmHandoverReceipt,
+  canEditEmployeeShiftSchedule,
+  canEditOrDeleteShiftRosterEntry,
+  canManageDailyAxes,
+  canManageHotelAreas,
+  canManagePerformanceAlerts,
+  canManageRecords,
+  canManageShiftRoster,
+  canUnlockApprovedRecord,
+  getOperationalStaffUsers,
+  getVisibleStaffUsers,
+  isControlRoomRole,
+  isExclusiveSafetyManager,
+  isIncidentInvestigationReport,
+  isQaTestAccount,
+  isRecordLockedAfterApproval,
+  isSafetyManagerAccount,
+  isSupportAccount,
+  isSystemAdmin,
+  isTechSupport,
+  matchesEmployeeIdentifier,
+  SUPPORT_BADGE_ID,
+} from './utils/permissions';
+import {
+  buildAggregatedCompletionNotes,
+  buildInitialAssigneeConfirmations,
+  findMatchingConfirmationKey,
+  getCanonicalAssigneeKey,
+  getTaskConfirmationProgress,
+  isTaskOpenForUser,
+  resolveTaskAssigneeEntries,
+} from './utils/taskConfirmations';
+import {
+  buildAutomatedBilingualDispatchMessage,
+  getActionStatusLabel,
+  getExecutingPartyLabel,
+  resolveReportCardMetadata,
+} from './utils/unifiedWorkflow';
+import { DailyReportsView } from './views/DailyReportsView';
+import { DashboardView } from './views/DashboardView';
+import { EmployeePerformanceView } from './views/EmployeePerformanceView';
+import { FieldReportsView } from './views/FieldReportsView';
+import {
+  FinalReportsView,
+  type FinalReportApprovalFilter,
+} from './views/FinalReportsView';
+import { FloorsDirectoryView } from './views/FloorsDirectoryView';
+import {
+  type IncidentInvestigationSubmitPayload,
+  IncidentInvestigationView,
+} from './views/IncidentInvestigationView';
+import { InspectionsView } from './views/InspectionsView';
+import { KpiView } from './views/KpiView';
+import { MedicalCasesView } from './views/MedicalCasesView';
+import { OversightView } from './views/OversightView';
+import { ReportsArchiveView } from './views/ReportsArchiveView';
+import {
+  buildShiftAttendanceDocId,
+  getLocalTodayIsoDate,
+  getMakkahCurrentHHMM,
+  ShiftAttendanceView,
+} from './views/ShiftAttendanceView';
+import { ShiftHandoverView } from './views/ShiftHandoverView';
+import {
+  getDailyReportEffectiveStage,
+  isDailyReportPendingSupervisorReview,
+} from './views/SupervisorDailyReportView';
+import { SupervisorReviewView } from './views/SupervisorReviewView';
+import {
+  type PrefilledDirective,
+  type TaskStatusFilter,
+  type TaskUpsertPayload,
+  TasksView,
+} from './views/TasksView';
+import { UsersManagementView } from './views/UsersManagementView';
+
+export default function App() {
+  const initialStateRef = useRef<HseState | null>(null);
+  if (!initialStateRef.current) {
+    initialStateRef.current = loadPersistedState();
+  }
+
+  const [state, setState] = useState<HseState>(() => initialStateRef.current!);
+  const stateRef = useRef<HseState>(state);
+  stateRef.current = state;
+
+  const [activeUserId, setActiveUserId] = useState<string | null>(() => {
+    const savedId = loadActiveSessionUserId();
+    if (!savedId) return null;
+    return initialStateRef.current!.users.some((u) => u.id === savedId)
+      ? savedId
+      : null;
+  });
+
+  const [activeRoute, setActiveRoute] = useState<RouteId>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [useDrawerMode, setUseDrawerMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const hasTouch =
+      'ontouchstart' in window ||
+      (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+    return window.innerWidth < 1366 || hasTouch;
+  });
+
+  useEffect(() => {
+    const syncDrawerMode = () => {
+      const hasTouch =
+        'ontouchstart' in window ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0);
+      const nextDrawer = window.innerWidth < 1366 || hasTouch;
+      setUseDrawerMode(nextDrawer);
+      if (!nextDrawer) {
+        setMobileMenuOpen(false);
+      }
+    };
+    syncDrawerMode();
+    window.addEventListener('resize', syncDrawerMode);
+    window.addEventListener('orientationchange', syncDrawerMode);
+    return () => {
+      window.removeEventListener('resize', syncDrawerMode);
+      window.removeEventListener('orientationchange', syncDrawerMode);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [activeRoute]);
+  const [inspectedReportId, setInspectedReportId] = useState<string | null>(
+    null
+  );
+  const [printingReportId, setPrintingReportId] = useState<string | null>(null);
+  const [printingMedicalCase, setPrintingMedicalCase] =
+    useState<MedicalCase | null>(null);
+  const [printingDailyReport, setPrintingDailyReport] =
+    useState<SupervisorDailyReport | null>(null);
+  const [printingShiftHandover, setPrintingShiftHandover] =
+    useState<ShiftHandoverRecord | null>(null);
+  const [printingShiftAttendance, setPrintingShiftAttendance] =
+    useState<ShiftAttendanceRecord | null>(null);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [openedUnreadNotifications, setOpenedUnreadNotifications] = useState<
+    HseNotification[]
+  >([]);
+  const [isClearingNotifications, setIsClearingNotifications] = useState(false);
+  const [deletingNotificationId, setDeletingNotificationId] = useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = useState<string | null>(null);
+  const [preselectedFloor, setPreselectedFloor] = useState<string | null>(null);
+  const [prefilledDirective, setPrefilledDirective] =
+    useState<PrefilledDirective | null>(null);
+  const [pendingTasksFilter, setPendingTasksFilter] =
+    useState<TaskStatusFilter | null>(null);
+  const [pendingFinalReportsFilter, setPendingFinalReportsFilter] =
+    useState<FinalReportApprovalFilter | null>(null);
+  const [hotelAreasModalOpen, setHotelAreasModalOpen] = useState(false);
+  const [dailyAxesModalOpen, setDailyAxesModalOpen] = useState(false);
+  const [savingDailyAxes, setSavingDailyAxes] = useState(false);
+  const [reportBuilderConfig] = useState<ReportBuilderConfig>(() =>
+    getDefaultReportBuilderConfig()
+  );
+  const [inspectionTemplatesConfig] = useState<InspectionTemplatesConfig>(() =>
+    getDefaultInspectionTemplatesConfig()
+  );
+  const [dropdownOptionsConfig, setDropdownOptionsConfig] =
+    useState<DropdownOptionsConfig>(
+      () =>
+        loadCachedDropdownOptionsConfig() || getDefaultDropdownOptionsConfig()
+    );
+  const [autoTaskConfig, setAutoTaskConfig] = useState<AutoTaskConfig>(
+    () => loadCachedAutoTaskConfig() || getDefaultAutoTaskConfig()
+  );
+  const [attendanceConfirmBanner, setAttendanceConfirmBanner] = useState<{
+    shift: ShiftType;
+    checkInTime: string;
+    date: string;
+  } | null>(null);
+  const [dailyAttendancePromptOpen, setDailyAttendancePromptOpen] =
+    useState(false);
+  const [submittingDailyCheckIn, setSubmittingDailyCheckIn] = useState(false);
+  const [attendanceLoadedForUserId, setAttendanceLoadedForUserId] = useState<
+    string | null
+  >(null);
+  const [handledAttendancePromptKeys, setHandledAttendancePromptKeys] =
+    useState<Record<string, 'skipped' | 'checked_in'>>({});
+  const [isDailyAutoCompileReady, setIsDailyAutoCompileReady] = useState(false);
+  const loadedOperationalCollectionsRef = useRef<Set<string>>(new Set());
+  const autoCompileInFlightDatesRef = useRef<Set<string>>(new Set());
+  const autoCompileCheckedDatesRef = useRef<Set<string>>(new Set());
+  const [performanceAlertModalState, setPerformanceAlertModalState] = useState<{
+    open: boolean;
+    targetUserId?: string;
+    evaluationMonth?: string;
+    autoCandidate?: AutoNonComplianceCandidate | null;
+  }>({ open: false });
+  const [printingEmployeeEval, setPrintingEmployeeEval] =
+    useState<EmployeeMonthlyEvaluation | null>(null);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [googleSession, setGoogleSession] = useState<GoogleAccountSession | null>(
+    () => getMemoryGoogleSession()
+  );
+  const [hasActiveGmailToken, setHasActiveGmailToken] = useState<boolean>(() =>
+    Boolean(getMemoryAccessToken())
+  );
+  const [emailAccountOpen, setEmailAccountOpen] = useState(false);
+  const [emailConnecting, setEmailConnecting] = useState(false);
+  const [emailAccountError, setEmailAccountError] = useState<string | null>(null);
+  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
+  const [emailSending, setEmailSending] = useState(false);
+  const [emailSendError, setEmailSendError] = useState<string | null>(null);
+  const [whatsappReport, setWhatsappReport] = useState<HseReport | null>(null);
+  const [dispatchedReport, setDispatchedReport] = useState<HseReport | null>(null);
+  const [printingKpi, setPrintingKpi] = useState<KpiSummary | null>(null);
+  const [sharingKpi, setSharingKpi] = useState<KpiSummary | null>(null);
+
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('syncing');
+  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
+  const [lastSyncedTime, setLastSyncedTime] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState<boolean>(() =>
+    isWriteQuotaExhausted()
+  );
+  const [quotaBannerDismissed, setQuotaBannerDismissed] = useState<boolean>(false);
+  const quotaToastShownRef = useRef<boolean>(false);
+  const [liveMedicalAlert, setLiveMedicalAlert] = useState<MedicalCase | null>(null);
+  const [highlightedMedicalCaseId, setHighlightedMedicalCaseId] = useState<
+    string | null
+  >(null);
+  const [adminEditTarget, setAdminEditTarget] =
+    useState<SuperAdminRecordTarget | null>(null);
+  const [adminDeleteTarget, setAdminDeleteTarget] =
+    useState<SuperAdminRecordTarget | null>(null);
+  const [adminActionBusy, setAdminActionBusy] = useState<boolean>(false);
+  const [adminActionError, setAdminActionError] = useState<string | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState<boolean>(false);
+  const knownMedicalCaseIdsRef = useRef<Set<string>>(new Set());
+  const medicalSnapshotReadyRef = useRef<boolean>(false);
+  const knownNotificationIdsRef = useRef<Set<string>>(new Set());
+  const notificationsSnapshotReadyRef = useRef<boolean>(false);
+
+  const [previewRole, setPreviewRole] = useState<UserRole | null>(null);
+  const [qaTestMode, setQaTestMode] = useState<'supervisor' | 'officer'>('supervisor');
+
+  const loggedInUser: UserAccount | null = useMemo(
+    () => state.users.find((u) => u.id === activeUserId) || null,
+    [state.users, activeUserId]
+  );
+
+  const isSupportSession = useMemo(
+    () => isSupportAccount(loggedInUser),
+    [loggedInUser]
+  );
+  const isQaSession = useMemo(
+    () => isQaTestAccount(loggedInUser),
+    [loggedInUser]
+  );
+  const isPreviewMode = Boolean(isSupportSession && previewRole);
+
+  const activeUser: UserAccount | null = useMemo(() => {
+    if (!loggedInUser) return null;
+    if (isQaSession) {
+      return {
+        ...loggedInUser,
+        role: qaTestMode,
+        roles: [qaTestMode],
+      };
+    }
+    if (!isSupportSession || !previewRole) return loggedInUser;
+    return {
+      ...loggedInUser,
+      id: `preview-${previewRole}`,
+      loginId:
+        previewRole === 'manager'
+          ? '3569'
+          : `PRV-${previewRole.toUpperCase()}`,
+      username: `preview_${previewRole}`,
+      name: getRoleLabel('ar', previewRole),
+      nameAr: getRoleLabel('ar', previewRole),
+      nameEn: getRoleLabel('en', previewRole),
+      role: previewRole,
+      roles: [previewRole],
+    };
+  }, [loggedInUser, isQaSession, qaTestMode, isSupportSession, previewRole]);
+
+  // Global Super-Admin Edit & Delete permission: strictly Technical Support (0000) & Safety Manager (3569)
+  const canManageAllRecords = useMemo(
+    () => canManageRecords(activeUser),
+    [activeUser]
+  );
+
+  // Exclusive Safety Manager final approval & batch stamping privilege (STRICTLY 3569 / manager only; blocked for 0000, 9999, preview mode, supervisors, officers)
+  const canStampOfficialManagerApproval = useMemo(
+    () =>
+      Boolean(
+        activeUser &&
+          !isSupportSession &&
+          !isQaSession &&
+          !isPreviewMode &&
+          isExclusiveSafetyManager(activeUser, isPreviewMode)
+      ),
+    [activeUser, isSupportSession, isQaSession, isPreviewMode]
+  );
+
+  // Exclusive Monthly Archive & Safe Purge access: strictly Safety Manager (3569 / محمد العصيمي) and Technical Support (0000), never preview or 9999
+  const canAccessMonthlyArchive = useMemo(
+    () =>
+      Boolean(
+        activeUser &&
+          !isQaSession &&
+          !isPreviewMode &&
+          (isExclusiveSafetyManager(activeUser, isPreviewMode) ||
+            isSupportAccount(activeUser))
+      ),
+    [activeUser, isQaSession, isPreviewMode]
+  );
+
+  const effectiveDailyInspectionAxes = useMemo<DailyInspectionAxis[]>(() => {
+    return state.dailyInspectionAxes && state.dailyInspectionAxes.length > 0
+      ? state.dailyInspectionAxes
+      : DEFAULT_DAILY_INSPECTION_AXES;
+  }, [state.dailyInspectionAxes]);
+
+  // Operational staff excludes hidden Technical Support (0000) for Attendance, Tasks, Handovers, Dashboard/KPI
+  const operationalUsers = useMemo(
+    () => getOperationalStaffUsers(state.users),
+    [state.users]
+  );
+
+  // Visible staff hides Technical Support (0000) from everyone EXCEPT Safety Manager (3569) and Technical Support (0000)
+  const visibleUsers = useMemo(
+    () => getVisibleStaffUsers(state.users, activeUser),
+    [state.users, activeUser]
+  );
+
+  const pushToast = useCallback(
+    (message: string, variant: ToastMessage['variant'] = 'info') => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      setToasts((prev) => [...prev, { id, message, variant }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((item) => item.id !== id));
+      }, 3400);
+    },
+    []
+  );
+
+  const markCloudSynced = useCallback(() => {
+    setCloudSyncStatus('synced');
+    setLastSyncedTime(
+      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    );
+  }, []);
+
+  useEffect(() => {
+    return onQuotaStateChange((exhausted) => {
+      setQuotaExceeded(exhausted);
+      if (exhausted) {
+        setQuotaBannerDismissed(false);
+        setCloudSyncStatus('quota');
+      }
+    });
+  }, []);
+
+  const trackCloudWrite = useCallback(
+    async (
+      writePromise: Promise<FirestoreWriteResult>,
+      notifyOnFailure = true
+    ): Promise<FirestoreWriteResult> => {
+      if (isWriteQuotaExhausted()) {
+        setCloudSyncStatus('quota');
+        return {
+          ok: false,
+          mode: 'offline',
+          quotaExceeded: true,
+          error: 'Firestore daily write quota exceeded',
+        };
+      }
+      setCloudSyncStatus('syncing');
+      try {
+        const res = await writePromise;
+        if (res.ok) {
+          quotaToastShownRef.current = false;
+          markCloudSynced();
+        } else if (res.quotaExceeded) {
+          setCloudSyncStatus('quota');
+          if (notifyOnFailure && !quotaToastShownRef.current) {
+            quotaToastShownRef.current = true;
+            const isAr = stateRef.current.lang !== 'en';
+            pushToast(
+              isAr
+                ? 'تم بلوغ الحد اليومي للكتابة في Firestore المجاني. تُحفظ التغييرات مؤقتاً محلياً حتى يتجدد الحد منتصف الليل (بتوقيت المحيط الهادئ) أو تتم الترقية.'
+                : 'Firestore free daily write quota reached. Changes stay in local memory until quota resets at midnight Pacific or the plan is upgraded.',
+              'warning'
+            );
+          }
+        } else {
+          setCloudSyncStatus('error');
+          if (notifyOnFailure) {
+            const isAr = stateRef.current.lang !== 'en';
+            pushToast(
+              isAr
+                ? `تعذر الحفظ في Cloud Firestore حالياً: ${res.error || 'تحقق من الاتصال أو قواعد Firestore'}`
+                : `Cloud Firestore write failed: ${res.error || 'Check network or Firestore rules'}`,
+              'warning'
+            );
+          }
+        }
+        return res;
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        setCloudSyncStatus('error');
+        if (notifyOnFailure) {
+          const isAr = stateRef.current.lang !== 'en';
+          pushToast(
+            isAr
+              ? `تعذر الحفظ في Cloud Firestore حالياً: ${errorMsg}`
+              : `Cloud Firestore write failed: ${errorMsg}`,
+            'warning'
+          );
+        }
+        return { ok: false, mode: 'offline', error: errorMsg };
+      }
+    },
+    [markCloudSynced, pushToast]
+  );
+
+  // In-memory state updater (Cloud Firestore is the single source of truth; no operational localStorage)
+  const updateLocalState = useCallback(
+    (updater: (prev: HseState) => HseState): HseState => {
+      const next = updater(stateRef.current);
+      const saved = persistState(next, true);
+      stateRef.current = saved;
+      setState(saved);
+      return saved;
+    },
+    []
+  );
+
+  // One-time read on page load / login (ZERO onSnapshot listeners, ZERO setInterval, ZERO background writes)
+  useEffect(() => {
+    let isActive = true;
+
+    // Purge any legacy localStorage operational keys so deleted cloud items never resurface
+    purgeLegacyLocalOperationalCache();
+
+    // Before login: validate Firestore connectivity and fetch registered user directory once
+    if (!activeUserId) {
+      const runPreLoginSync = async () => {
+        setIsSyncingCloud(true);
+        setCloudSyncStatus('syncing');
+        try {
+          void testFirestoreConnection();
+          const res = await loadAuthUsersFromFirestore();
+          if (!isActive) return;
+          if (!res) {
+            setCloudSyncStatus('offline');
+            return;
+          }
+          if (res.quotaExceeded) {
+            setCloudSyncStatus('quota');
+            return;
+          }
+          if (res.users.length > 0 || res.deletedUserIds.length > 0) {
+            setState((prev) => {
+              const combinedDeleted = Array.from(
+                new Set([
+                  ...(prev.deletedUserIds || []),
+                  ...(res.deletedUserIds || []),
+                ])
+              );
+              const deletedSet = buildDeletedUserSet(combinedDeleted);
+              const merged = mergeStates(prev, {
+                ...prev,
+                users: res.users.length > 0 ? res.users : prev.users,
+                deletedUserIds: combinedDeleted,
+              });
+              const cleaned: HseState = {
+                ...merged,
+                deletedUserIds: combinedDeleted,
+                users: merged.users.filter((u) => !isUserDeleted(u, deletedSet)),
+              };
+              const saved = persistState(cleaned, true);
+              stateRef.current = saved;
+              return saved;
+            });
+          }
+          markCloudSynced();
+        } catch {
+          if (isActive) {
+            setCloudSyncStatus(isWriteQuotaExhausted() ? 'quota' : 'offline');
+          }
+        } finally {
+          if (isActive) {
+            setIsSyncingCloud(false);
+          }
+        }
+      };
+
+      void runPreLoginSync();
+      return () => {
+        isActive = false;
+      };
+    }
+
+    // Authenticated session: fetch ONLY the user directory & tombstones once on login
+    // (operational collections hydrate once via the bounded real-time listeners below,
+    // eliminating duplicate Firestore reads and preventing iPad UI freeze).
+    const runInitialAuthenticatedSync = async () => {
+      setIsSyncingCloud(true);
+      setCloudSyncStatus('syncing');
+      setDailyAttendancePromptOpen(false);
+      try {
+        const res = await loadAuthUsersFromFirestore();
+        if (!isActive) return;
+        if (!res) {
+          setCloudSyncStatus('offline');
+          return;
+        }
+        if (res.quotaExceeded) {
+          setCloudSyncStatus('quota');
+          return;
+        }
+        if (res.users.length > 0 || res.deletedUserIds.length > 0) {
+          setState((prev) => {
+            const combinedDeleted = Array.from(
+              new Set([
+                ...(prev.deletedUserIds || []),
+                ...(res.deletedUserIds || []),
+              ])
+            );
+            const deletedSet = buildDeletedUserSet(combinedDeleted);
+            const merged = mergeStates(prev, {
+              ...prev,
+              users: res.users.length > 0 ? res.users : prev.users,
+              deletedUserIds: combinedDeleted,
+            });
+            const cleaned: HseState = {
+              ...merged,
+              deletedUserIds: combinedDeleted,
+              users: merged.users.filter((u) => !isUserDeleted(u, deletedSet)),
+            };
+            const saved = persistState(cleaned, true);
+            stateRef.current = saved;
+            return saved;
+          });
+        }
+        markCloudSynced();
+      } catch {
+        if (isActive) {
+          setCloudSyncStatus(isWriteQuotaExhausted() ? 'quota' : 'error');
+        }
+      } finally {
+        if (isActive) {
+          setIsSyncingCloud(false);
+        }
+      }
+    };
+
+    void runInitialAuthenticatedSync();
+
+    return () => {
+      isActive = false;
+    };
+  }, [activeUserId, markCloudSynced]);
+
+  // Real-time Cloud Firestore listeners for Medical Cases, Notifications, Tasks, and Shift Handovers.
+  // Bounded with limit(), read-only inside snapshot callbacks, and cleaned up on unmount.
+  useEffect(() => {
+    if (!activeUserId) {
+      medicalSnapshotReadyRef.current = false;
+      knownMedicalCaseIdsRef.current = new Set();
+      notificationsSnapshotReadyRef.current = false;
+      knownNotificationIdsRef.current = new Set();
+      setLiveMedicalAlert(null);
+      setAttendanceLoadedForUserId(null);
+      setDailyAttendancePromptOpen(false);
+      return;
+    }
+
+    let listenerActive = true;
+    setAttendanceLoadedForUserId(null);
+    medicalSnapshotReadyRef.current = false;
+    knownMedicalCaseIdsRef.current = new Set(
+      (stateRef.current.medicalCases || []).map((c) => c.id)
+    );
+    notificationsSnapshotReadyRef.current = false;
+    knownNotificationIdsRef.current = new Set(
+      (stateRef.current.notifications || []).map((n) => n.id)
+    );
+    loadedOperationalCollectionsRef.current.clear();
+    setIsDailyAutoCompileReady(false);
+
+    const markOperationalCollectionReady = (
+      col:
+        | 'medical'
+        | 'handovers'
+        | 'reports'
+        | 'attendances'
+        | 'dailyReports'
+        | 'settings'
+    ) => {
+      loadedOperationalCollectionsRef.current.add(col);
+      if (loadedOperationalCollectionsRef.current.size >= 6) {
+        setIsDailyAutoCompileReady(true);
+      }
+    };
+
+    initAudioUnlockListeners();
+
+    const matchesViewerNotification = (
+      n: HseNotification,
+      viewer: UserAccount
+    ): boolean => {
+      const isPerformanceAlert =
+        Boolean(n.performanceAlertId) ||
+        n.targetRoute === 'employee_performance' ||
+        n.id.startsWith('NTF-ALT');
+
+      if (isPerformanceAlert) {
+        if (canManagePerformanceAlerts(viewer)) return true;
+        if (n.id.startsWith('NTF-ALT-ACK')) return false;
+        const linkedAlert = n.performanceAlertId
+          ? (stateRef.current.performanceAlerts || []).find(
+              (a) => a.id === n.performanceAlertId
+            )
+          : undefined;
+        return matchesEmployeeIdentifier(
+          [
+            n.targetUserId,
+            ...(n.targetUserIds || []),
+            linkedAlert?.targetUserId,
+            linkedAlert?.targetLoginId,
+          ],
+          viewer
+        );
+      }
+
+      const isEmergencyOrMedical =
+        n.isGlobalEmergency === true ||
+        n.targetRoute === 'medical_cases' ||
+        Boolean(n.medicalCaseId) ||
+        n.id.startsWith('NTF-MED');
+
+      if (isEmergencyOrMedical) {
+        return true;
+      }
+
+      if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
+        return matchesEmployeeIdentifier(n.recipientIds, viewer);
+      }
+
+      if (
+        n.targetUserId ||
+        (Array.isArray(n.targetUserIds) && n.targetUserIds.length > 0)
+      ) {
+        return matchesEmployeeIdentifier(
+          [n.targetUserId, ...(n.targetUserIds || [])],
+          viewer
+        );
+      }
+
+      if (!n.targetRole) return true;
+
+      // Safety Manager (3569) & Technical Support (0000) receive all emergency medical alerts,
+      // critical reports, inspections, and leadership/supervisor notifications
+      if (isSystemAdmin(viewer)) {
+        if (
+          isEmergencyOrMedical ||
+          Boolean(n.reportId) ||
+          n.targetRole === 'manager' ||
+          n.targetRole === 'supervisor' ||
+          n.targetRoute === 'reports' ||
+          n.targetRoute === 'reports_archive' ||
+          n.targetRoute === 'inspections' ||
+          n.targetRoute === 'final_reports' ||
+          n.targetRoute === 'supervisor_review' ||
+          n.targetRoute === 'oversight' ||
+          n.targetRoute === 'supervisor_daily_report'
+        ) {
+          return true;
+        }
+      }
+
+      const viewerRoles =
+        viewer.roles && viewer.roles.length > 0 ? viewer.roles : [viewer.role];
+      if (n.targetRole === 'manager') {
+        return isSystemAdmin(viewer) || viewerRoles.some((r) => isManagerTier(r));
+      }
+      if (n.targetRole === 'supervisor') {
+        return viewerRoles.some((r) => isSupervisorTier(r));
+      }
+      return viewerRoles.includes(n.targetRole);
+    };
+
+    const isReadForViewer = (n: HseNotification, viewerId: string): boolean => {
+      if (n.read) return true;
+      return Boolean(
+        Array.isArray(n.readByUserIds) && n.readByUserIds.includes(viewerId)
+      );
+    };
+
+    const unsubMedical = subscribeToMedicalCases((remoteCases) => {
+      if (!medicalSnapshotReadyRef.current) {
+        remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
+        medicalSnapshotReadyRef.current = true;
+      } else {
+        const newlyArrived = remoteCases.filter(
+          (c) => !knownMedicalCaseIdsRef.current.has(c.id)
+        );
+        remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
+
+        if (newlyArrived.length > 0) {
+          const latest = newlyArrived[0];
+          playMedicalAlertChime('emergency');
+          setLiveMedicalAlert(latest);
+          const isAr = stateRef.current.lang === 'ar';
+          const caseTypeLabel = getMedicalCaseTypeLabel(
+            latest.medicalCaseType,
+            latest.medicalCaseTypeOther,
+            isAr ? 'ar' : 'en'
+          );
+          void showDeviceNotification(
+            isAr
+              ? `🚨 بلاغ حالة إسعافية طارئة (${latest.id})`
+              : `🚨 Emergency Medical Case (${latest.id})`,
+            isAr
+              ? `${caseTypeLabel} — المصاب: ${latest.patientName} | الطابق ${latest.floor}${
+                  latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
+                }`
+              : `${caseTypeLabel} — ${latest.patientName} | Floor ${latest.floor}${
+                  latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
+                }`,
+            `med-${latest.id}`
+          );
+        }
+      }
+
+      setState((prev) => {
+        const next: HseState = {
+          ...prev,
+          medicalCases: remoteCases,
+        };
+        stateRef.current = next;
+        return next;
+      });
+      markOperationalCollectionReady('medical');
+      markCloudSynced();
+    });
+
+    const activeRecipientTokens = activeUser
+      ? getUserNotificationQueryTokens(activeUser)
+      : [activeUserId];
+
+    const unsubNotifications = subscribeToNotifications(
+      activeRecipientTokens,
+      (remoteNotifs) => {
+        const deletedIds = getDeletedNotificationIds();
+        const filteredRemote = remoteNotifs.filter((n) => !deletedIds.has(n.id));
+        const activeRemoteIds = new Set(filteredRemote.map((n) => n.id));
+
+      if (!notificationsSnapshotReadyRef.current) {
+        filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
+        notificationsSnapshotReadyRef.current = true;
+      } else {
+        const currentViewer = stateRef.current.users.find(
+          (u) => u.id === activeUserId
+        );
+        const newlyArrivedForViewer = filteredRemote.filter((n) => {
+          if (knownNotificationIdsRef.current.has(n.id)) return false;
+          if (!currentViewer) return false;
+          if (isReadForViewer(n, currentViewer.id)) return false;
+          return matchesViewerNotification(n, currentViewer);
+        });
+        filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
+
+        if (newlyArrivedForViewer.length > 0) {
+          const first = newlyArrivedForViewer[0];
+          const isAttendanceNotif =
+            first.type === 'attendance' || first.id.startsWith('NTF-CHK');
+          const isPerformanceAlert =
+            Boolean(first.performanceAlertId) ||
+            first.targetRoute === 'employee_performance' ||
+            first.id.startsWith('NTF-ALT');
+          const isUrgent =
+            !isAttendanceNotif &&
+            !isPerformanceAlert &&
+            (first.priority === 'urgent' ||
+              first.targetRoute === 'medical_cases' ||
+              Boolean(first.medicalCaseId) ||
+              first.id.startsWith('NTF-MED'));
+          playMedicalAlertChime(isUrgent ? 'emergency' : 'standard');
+          const title =
+            stateRef.current.lang === 'ar' ? first.titleAr : first.titleEn;
+          const body =
+            stateRef.current.lang === 'ar' ? first.bodyAr : first.bodyEn;
+          pushToast(title, isUrgent ? 'warning' : 'info');
+          void showDeviceNotification(title, body, first.id);
+        }
+      }
+
+      setState((prev) => {
+        const prevMap = new Map(prev.notifications.map((n) => [n.id, n]));
+        const mergedMap = new Map<string, HseNotification>();
+        for (const n of filteredRemote) {
+          const prevItem = prevMap.get(n.id);
+          const mergedReadBy = Array.from(
+            new Set([
+              ...(Array.isArray(n.readByUserIds) ? n.readByUserIds : []),
+              ...(Array.isArray(prevItem?.readByUserIds)
+                ? prevItem!.readByUserIds
+                : []),
+            ])
+          );
+          mergedMap.set(n.id, {
+            ...n,
+            read: Boolean(n.read || prevItem?.read),
+            ...(mergedReadBy.length > 0 ? { readByUserIds: mergedReadBy } : {}),
+          });
+        }
+        const mergedList = Array.from(mergedMap.values()).sort(
+          (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+        );
+        const next: HseState = {
+          ...prev,
+          notifications: mergedList,
+        };
+        stateRef.current = next;
+        return next;
+      });
+
+      setOpenedUnreadNotifications((prev) =>
+        prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
+      );
+    });
+
+    const unsubTasks = subscribeToTasks((remoteTasks) => {
+      setState((prev) => {
+        const next: HseState = {
+          ...prev,
+          tasks: remoteTasks,
+        };
+        stateRef.current = next;
+        return next;
+      });
+      markCloudSynced();
+    });
+
+    const unsubHandovers = subscribeToShiftHandovers((remoteHandovers) => {
+      setState((prev) => {
+        const next: HseState = {
+          ...prev,
+          shiftHandovers: remoteHandovers,
+        };
+        stateRef.current = next;
+        return next;
+      });
+      markOperationalCollectionReady('handovers');
+      markCloudSynced();
+    });
+
+    const unsubReports = subscribeToReports((remoteReports) => {
+      setState((prev) => {
+        const next: HseState = {
+          ...prev,
+          reports: remoteReports,
+        };
+        stateRef.current = next;
+        return next;
+      });
+      markOperationalCollectionReady('reports');
+      markCloudSynced();
+    });
+
+    const unsubAttendances = subscribeToShiftAttendances(
+      (remoteAttendances) => {
+        if (!listenerActive) return;
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            shiftAttendances: remoteAttendances,
+          };
+          stateRef.current = next;
+          return next;
+        });
+        setAttendanceLoadedForUserId(activeUserId);
+        markOperationalCollectionReady('attendances');
+        markCloudSynced();
+      },
+      () => {
+        if (!listenerActive) return;
+        setAttendanceLoadedForUserId(activeUserId);
+      }
+    );
+
+    const unsubDailyReports = subscribeToSupervisorDailyReports(
+      (remoteDailyReports) => {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            supervisorDailyReports: remoteDailyReports,
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markOperationalCollectionReady('dailyReports');
+        markCloudSynced();
+      }
+    );
+
+    const unsubSettings = subscribeToSystemSettings((remoteSettings) => {
+      if (remoteSettings.hotelAreas || remoteSettings.floors) {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            ...(remoteSettings.hotelAreas
+              ? { hotelAreas: remoteSettings.hotelAreas }
+              : {}),
+            ...(remoteSettings.floors ? { floors: remoteSettings.floors } : {}),
+          };
+          stateRef.current = next;
+          return next;
+        });
+      }
+      if (remoteSettings.autoTaskConfig) {
+        setAutoTaskConfig(remoteSettings.autoTaskConfig);
+      }
+      markOperationalCollectionReady('settings');
+    });
+
+    // One-time getDoc read for Support-managed dropdown options (zero background listeners)
+    void loadDropdownOptionsConfigFromFirestore().then((remoteDropdowns) => {
+      if (remoteDropdowns) {
+        setDropdownOptionsConfig(remoteDropdowns);
+      }
+    });
+
+    const unsubDailyAxes = subscribeToDailyInspectionAxes((remoteAxes) => {
+      setState((prev) => {
+        const next: HseState = {
+          ...prev,
+          dailyInspectionAxes: remoteAxes,
+        };
+        stateRef.current = next;
+        return next;
+      });
+    });
+
+    const unsubPerformanceAlerts = subscribeToPerformanceAlerts(
+      (remoteAlerts) => {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            performanceAlerts: remoteAlerts,
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markCloudSynced();
+      }
+    );
+
+    return () => {
+      listenerActive = false;
+      unsubMedical();
+      unsubNotifications();
+      unsubTasks();
+      unsubHandovers();
+      unsubReports();
+      unsubAttendances();
+      unsubDailyReports();
+      unsubSettings();
+      unsubDailyAxes();
+      unsubPerformanceAlerts();
+    };
+  }, [
+    activeUserId,
+    activeUser?.loginId,
+    activeUser?.username,
+    markCloudSynced,
+    pushToast,
+  ]);
+
+  // Sync HTML dir/lang attributes with active language
+  useEffect(() => {
+    const isAr = state.lang !== 'en';
+    document.documentElement.lang = isAr ? 'ar' : 'en';
+    document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+  }, [state.lang]);
+
+  // Keep in-memory Google session & token state synced with Firebase Auth listener
+  useEffect(() => {
+    return initGoogleAuthListener((session, hasToken) => {
+      setGoogleSession(session);
+      setHasActiveGmailToken(hasToken);
+    });
+  }, []);
+
+  const handleTriggerCloudSync = useCallback(
+    async (showNotification = true) => {
+      if (isSyncingCloud) return;
+      resetQuotaCircuitBreaker();
+      quotaToastShownRef.current = false;
+      setIsSyncingCloud(true);
+      setCloudSyncStatus('syncing');
+      let finalStatus: CloudSyncStatus = 'synced';
+      try {
+        const res = await syncLocalWithRemote(
+          stateRef.current,
+          activeUserId || undefined
+        );
+        if (res.success) {
+          const saved = persistState(res.state, true);
+          stateRef.current = saved;
+          setState(saved);
+          finalStatus = 'synced';
+          setLastSyncedTime(
+            new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          );
+          if (showNotification) {
+            pushToast(
+              stateRef.current.lang === 'ar'
+                ? 'تم تحديث البيانات من Cloud Firestore بنجاح.'
+                : 'Refreshed latest records from Cloud Firestore.',
+              'success'
+            );
+          }
+        } else {
+          finalStatus = res.quotaExceeded ? 'quota' : 'error';
+          if (showNotification) {
+            pushToast(
+              stateRef.current.lang === 'ar'
+                ? res.quotaExceeded
+                  ? 'تم بلوغ الحد اليومي للكتابة في Firestore المجاني. يتجدد الحد تلقائياً منتصف الليل (بتوقيت المحيط الهادئ).'
+                  : `تنبيه المزامنة: ${res.error || 'تعذر الاتصال بقاعدة البيانات السحابية'}`
+                : res.quotaExceeded
+                  ? 'Firestore free daily quota limit reached. Quota resets daily at midnight Pacific time.'
+                  : `Sync notice: ${res.error || 'Failed to reach cloud database'}`,
+              'warning'
+            );
+          }
+        }
+      } catch (err) {
+        finalStatus = 'error';
+        if (showNotification) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          pushToast(
+            stateRef.current.lang === 'ar'
+              ? `فشل الاتصال بالسحابة: ${errMsg}`
+              : `Cloud sync error: ${errMsg}`,
+            'warning'
+          );
+        }
+      } finally {
+        setCloudSyncStatus(finalStatus);
+        setIsSyncingCloud(false);
+      }
+    },
+    [isSyncingCloud, activeUserId, pushToast]
+  );
+
+  const getOrCreateDeviceId = (): string => {
+    const key = 'pullman_hse_device_id_v1';
+    try {
+      const existing = window.localStorage.getItem(key);
+      if (existing && existing.length >= 12) return existing;
+      const bytes = new Uint8Array(12);
+      if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+        crypto.getRandomValues(bytes);
+      } else {
+        for (let i = 0; i < bytes.length; i += 1) {
+          bytes[i] = Math.floor(Math.random() * 256);
+        }
+      }
+      const created = Array.from(bytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      window.localStorage.setItem(key, created);
+      return created;
+    } catch {
+      return 'fallback-device-session';
+    }
+  };
+
+  const handleLogin = async (
+    rawIdentifier: string,
+    rawSecret: string
+  ): Promise<LoginAttemptResult> => {
+    const identifier = normalizeCredentialInput(rawIdentifier).toLowerCase();
+    const secret = normalizeCredentialInput(rawSecret);
+
+    if (!identifier || !secret) {
+      return {
+        error:
+          state.lang === 'ar'
+            ? 'يرجى إدخال اسم المستخدم أو الرقم الوظيفي وكلمة المرور.'
+            : 'Please enter your Username / Employee ID and Password / PIN.',
+      };
+    }
+
+    // Strictly READ-ONLY lookup from Cloud Firestore `users` collection first (ZERO Firestore writes on login),
+    // with automatic fallback to localStorage-cached user directory if cloud quota is throttled.
+    let candidateUser: UserAccount | undefined;
+    try {
+      const remoteLookup = await findUserInFirestoreByIdentifier(identifier);
+      if (remoteLookup.quotaExceeded) {
+        setCloudSyncStatus('quota');
+      } else {
+        const fetchedUsers = remoteLookup.allUsers?.length
+          ? remoteLookup.allUsers
+          : remoteLookup.user
+            ? [remoteLookup.user]
+            : [];
+        const fetchedDeleted = remoteLookup.deletedUserIds || [];
+
+        if (fetchedUsers.length > 0 || fetchedDeleted.length > 0) {
+          const combinedDeleted = Array.from(
+            new Set([
+              ...(stateRef.current.deletedUserIds || []),
+              ...fetchedDeleted,
+            ])
+          );
+          const deletedSet = buildDeletedUserSet(combinedDeleted);
+          const merged = mergeStates(stateRef.current, {
+            ...stateRef.current,
+            users: fetchedUsers.length > 0 ? fetchedUsers : stateRef.current.users,
+            deletedUserIds: combinedDeleted,
+          });
+          const cleaned: HseState = {
+            ...merged,
+            deletedUserIds: combinedDeleted,
+            users: merged.users.filter((u) => !isUserDeleted(u, deletedSet)),
+          };
+          const saved = persistState(cleaned, true);
+          stateRef.current = saved;
+          setState(saved);
+          markCloudSynced();
+        }
+
+        if (remoteLookup.user) {
+          candidateUser = remoteLookup.user;
+        }
+      }
+    } catch {
+      // Offline / throttled fallback to cached user directory below
+    }
+
+    if (!candidateUser) {
+      const deletedSet = buildDeletedUserSet(stateRef.current.deletedUserIds);
+      candidateUser = stateRef.current.users.find((u) => {
+        if (isUserDeleted(u, deletedSet)) return false;
+        const candidates = [u.loginId, u.username, u.email]
+          .map((field) => normalizeCredentialInput(field).toLowerCase())
+          .filter(Boolean);
+        return candidates.includes(identifier);
+      });
+    }
+
+    const deviceId = getOrCreateDeviceId();
+
+    // Strictly validate PIN on backend (/api/auth/verify-pin) — never fall back to client-side verification
+    try {
+      const res = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier,
+          pin: secret,
+          storedHash: candidateUser?.pin || '',
+          deviceId,
+        }),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as {
+        verified?: boolean;
+        valid?: boolean;
+        locked?: boolean;
+        lockoutUntil?: number;
+        lockRemainingMs?: number;
+        failedAttempts?: number;
+        maxAttempts?: number;
+        adminBypass?: boolean;
+      };
+
+      if (data.locked) {
+        return {
+          error:
+            state.lang === 'ar'
+              ? 'تم قفل تسجيل الدخول مؤقتاً لمدة 5 دقائق بسبب تكرار المحاولات الخاطئة.'
+              : 'Login temporarily locked for 5 minutes due to multiple failed attempts.',
+          locked: true,
+          lockoutUntil:
+            data.lockoutUntil ||
+            Date.now() + (data.lockRemainingMs || 5 * 60 * 1000),
+          failedAttempts: data.failedAttempts,
+          maxAttempts: data.maxAttempts || 5,
+          adminBypass: Boolean(data.adminBypass),
+        };
+      }
+
+      const verified = Boolean(res.ok && candidateUser && (data.verified ?? data.valid));
+      if (!verified || !candidateUser) {
+        return {
+          error:
+            state.lang === 'ar'
+              ? 'بيانات الدخول غير صحيحة. يرجى التحقق من الرقم الوظيفي أو البريد وكلمة المرور.'
+              : 'Invalid credentials. Please verify your Employee ID / Username / Email and Password / PIN.',
+          locked: false,
+          failedAttempts: data.failedAttempts,
+          maxAttempts: data.maxAttempts || 5,
+          adminBypass: Boolean(data.adminBypass),
+        };
+      }
+    } catch {
+      return {
+        error:
+          state.lang === 'ar'
+            ? 'تعذر الاتصال بخادم التحقق الأمني. يرجى المحاولة مرة أخرى.'
+            : 'Unable to reach security verification server. Please try again.',
+      };
+    }
+
+    // Store active session strictly in localStorage (ZERO Firestore writes on login)
+    setAttendanceLoadedForUserId(null);
+    setDailyAttendancePromptOpen(false);
+    setHandledAttendancePromptKeys({});
+    saveActiveSessionUserId(candidateUser.id);
+    saveActiveSessionUserProfile(candidateUser);
+    setActiveUserId(candidateUser.id);
+    setActiveRoute('dashboard');
+    pushToast(
+      state.lang === 'ar'
+        ? `مرحباً بك، ${candidateUser.name}`
+        : `Welcome, ${candidateUser.name}`,
+      'success'
+    );
+    return { error: null };
+  };
+
+  const handleAdminUnlock = async (
+    adminCode: string
+  ): Promise<AdminUnlockResult> => {
+    const cleanCode = normalizeInput(adminCode).toLowerCase();
+    const deviceId = getOrCreateDeviceId();
+    try {
+      const res = await fetch('/api/auth/admin-unlock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          adminId: cleanCode,
+          deviceId,
+        }),
+      });
+      if (res.ok) {
+        return { unlocked: true };
+      }
+      return {
+        unlocked: false,
+        error:
+          state.lang === 'ar'
+            ? 'الرمز غير مخوّل لفك الحظر. يُسمح فقط لمدير السلامة (3569) أو الدعم الفني (0000).'
+            : 'Unauthorized ID. Only Safety Manager (3569) or Support (0000) can unlock.',
+      };
+    } catch {
+      return {
+        unlocked: false,
+        error:
+          state.lang === 'ar'
+            ? 'تعذر الاتصال بخادم التحقق لفك الحظر. يرجى المحاولة مجدداً.'
+            : 'Unable to reach server to clear lockout. Please retry.',
+      };
+    }
+  };
+
+  const handleSignOut = () => {
+    saveActiveSessionUserId(null);
+    saveActiveSessionUserProfile(null);
+    setActiveUserId(null);
+    setPreviewRole(null);
+    setQaTestMode('supervisor');
+    setActiveRoute('dashboard');
+    setMobileMenuOpen(false);
+    setInspectedReportId(null);
+    setPrintingReportId(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setNotificationsOpen(false);
+    setLightboxPhoto(null);
+    setPreselectedFloor(null);
+    setPrefilledDirective(null);
+    setEmailAccountOpen(false);
+    setEmailAccountError(null);
+    setEmailDraft(null);
+    setEmailSendError(null);
+    setWhatsappReport(null);
+    setPrintingKpi(null);
+    setPrintingEmployeeEval(null);
+    setSharingKpi(null);
+    setAttendanceConfirmBanner(null);
+    setAttendanceLoadedForUserId(null);
+    setDailyAttendancePromptOpen(false);
+    setHandledAttendancePromptKeys({});
+    setPerformanceAlertModalState({ open: false });
+    void clearMemoryGoogleSession();
+    setGoogleSession(null);
+    setHasActiveGmailToken(false);
+  };
+
+  const handleForgotPasswordRequest = (rawIdentifier: string) => {
+    const candidate = normalizeInput(rawIdentifier).toLowerCase();
+    if (!candidate) return;
+    const matched = state.users.find((u) => {
+      const keys = [u.loginId, u.username, u.email]
+        .map((v) => normalizeInput(v).toLowerCase())
+        .filter(Boolean);
+      return keys.includes(candidate);
+    });
+    if (!matched) return;
+
+    const nowIso = new Date().toISOString();
+    const pwdRecipients = buildTargetedRecipientIds(stateRef.current.users, [
+      ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      SUPPORT_CORE_USER_ID,
+      SUPPORT_BADGE_ID,
+    ]);
+    const pwdNotif: HseNotification = {
+      id: `NTF-PWD-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'manager',
+      recipientIds: pwdRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'users',
+      titleAr: `طلب استعادة كلمة مرور: ${matched.loginId}`,
+      titleEn: `Password Reset Request: ${matched.loginId}`,
+      bodyAr: `طلب الموظف (${matched.name} — رقم الدخول: ${matched.loginId}) استعادة كلمة المرور المفقودة. افتح إدارة الحسابات لإصدار رمز مؤقت جديد.`,
+      bodyEn: `Employee (${matched.name} — Login ID: ${matched.loginId}) requested a password reset. Open Users Management to issue a temporary PIN.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      notifications: [pwdNotif, ...prev.notifications],
+    }));
+    void trackCloudWrite(
+      saveNotificationsToFirestore([pwdNotif], next, matched.id),
+      false
+    );
+  };
+
+  const handleResetCache = () => {
+    const refreshed = refreshCoreLoginAccess(stateRef.current);
+    stateRef.current = refreshed;
+    setState(refreshed);
+    setActiveUserId(null);
+    pushToast(
+      refreshed.lang === 'ar'
+        ? 'تم تحديث بيانات الدخول الأساسية بأمان مع الحفاظ على جميع التقارير والمهام.'
+        : 'Login access refreshed safely while preserving all reports and tasks.',
+      'success'
+    );
+  };
+
+  const handleGoogleLogin = async (): Promise<string | null> => {
+    setEmailConnecting(true);
+    try {
+      const { session } = await connectGoogleAccount(state.lang);
+      setGoogleSession(session);
+      setHasActiveGmailToken(Boolean(getMemoryAccessToken()));
+
+      // Fetch latest cloud state so newly registered accounts from other devices are immediately recognized
+      let currentUsers = stateRef.current.users;
+      try {
+        const remote = await loadStateFromFirestore();
+        if (remote && remote.users && remote.users.length > 0) {
+          const merged = mergeStates(stateRef.current, remote);
+          stateRef.current = merged;
+          setState(merged);
+          persistState(merged, true);
+          currentUsers = merged.users;
+        }
+      } catch {
+        // Fallback to local accounts if offline
+      }
+
+      const sessionEmail = session.email.toLowerCase().trim();
+      const matched = currentUsers.find(
+        (u) => normalizeInput(u.email).toLowerCase() === sessionEmail
+      );
+
+      if (!matched) {
+        return state.lang === 'ar'
+          ? `البريد (${session.email}) غير مرتبط بحساب موظف مسجل حالياً. يمكن لمدير السلامة إضافة حسابك وتعيين بريدك، أو يمكنك الدخول برقمك الوظيفي ثم ربط Google.`
+          : `Google email (${session.email}) is not linked to an employee account. Contact Safety Manager or sign in with your ID to link it.`;
+      }
+
+      setAttendanceLoadedForUserId(null);
+      setDailyAttendancePromptOpen(false);
+      setHandledAttendancePromptKeys({});
+      saveActiveSessionUserId(matched.id);
+      saveActiveSessionUserProfile(matched);
+      setActiveUserId(matched.id);
+      setActiveRoute('dashboard');
+      pushToast(
+        state.lang === 'ar'
+          ? `تم الدخول الموحد عبر Google بنجاح — مرحباً ${matched.name}`
+          : `Signed in via Google — Welcome, ${matched.name}`,
+        'success'
+      );
+      return null;
+    } catch (err: unknown) {
+      return err instanceof Error
+        ? err.message
+        : state.lang === 'ar'
+          ? 'تعذر تسجيل الدخول عبر Google.'
+          : 'Google sign-in failed.';
+    } finally {
+      setEmailConnecting(false);
+    }
+  };
+
+  const handleConnectAndLinkGmail = async () => {
+    if (!activeUser) return;
+    setEmailAccountError(null);
+    setEmailConnecting(true);
+    try {
+      const { session } = await connectGoogleAccount(state.lang);
+      setGoogleSession(session);
+      setHasActiveGmailToken(Boolean(getMemoryAccessToken()));
+
+      const clash = stateRef.current.users.some((other) => {
+        if (other.id === activeUser.id) return false;
+        const takenIds = [other.loginId, other.username, other.email]
+          .map((v) => normalizeInput(v).toLowerCase())
+          .filter(Boolean);
+        return takenIds.includes(session.email);
+      });
+
+      if (clash) {
+        setEmailAccountError(
+          state.lang === 'ar'
+            ? `البريد (${session.email}) مرتبط بالفعل بموظف آخر في النظام.`
+            : `Email (${session.email}) is already linked to another employee account.`
+        );
+        return;
+      }
+
+      const updatedUser: UserAccount = {
+        ...activeUser,
+        email: session.email,
+        updatedAt: new Date().toISOString(),
+      };
+      const next = updateLocalState((prev) => ({
+        ...prev,
+        users: prev.users.map((u) =>
+          u.id === activeUser.id ? updatedUser : u
+        ),
+      }));
+      void trackCloudWrite(
+        saveSingleUserToFirestore(updatedUser, next, activeUser.id)
+      );
+
+      pushToast(
+        state.lang === 'ar'
+          ? `تم ربط حسابك الشخصي بنجاح: ${session.email}`
+          : `Personal Gmail linked successfully: ${session.email}`,
+        'success'
+      );
+    } catch (err: unknown) {
+      setEmailAccountError(
+        err instanceof Error
+          ? err.message
+          : state.lang === 'ar'
+            ? 'تعذر ربط حساب Gmail.'
+            : 'Failed to link Gmail account.'
+      );
+    } finally {
+      setEmailConnecting(false);
+    }
+  };
+
+  const handleSavePersonalEmail = (rawEmail: string): string | null => {
+    if (!activeUser) {
+      return state.lang === 'ar'
+        ? 'يرجى تسجيل الدخول أولاً.'
+        : 'Please sign in first.';
+    }
+
+    const cleanEmail = normalizeInput(rawEmail).toLowerCase();
+
+    if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+      return state.lang === 'ar'
+        ? 'صيغة البريد الإلكتروني غير صحيحة (مثال: name@gmail.com).'
+        : 'Invalid email address format (e.g. name@gmail.com).';
+    }
+
+    if (cleanEmail) {
+      const clash = state.users.some((other) => {
+        if (other.id === activeUser.id) return false;
+        const takenIds = [other.loginId, other.username, other.email]
+          .map((v) => normalizeInput(v).toLowerCase())
+          .filter(Boolean);
+        return takenIds.includes(cleanEmail);
+      });
+
+      if (clash) {
+        return state.lang === 'ar'
+          ? `البريد (${cleanEmail}) مستخدم بالفعل لحساب موظف آخر.`
+          : `Email (${cleanEmail}) is already used by another employee account.`;
+      }
+    }
+
+    const updatedUser: UserAccount = {
+      ...activeUser,
+      email: cleanEmail,
+      updatedAt: new Date().toISOString(),
+    };
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === activeUser.id ? updatedUser : u
+      ),
+    }));
+    void trackCloudWrite(
+      saveSingleUserToFirestore(updatedUser, next, activeUser.id)
+    );
+
+    pushToast(
+      cleanEmail
+        ? state.lang === 'ar'
+          ? `تم حفظ البريد الشخصي (${cleanEmail}) بنجاح.`
+          : `Personal email (${cleanEmail}) saved.`
+        : state.lang === 'ar'
+          ? 'تمت إزالة البريد الإلكتروني من الحساب.'
+          : 'Personal email removed.',
+      'success'
+    );
+    return null;
+  };
+
+  const handleConnectGmailForSend = async () => {
+    setEmailSendError(null);
+    setEmailConnecting(true);
+    try {
+      const { session } = await connectGoogleAccount(state.lang);
+      setGoogleSession(session);
+      setHasActiveGmailToken(Boolean(getMemoryAccessToken()));
+
+      if (activeUser && !normalizeInput(activeUser.email)) {
+        const clash = stateRef.current.users.some(
+          (other) =>
+            other.id !== activeUser.id &&
+            normalizeInput(other.email).toLowerCase() === session.email
+        );
+        if (!clash) {
+          const updatedUser: UserAccount = {
+            ...activeUser,
+            email: session.email,
+            updatedAt: new Date().toISOString(),
+          };
+          const next = updateLocalState((prev) => ({
+            ...prev,
+            users: prev.users.map((u) =>
+              u.id === activeUser.id ? updatedUser : u
+            ),
+          }));
+          void trackCloudWrite(
+            saveSingleUserToFirestore(updatedUser, next, activeUser.id),
+            false
+          );
+        }
+      }
+    } catch (err: unknown) {
+      setEmailSendError(
+        err instanceof Error
+          ? err.message
+          : state.lang === 'ar'
+            ? 'تعذر الاتصال بـ Gmail.'
+            : 'Failed to connect Gmail.'
+      );
+    } finally {
+      setEmailConnecting(false);
+    }
+  };
+
+  const handleDisconnectGmail = async () => {
+    await clearMemoryGoogleSession();
+    setGoogleSession(null);
+    setHasActiveGmailToken(false);
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم فصل جلسة Gmail بنجاح.'
+        : 'Gmail session disconnected.',
+      'info'
+    );
+  };
+
+  const handleConfirmSendEmail = async (draft: EmailDraft) => {
+    setEmailSendError(null);
+    const token = getMemoryAccessToken();
+    if (!token) {
+      setHasActiveGmailToken(false);
+      setEmailSendError(
+        state.lang === 'ar'
+          ? 'انتهت جلسة Gmail المؤقتة. يرجى الضغط على "الاتصال بـ Gmail" ثم المحاولة.'
+          : 'Temporary Gmail session expired. Please click "Connect Gmail" and try again.'
+      );
+      return;
+    }
+
+    setEmailSending(true);
+    try {
+      const sent = await sendGmailMessage(token, draft, state.lang);
+      setEmailDraft(null);
+      pushToast(
+        sent.recipientCount > 1
+          ? state.lang === 'ar'
+            ? `تم إرسال التعميم الجماعي عبر Gmail إلى ${sent.recipientCount} موظفين بنجاح.`
+            : `Group broadcast sent via Gmail to ${sent.recipientCount} staff members.`
+          : state.lang === 'ar'
+            ? `تم إرسال البريد الإلكتروني عبر Gmail إلى ${draft.to}`
+            : `Email sent via Gmail to ${draft.to}`,
+        'success'
+      );
+    } catch (err: unknown) {
+      if (err instanceof GmailAuthExpiredError) {
+        setHasActiveGmailToken(false);
+      }
+      setEmailSendError(
+        err instanceof Error
+          ? err.message
+          : state.lang === 'ar'
+            ? 'تعذر إرسال الرسالة عبر Gmail.'
+            : 'Failed to send email via Gmail.'
+      );
+    } finally {
+      setEmailSending(false);
+    }
+  };
+
+  const handleOpenComposeBlank = () => {
+    setEmailAccountOpen(false);
+    setEmailSendError(null);
+    const managerEmail =
+      operationalUsers.find((u) => u.role === 'manager' && u.email)?.email || '';
+    setEmailDraft({
+      to: isSystemAdmin(activeUser) ? '' : managerEmail,
+      subject:
+        state.lang === 'ar'
+          ? 'رسالة سلامة مهنية — فندق بولمان زمزم مكة'
+          : 'HSE Communication — Pullman Zamzam Makkah',
+      bodyText:
+        state.lang === 'ar'
+          ? `السلام عليكم ورحمة الله،\n\nالمرسل: ${activeUser?.name || ''}\n\n`
+          : `Dear Team,\n\nFrom: ${activeUser?.name || ''}\n\n`,
+      contextLabel:
+        state.lang === 'ar' ? 'رسالة بريد جديدة' : 'New HSE Email',
+    });
+  };
+
+  const handleOpenEmailForReport = (report: HseReport) => {
+    setInspectedReportId(null);
+    setEmailSendError(null);
+    const authorEmail =
+      operationalUsers.find((u) => u.id === report.createdById)?.email || '';
+    const managerEmail =
+      operationalUsers.find((u) => u.role === 'manager' && u.email)?.email || '';
+    const supervisorEmail =
+      operationalUsers.find((u) => u.role === 'supervisor' && u.email)?.email || '';
+    const defaultTo =
+      isSystemAdmin(activeUser)
+        ? supervisorEmail || authorEmail
+        : managerEmail || supervisorEmail;
+
+    setEmailDraft(buildReportEmailDraft(report, state.lang, defaultTo));
+  };
+
+  const handleOpenEmailForNotification = (notification: HseNotification) => {
+    setEmailSendError(null);
+    const targetUserEmail = notification.targetUserId
+      ? operationalUsers.find((u) => u.id === notification.targetUserId)?.email || ''
+      : notification.targetRole
+        ? operationalUsers.find((u) => u.role === notification.targetRole && u.email)
+            ?.email || ''
+        : '';
+
+    setEmailDraft({
+      to: targetUserEmail,
+      subject:
+        state.lang === 'ar'
+          ? `[إشعار HSE] ${notification.titleAr}`
+          : `[HSE Alert] ${notification.titleEn}`,
+      bodyText:
+        state.lang === 'ar'
+          ? `${notification.titleAr}\n\n${notification.bodyAr}\n\nفندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية`
+          : `${notification.titleEn}\n\n${notification.bodyEn}\n\nPullman Zamzam Makkah — HSE Department`,
+      contextLabel: notification.id,
+    });
+  };
+
+  // Distinct RBAC Navigation per Role: Manager vs Supervisor vs Officer
+  const routes: NavRouteItem[] = useMemo(() => {
+    if (!activeUser) return [];
+
+    const pendingDailyForSupervisorCount = (
+      state.supervisorDailyReports || []
+    ).filter(isDailyReportPendingSupervisorReview).length;
+    const pendingDailyForManagerCount = (
+      state.supervisorDailyReports || []
+    ).filter((d) => getDailyReportEffectiveStage(d) === 'pending_manager').length;
+
+    const pendingSupervisor =
+      state.reports.filter((r) => r.status === 'pending_supervisor').length +
+      state.tasks.filter((tk) => tk.status === 'pending_supervisor').length +
+      pendingDailyForSupervisorCount;
+    const awaitingManagerSealCount =
+      state.reports.filter(
+        (r) =>
+          (r.status === 'approved_by_supervisor' ||
+            r.status === 'pending_manager') &&
+          !r.managerApprovedAt
+      ).length + pendingDailyForManagerCount;
+    const pendingInvestigationsForManager = state.reports.filter(
+      (r) =>
+        isIncidentInvestigationReport(r) &&
+        r.status !== 'approved' &&
+        !r.managerApprovedAt
+    ).length;
+    const pendingDailyReportsCount = isSystemAdmin(activeUser)
+      ? pendingDailyForManagerCount
+      : pendingDailyForSupervisorCount;
+    const medicalCasesCount = (state.medicalCases || []).length;
+    const pendingMyHandoversCount = (state.shiftHandovers || []).filter((h) =>
+      canConfirmHandoverReceipt(h, activeUser)
+    ).length;
+
+    const openFieldReportsCount = state.reports.filter(
+      (r) =>
+        (r.category !== 'inspection' || Boolean(r.workflowTrack)) &&
+        r.actionStatus !== 'resolved' &&
+        r.status !== 'approved' &&
+        !r.managerApprovedAt
+    ).length;
+
+    if (isSystemAdmin(activeUser)) {
+      return [
+        {
+          id: 'dashboard',
+          label: isSupportAccount(activeUser)
+            ? state.lang === 'ar'
+              ? 'لوحة قيادة الدعم الفني والنظام'
+              : 'Technical Support Command Center'
+            : t(state.lang, 'navManagerDashboard'),
+        },
+        { id: 'kpi', label: t(state.lang, 'navKpi') },
+        {
+          id: 'employee_performance',
+          label:
+            state.lang === 'ar'
+              ? 'تقييم الأداء والامتثال'
+              : 'Performance & Compliance',
+        },
+        {
+          id: 'medical_cases',
+          label: t(state.lang, 'navMedicalCases'),
+          badge: medicalCasesCount,
+        },
+        {
+          id: 'incident_investigation',
+          label: 'تقرير التحقيق في الحادث',
+          badge: pendingInvestigationsForManager,
+        },
+        {
+          id: 'reports',
+          label: 'البلاغات الميدانية',
+        },
+        {
+          id: 'reports_archive',
+          label: 'التقارير وسجل المتابعة',
+          badge: openFieldReportsCount,
+        },
+        {
+          id: 'supervisor_daily_report',
+          label: 'التقارير اليومية الموحدة',
+          badge: pendingDailyReportsCount,
+        },
+        {
+          id: 'final_reports',
+          label: t(state.lang, 'navManagerFinalReports'),
+          badge: awaitingManagerSealCount,
+        },
+        { id: 'oversight', label: t(state.lang, 'navOversight') },
+        { id: 'shift_attendance', label: t(state.lang, 'navShiftAttendance') },
+        {
+          id: 'shift_handover',
+          label: t(state.lang, 'navShiftHandover'),
+          badge: pendingMyHandoversCount,
+        },
+        { id: 'inspections', label: t(state.lang, 'navInspections') },
+        { id: 'tasks', label: t(state.lang, 'navManagerTasks') },
+        { id: 'floors', label: t(state.lang, 'navManagerFloors') },
+        { id: 'users', label: t(state.lang, 'navUsers') },
+      ];
+    }
+
+    if (isSupervisorTier(activeUser.role)) {
+      const incomingReportsCount = state.reports.filter(
+        (r) =>
+          (r.category !== 'inspection' || Boolean(r.workflowTrack)) &&
+          r.status === 'pending_supervisor'
+      ).length;
+      return [
+        { id: 'dashboard', label: t(state.lang, 'navDashboard') },
+        { id: 'kpi', label: t(state.lang, 'navKpi') },
+        {
+          id: 'medical_cases',
+          label: t(state.lang, 'navMedicalCases'),
+          badge: medicalCasesCount,
+        },
+        {
+          id: 'incident_investigation',
+          label: 'تقرير التحقيق في الحادث',
+        },
+        {
+          id: 'shift_attendance',
+          label: t(state.lang, 'navShiftAttendance'),
+        },
+        {
+          id: 'shift_handover',
+          label: t(state.lang, 'navShiftHandover'),
+          badge: pendingMyHandoversCount,
+        },
+        {
+          id: 'reports',
+          label: 'البلاغات الميدانية',
+        },
+        {
+          id: 'reports_archive',
+          label: 'التقارير وسجل المتابعة',
+          badge: incomingReportsCount,
+        },
+        {
+          id: 'supervisor_daily_report',
+          label: 'التقارير اليومية الموحدة',
+          badge: pendingDailyForSupervisorCount,
+        },
+        {
+          id: 'supervisor_review',
+          label: t(state.lang, 'navSupervisorReview'),
+          badge: pendingSupervisor,
+        },
+        { id: 'inspections', label: t(state.lang, 'navInspections') },
+        { id: 'tasks', label: t(state.lang, 'navSupervisorTasks') },
+        { id: 'floors', label: t(state.lang, 'navFloors') },
+      ];
+    }
+
+    // Safety Officer / Safety Monitor (Field Operations & Control Room)
+    // Strictly hides Manager/Supervisor-only Incident Investigations (INV-) and Consolidated Daily Reports.
+    const officerReturnedCount = state.reports.filter(
+      (r) =>
+        !isIncidentInvestigationReport(r) &&
+        r.createdById === activeUser.id &&
+        r.status === 'open'
+    ).length;
+    const officerOpenTasksCount = state.tasks.filter((tk) =>
+      isTaskOpenForUser(tk, activeUser, state.users)
+    ).length;
+
+    return [
+      { id: 'dashboard', label: t(state.lang, 'navDashboard') },
+      {
+        id: 'medical_cases',
+        label: t(state.lang, 'navMedicalCases'),
+        badge: medicalCasesCount,
+      },
+      {
+        id: 'shift_attendance',
+        label: t(state.lang, 'navShiftAttendance'),
+      },
+      {
+        id: 'shift_handover',
+        label: t(state.lang, 'navShiftHandover'),
+        badge: pendingMyHandoversCount,
+      },
+      { id: 'inspections', label: t(state.lang, 'navInspections') },
+      {
+        id: 'tasks',
+        label: t(state.lang, 'navTasks'),
+        badge: officerOpenTasksCount,
+      },
+      {
+        id: 'reports',
+        label: 'البلاغات الميدانية',
+      },
+      {
+        id: 'reports_archive',
+        label: 'التقارير وسجل المتابعة',
+        badge: officerReturnedCount,
+      },
+      { id: 'floors', label: t(state.lang, 'navFloors') },
+    ];
+  }, [
+    activeUser,
+    state.lang,
+    state.reports,
+    state.tasks,
+    state.medicalCases,
+    state.performanceAlerts,
+    state.supervisorDailyReports,
+    state.shiftHandovers,
+    state.users,
+  ]);
+
+  const effectiveRoute: RouteId = routes.some((r) => r.id === activeRoute)
+    ? activeRoute
+    : 'dashboard';
+
+  const currentPageTitle =
+    routes.find((r) => r.id === effectiveRoute)?.label ||
+    t(state.lang, 'navDashboard');
+
+  const isNotificationForUser = useCallback(
+    (n: HseNotification, user: UserAccount): boolean => {
+      const isPerformanceAlert =
+        Boolean(n.performanceAlertId) ||
+        n.targetRoute === 'employee_performance' ||
+        n.id.startsWith('NTF-ALT');
+
+      if (isPerformanceAlert) {
+        // Strictly private: visible ONLY to targeted employee/supervisor and Safety Manager
+        if (canManagePerformanceAlerts(user)) return true;
+        if (n.id.startsWith('NTF-ALT-ACK')) return false;
+        const linkedAlert = n.performanceAlertId
+          ? (state.performanceAlerts || []).find(
+              (a) => a.id === n.performanceAlertId
+            )
+          : undefined;
+        return matchesEmployeeIdentifier(
+          [
+            n.targetUserId,
+            ...(n.targetUserIds || []),
+            linkedAlert?.targetUserId,
+            linkedAlert?.targetLoginId,
+          ],
+          user
+        );
+      }
+
+      const isEmergencyOrMedical =
+        n.isGlobalEmergency === true ||
+        n.targetRoute === 'medical_cases' ||
+        Boolean(n.medicalCaseId) ||
+        n.id.startsWith('NTF-MED');
+
+      if (isEmergencyOrMedical) {
+        return true;
+      }
+
+      if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
+        return matchesEmployeeIdentifier(n.recipientIds, user);
+      }
+
+      if (
+        n.targetUserId ||
+        (Array.isArray(n.targetUserIds) && n.targetUserIds.length > 0)
+      ) {
+        return matchesEmployeeIdentifier(
+          [n.targetUserId, ...(n.targetUserIds || [])],
+          user
+        );
+      }
+
+      if (!n.targetRole) return true;
+
+      if (isSystemAdmin(user)) {
+        if (
+          isEmergencyOrMedical ||
+          Boolean(n.reportId) ||
+          n.targetRole === 'manager' ||
+          n.targetRole === 'supervisor' ||
+          n.targetRoute === 'reports' ||
+          n.targetRoute === 'reports_archive' ||
+          n.targetRoute === 'inspections' ||
+          n.targetRoute === 'final_reports' ||
+          n.targetRoute === 'supervisor_review' ||
+          n.targetRoute === 'oversight' ||
+          n.targetRoute === 'supervisor_daily_report'
+        ) {
+          return true;
+        }
+      }
+
+      const userRoles =
+        user.roles && user.roles.length > 0 ? user.roles : [user.role];
+      if (n.targetRole === 'manager') {
+        return isSystemAdmin(user) || userRoles.some((r) => isManagerTier(r));
+      }
+      if (n.targetRole === 'supervisor') {
+        return userRoles.some((r) => isSupervisorTier(r));
+      }
+      return userRoles.includes(n.targetRole);
+    },
+    [state.performanceAlerts]
+  );
+
+  const isNotificationReadByCurrentUser = useCallback(
+    (n: HseNotification, user: UserAccount | null): boolean => {
+      if (n.read) return true;
+      if (!user) return false;
+      return Boolean(
+        Array.isArray(n.readByUserIds) && n.readByUserIds.includes(user.id)
+      );
+    },
+    []
+  );
+
+  const userNotifications = useMemo(() => {
+    if (!activeUser) return [];
+    return state.notifications.filter((n) =>
+      isNotificationForUser(n, activeUser)
+    );
+  }, [activeUser, isNotificationForUser, state.notifications]);
+
+  const unreadNotifications = useMemo(
+    () =>
+      userNotifications.filter(
+        (n) => !isNotificationReadByCurrentUser(n, activeUser)
+      ),
+    [activeUser, isNotificationReadByCurrentUser, userNotifications]
+  );
+
+  const unreadCount = unreadNotifications.length;
+  const hasEmergencyUnread = unreadNotifications.some(
+    (n) =>
+      n.type !== 'attendance' &&
+      !n.id.startsWith('NTF-CHK') &&
+      !(
+        Boolean(n.performanceAlertId) ||
+        n.targetRoute === 'employee_performance' ||
+        n.id.startsWith('NTF-ALT')
+      ) &&
+      (n.targetRoute === 'medical_cases' ||
+        Boolean(n.medicalCaseId) ||
+        n.id.startsWith('NTF-MED'))
+  );
+
+  const visibleReportsForUser = useMemo(() => {
+    if (canAccessIncidentInvestigation(activeUser)) {
+      return state.reports;
+    }
+    return state.reports.filter((r) => !isIncidentInvestigationReport(r));
+  }, [activeUser, state.reports]);
+
+  const awaitingManagerReports = useMemo(
+    () =>
+      state.reports.filter(
+        (r) =>
+          (r.status === 'approved_by_supervisor' ||
+            r.status === 'pending_manager') &&
+          r.managerNotified &&
+          !r.managerApprovedAt
+      ),
+    [state.reports]
+  );
+
+  const awaitingManagerDailyReportsCount = useMemo(
+    () =>
+      (state.supervisorDailyReports || []).filter(
+        (d) => getDailyReportEffectiveStage(d) === 'pending_manager'
+      ).length,
+    [state.supervisorDailyReports]
+  );
+
+  const pendingSupervisorItemsCount = useMemo(
+    () =>
+      state.reports.filter((r) => r.status === 'pending_supervisor').length +
+      state.tasks.filter(
+        (tk) =>
+          tk.status === 'pending_supervisor' ||
+          tk.status === 'completed_by_staff'
+      ).length +
+      (state.supervisorDailyReports || []).filter(
+        isDailyReportPendingSupervisorReview
+      ).length,
+    [state.reports, state.tasks, state.supervisorDailyReports]
+  );
+
+  const officerOpenTasksCount = useMemo(() => {
+    if (
+      !activeUser ||
+      (activeUser.role !== 'officer' && activeUser.role !== 'safety_monitor')
+    ) {
+      return 0;
+    }
+    return state.tasks.filter((tk) =>
+      isTaskOpenForUser(tk, activeUser, state.users)
+    ).length;
+  }, [activeUser, state.tasks, state.users]);
+
+  const officerReturnedReportsCount = useMemo(() => {
+    if (!activeUser || activeUser.role !== 'officer') return 0;
+    return state.reports.filter(
+      (r) => r.createdById === activeUser.id && r.status === 'open'
+    ).length;
+  }, [activeUser, state.reports]);
+
+  const generateNextId = (
+    prefix: string,
+    items: Array<{ id: string }>,
+    baseNum: number
+  ): string => {
+    let maxNum = baseNum;
+    const re = new RegExp(`^${prefix}-(\\d+)`);
+    for (const item of items) {
+      const m = re.exec(item.id);
+      if (m) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNum) {
+          maxNum = parsed;
+        }
+      }
+    }
+    const suffix = Math.random().toString(36).slice(2, 5).toUpperCase();
+    return `${prefix}-${maxNum + 1}-${suffix}`;
+  };
+
+  const syncReportAndNotifications = (
+    report: HseReport,
+    notifs: HseNotification[],
+    fallbackState: HseState
+  ) => {
+    const uid = activeUser?.id;
+    void trackCloudWrite(
+      saveReportToFirestore(report, fallbackState, uid).then(({ result, report: savedRep }) => {
+        // Replace inline base64 with lightweight permanent Storage URLs once uploaded
+        const photosChanged =
+          savedRep.photos.join('|') !== report.photos.join('|') ||
+          savedRep.supervisorSignature !== report.supervisorSignature ||
+          savedRep.managerSignature !== report.managerSignature;
+        if (photosChanged) {
+          updateLocalState((prev) => ({
+            ...prev,
+            reports: prev.reports.map((r) =>
+              r.id === savedRep.id
+                ? {
+                    ...r,
+                    photos: savedRep.photos,
+                    supervisorSignature: savedRep.supervisorSignature,
+                    managerSignature: savedRep.managerSignature,
+                  }
+                : r
+            ),
+          }));
+        }
+        return result;
+      })
+    );
+    if (notifs.length > 0) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore(notifs, fallbackState, uid),
+        false
+      );
+    }
+  };
+
+  const syncTaskAndNotifications = async (
+    task: HseTask,
+    notifs: HseNotification[],
+    fallbackState: HseState
+  ): Promise<FirestoreWriteResult> => {
+    const uid = activeUser?.id;
+    const taskWriteResult = await trackCloudWrite(
+      saveTaskToFirestore(task, fallbackState, uid).then(({ result, task: savedTk }) => {
+        if (savedTk.photos.join('|') !== task.photos.join('|')) {
+          updateLocalState((prev) => ({
+            ...prev,
+            tasks: prev.tasks.map((tk) =>
+              tk.id === savedTk.id ? { ...tk, photos: savedTk.photos } : tk
+            ),
+          }));
+        }
+        return result;
+      })
+    );
+    if (notifs.length > 0) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore(notifs, fallbackState, uid),
+        false
+      );
+    }
+    return taskWriteResult;
+  };
+
+  // Operational handlers
+  const handleSubmitInspection = async (
+    payload: {
+      inspectionTemplate?: string;
+      title: string;
+      floor: string;
+      locationZone: string;
+      area: string;
+      notes: string;
+      photos: string[];
+      severity?: SeverityLevel;
+    } & Partial<UnifiedWorkflowPayload>
+  ) => {
+    if (!activeUser) return;
+    const nowIso = new Date().toISOString();
+    const newId = await allocateSequentialReferenceId(
+      'INSP',
+      stateRef.current.reports.map((r) => r.id)
+    );
+
+    const hasUnifiedWorkflow = Boolean(
+      payload.workflowTrack && payload.executingParty && payload.actionStatus
+    );
+
+    const baseInspection: HseReport = {
+      id: newId,
+      category: 'inspection',
+      ...(payload.inspectionTemplate
+        ? { inspectionTemplate: payload.inspectionTemplate }
+        : {}),
+      title: payload.title,
+      floor: payload.floor,
+      locationZone: payload.locationZone,
+      area: payload.area,
+      severity: payload.severity || 'medium',
+      status: 'pending_supervisor',
+      notes: payload.notes,
+      photos: payload.photos,
+      createdById: activeUser.id,
+      createdByName: activeUser.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      supervisorNotes: '',
+      reviewedByName: '',
+      reviewedAt: '',
+      managerNotified: false,
+      managerNotifiedAt: '',
+      deliveryChannel: payload.deliveryChannel || 'not_sent',
+      preparerStamp: buildOfficialStamp(activeUser, 'preparer', nowIso),
+      updateHistory: [
+        {
+          id: `LOG-${Date.now()}-SUB`,
+          action: 'رفع جولة التفتيش — بانتظار مراجعة المشرف',
+          actorId: activeUser.id,
+          actorName: getLocalizedUserName(activeUser, 'ar') || activeUser.name,
+          actorRoleAr: isSupportAccount(activeUser)
+            ? 'الدعم الفني'
+            : getRoleLabel('ar', activeUser.role),
+          timestamp: nowIso,
+          riyadhTimestamp: formatMakkahTimestamp(nowIso, true),
+        },
+      ],
+    };
+
+    let newInspection: HseReport = baseInspection;
+    let newNotif: HseNotification;
+
+    if (
+      hasUnifiedWorkflow &&
+      payload.workflowTrack &&
+      payload.executingParty &&
+      payload.actionStatus &&
+      payload.reportReceiver
+    ) {
+      const issuerNameAr =
+        getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+      const issuerRoleAr = isSupportAccount(activeUser)
+        ? 'الدعم الفني'
+        : getRoleLabel('ar', activeUser.role);
+      const finalDispatchMessage = buildAutomatedBilingualDispatchMessage({
+        sourceSection: 'inspections',
+        referenceId: newId,
+        workflowTrack: payload.workflowTrack,
+        fireComponent: payload.fireComponent,
+        fireComponentOther: payload.fireComponentOther,
+        reportReceiver: payload.reportReceiver,
+        executingParty: payload.executingParty,
+        actionStatus: payload.actionStatus,
+        floor: payload.floor,
+        locationZone: payload.locationZone,
+        area: payload.area,
+        issuerName: issuerNameAr,
+        issuerRoleAr,
+        timestampIso: nowIso,
+      });
+
+      newInspection = {
+        ...baseInspection,
+        workflowTrack: payload.workflowTrack,
+        ...(payload.fireComponent
+          ? { fireComponent: payload.fireComponent }
+          : {}),
+        ...(payload.fireComponentOther
+          ? { fireComponentOther: payload.fireComponentOther }
+          : {}),
+        reportReceiver: payload.reportReceiver,
+        executingParty: payload.executingParty,
+        actionStatus: payload.actionStatus,
+        automatedDispatchMessage: finalDispatchMessage,
+        automatedDispatchSentAt: nowIso,
+      };
+
+      const executorAr = getExecutingPartyLabel(payload.executingParty, 'ar');
+      const executorEn = getExecutingPartyLabel(payload.executingParty, 'en');
+      const statusAr = getActionStatusLabel(payload.actionStatus, 'ar');
+      const statusEn = getActionStatusLabel(payload.actionStatus, 'en');
+
+      const inspectionRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        [
+          activeUser,
+          ...resolveActiveShiftSupervisors(
+            stateRef.current.users,
+            stateRef.current.shiftAttendances
+          ),
+          ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+        ]
+      );
+
+      newNotif = {
+        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'supervisor',
+        recipientIds: inspectionRecipients,
+        isGlobalEmergency: false,
+        targetRoute: 'supervisor_review',
+        reportId: newInspection.id,
+        titleAr: `بلاغ وصيانة نظام الحريق (${executorAr}): ${newInspection.id}`,
+        titleEn: `Fault & Maintenance Report (${executorEn}): ${newInspection.id}`,
+        bodyAr: `رفع ${activeUser.name} بلاغاً عبر المسار الموحد (${newInspection.title} — طابق ${newInspection.floor}) إلى (${executorAr}) بحالة (${statusAr}).`,
+        bodyEn: `${activeUser.name} submitted a unified fault/maintenance report (${newInspection.title} — Floor ${newInspection.floor}) to (${executorEn}) — (${statusEn}).`,
+        read: false,
+        createdAt: nowIso,
+      };
+
+      const next = updateLocalState((prev) => ({
+        ...prev,
+        reports: [newInspection, ...prev.reports],
+        notifications: [newNotif, ...prev.notifications],
+      }));
+      syncReportAndNotifications(newInspection, [newNotif], next);
+
+      setPreselectedFloor(null);
+      setDispatchedReport(newInspection);
+      pushToast(
+        state.lang === 'ar'
+          ? `تم حفظ البلاغ وتوجيهه إلى (${executorAr}) بحالة (${statusAr}).`
+          : `Report saved and routed to (${executorEn}) — (${statusEn}).`,
+        'success'
+      );
+      return;
+    }
+
+    // Tab 1: Pure Field Inspection (NO Fire/Maintenance workflow or dispatch fields)
+    const pureInspectionRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+    newNotif = {
+      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'supervisor',
+      recipientIds: pureInspectionRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'supervisor_review',
+      reportId: newInspection.id,
+      titleAr: `جولة تفتيش ميدانية جديدة: ${newInspection.id}`,
+      titleEn: `New Field Inspection: ${newInspection.id}`,
+      bodyAr: `رفع ${activeUser.name} نموذج تفتيش ميداني (${newInspection.title} — طابق ${newInspection.floor}) للمراجعة والاعتماد.`,
+      bodyEn: `${activeUser.name} submitted field inspection (${newInspection.title} — Floor ${newInspection.floor}) for review and approval.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: [newInspection, ...prev.reports],
+      notifications: [newNotif, ...prev.notifications],
+    }));
+    syncReportAndNotifications(newInspection, [newNotif], next);
+
+    setPreselectedFloor(null);
+    pushToast(
+      state.lang === 'ar'
+        ? `تم حفظ جولة التفتيش الميدانية (${newInspection.id}) بنجاح ورفعها للاعتماد.`
+        : `Field inspection (${newInspection.id}) saved and submitted for approval.`,
+      'success'
+    );
+  };
+
+  const handleSubmitReport = async (
+    payload: {
+      category: ReportCategory;
+      floor: string;
+      locationZone: string;
+      area: string;
+      severity: SeverityLevel;
+      title: string;
+      notes: string;
+      photos: string[];
+    } & Partial<UnifiedWorkflowPayload>
+  ) => {
+    if (!activeUser) return;
+    const nowIso = new Date().toISOString();
+    const refPrefix =
+      payload.category === 'report'
+        ? 'RPT'
+        : payload.category === 'inspection'
+          ? 'INSP'
+          : 'INC';
+    const newId = await allocateSequentialReferenceId(
+      refPrefix,
+      stateRef.current.reports.map((r) => r.id)
+    );
+    const issuerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const issuerRoleAr = isSupportAccount(activeUser)
+      ? 'الدعم الفني'
+      : getRoleLabel('ar', activeUser.role);
+
+    const resolvedMeta = resolveReportCardMetadata(payload);
+    const hasUnifiedReportDispatch = Boolean(
+      payload.workflowTrack &&
+        payload.executingParty &&
+        payload.actionStatus
+    );
+
+    const finalDispatchMessage = hasUnifiedReportDispatch
+      ? payload.automatedDispatchMessage ||
+        buildAutomatedBilingualDispatchMessage({
+          sourceSection: 'reports',
+          referenceId: newId,
+          workflowTrack: payload.workflowTrack!,
+          fireComponent: payload.fireComponent,
+          fireComponentOther: payload.fireComponentOther,
+          reportReceiver: payload.reportReceiver || 'safety',
+          executingParty: payload.executingParty!,
+          actionStatus: payload.actionStatus!,
+          floor: payload.floor,
+          locationZone: payload.locationZone,
+          area: payload.area,
+          issuerName: issuerNameAr,
+          issuerRoleAr,
+          timestampIso: nowIso,
+          customTrackLabelAr: resolvedMeta.reportTrackDisplayAr,
+          customExecutorLabelAr: resolvedMeta.responsibleDeptAr,
+          customSubCategoryAr:
+            resolvedMeta.fireComponentDisplayAr || resolvedMeta.subCategoryAr,
+        })
+      : undefined;
+
+    const isResolvedOnSubmit = payload.actionStatus === 'resolved';
+
+    const newReport: HseReport = {
+      id: newId,
+      category: payload.category,
+      title: payload.title,
+      floor: payload.floor,
+      locationZone: payload.locationZone,
+      area: payload.area,
+      severity: payload.severity,
+      status: 'pending_supervisor',
+      notes: payload.notes,
+      photos: payload.photos,
+      createdById: activeUser.id,
+      createdByName: activeUser.name,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      supervisorNotes: '',
+      reviewedByName: '',
+      reviewedAt: '',
+      managerNotified: false,
+      managerNotifiedAt: '',
+      ...(payload.locationType ? { locationType: payload.locationType } : {}),
+      ...(payload.inspectionReference
+        ? { inspectionReference: payload.inspectionReference }
+        : {}),
+      deliveryChannel: payload.deliveryChannel || 'not_sent',
+      ...(hasUnifiedReportDispatch
+        ? {
+            workflowTrack: payload.workflowTrack,
+            ...(payload.fireComponent
+              ? { fireComponent: payload.fireComponent }
+              : {}),
+            ...(payload.fireComponentOther
+              ? { fireComponentOther: payload.fireComponentOther }
+              : {}),
+            reportReceiver: payload.reportReceiver || 'safety',
+            executingParty: payload.executingParty,
+            actionStatus: payload.actionStatus,
+            automatedDispatchMessage: finalDispatchMessage,
+            automatedDispatchSentAt: nowIso,
+          }
+        : {}),
+      preparerStamp: buildOfficialStamp(activeUser, 'preparer', nowIso),
+      updateHistory: [
+        {
+          id: `LOG-${Date.now()}-SUB`,
+          action: 'رفع البلاغ الميداني — بانتظار مراجعة المشرف',
+          actorId: activeUser.id,
+          actorName: issuerNameAr,
+          actorRoleAr: issuerRoleAr,
+          timestamp: nowIso,
+          riyadhTimestamp: formatMakkahTimestamp(nowIso, true),
+        },
+      ],
+    };
+
+    const isIncident = payload.category === 'incident';
+    const reportRecipients = buildTargetedRecipientIds(stateRef.current.users, [
+      activeUser,
+      ...resolveActiveShiftSupervisors(
+        stateRef.current.users,
+        stateRef.current.shiftAttendances
+      ),
+      ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+    ]);
+
+    const executorAr = hasUnifiedReportDispatch
+      ? resolvedMeta.responsibleDeptAr ||
+        getExecutingPartyLabel(payload.executingParty, 'ar')
+      : '';
+    const statusAr = isResolvedOnSubmit
+      ? 'مغلق'
+      : hasUnifiedReportDispatch
+        ? getActionStatusLabel(payload.actionStatus, 'ar')
+        : '';
+
+    const newNotif: HseNotification = {
+      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'supervisor',
+      recipientIds: reportRecipients,
+      isGlobalEmergency: false,
+      targetRoute: isResolvedOnSubmit ? 'reports_archive' : 'supervisor_review',
+      reportId: newReport.id,
+      titleAr: isResolvedOnSubmit
+        ? `بلاغ ميداني مغلق (تم الإصلاح): ${newReport.id}`
+        : hasUnifiedReportDispatch
+          ? `بلاغ وتقرير سلامة (${executorAr}): ${newReport.id}`
+          : isIncident
+            ? `بلاغ ميداني جديد: ${newReport.id}`
+            : `تقرير سلامة ميداني جديد: ${newReport.id}`,
+      titleEn: isResolvedOnSubmit
+        ? `بلاغ ميداني مغلق (تم الإصلاح): ${newReport.id}`
+        : hasUnifiedReportDispatch
+          ? `بلاغ وتقرير سلامة (${executorAr}): ${newReport.id}`
+          : isIncident
+            ? `بلاغ ميداني جديد: ${newReport.id}`
+            : `تقرير سلامة ميداني جديد: ${newReport.id}`,
+      bodyAr: hasUnifiedReportDispatch
+        ? `أرسل ${issuerNameAr} (${newReport.title}) موجّهاً إلى (${executorAr}) بحالة (${statusAr}).`
+        : `أرسل ${issuerNameAr} (${newReport.title} — الطابق ${newReport.floor}) للمراجعة والاعتماد.`,
+      bodyEn: hasUnifiedReportDispatch
+        ? `أرسل ${issuerNameAr} (${newReport.title}) موجّهاً إلى (${executorAr}) بحالة (${statusAr}).`
+        : `أرسل ${issuerNameAr} (${newReport.title} — الطابق ${newReport.floor}) للمراجعة والاعتماد.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: [newReport, ...prev.reports],
+      notifications: [newNotif, ...prev.notifications],
+    }));
+    syncReportAndNotifications(newReport, [newNotif], next);
+
+    if (isResolvedOnSubmit) {
+      pushToast(
+        `تم حفظ البلاغ (${newReport.id}) بحالة (مغلق — تم إصلاح الملاحظة) بنجاح.`,
+        'success'
+      );
+    } else if (hasUnifiedReportDispatch) {
+      pushToast(
+        `تم حفظ البلاغ (${newReport.id}) وتوجيهه إلى (${executorAr}) بحالة (${statusAr}) بنجاح.`,
+        'success'
+      );
+    } else {
+      pushToast(
+        `تم حفظ ${isIncident ? 'البلاغ الميداني' : 'التقرير الميداني'} (${newReport.id}) ورفعه للمراجعة والاعتماد بنجاح.`,
+        'success'
+      );
+    }
+    return newReport;
+  };
+
+  const handleResubmitReport = (
+    reportId: string,
+    payload: { title: string; notes: string; photos: string[] }
+  ) => {
+    if (!activeUser) return;
+    const target = stateRef.current.reports.find((r) => r.id === reportId);
+    if (!target || target.createdById !== activeUser.id || target.status !== 'open') {
+      return;
+    }
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا السجل معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.'
+          : 'This record is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const updatedReport: HseReport = {
+      ...target,
+      title: payload.title,
+      notes: payload.notes,
+      photos: payload.photos,
+      status: 'pending_supervisor',
+      updatedAt: nowIso,
+    };
+    const resubmitRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+    const newNotif: HseNotification = {
+      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'supervisor',
+      recipientIds: resubmitRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'supervisor_review',
+      reportId,
+      titleAr: `إعادة إرسال تقرير بعد التعديل: ${reportId}`,
+      titleEn: `Updated Report Resubmitted: ${reportId}`,
+      bodyAr: `حدّث الموظف ${activeUser.name} (${payload.title} — طابق ${target.floor}) وأعاده للاطلاع.`,
+      bodyEn: `${activeUser.name} updated and resubmitted (${payload.title}) for Supervisor review.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
+      notifications: [newNotif, ...prev.notifications],
+    }));
+    syncReportAndNotifications(updatedReport, [newNotif], next);
+
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم تحديث التقرير وإعادة إرساله إلى مشرف السلامة.'
+        : 'Report updated and resubmitted to Safety Supervisor.',
+      'success'
+    );
+  };
+
+  const handleCloseMaintenanceReport = (report: HseReport) => {
+    if (!activeUser) return;
+    const target = stateRef.current.reports.find((r) => r.id === report.id);
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        'هذا السجل معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const closureStamp = `${getLocalTodayIsoDate()} — ${getMakkahCurrentHHMM()}`;
+    const closureLine = `• إغلاق البلاغ: تم توثيق إتمام المعالجة وإغلاق البلاغ بواسطة ${activeUser.name} (${closureStamp}).`;
+    const nextNotes = target.notes
+      ? `${target.notes.trim()}\n${closureLine}`
+      : closureLine;
+
+    const updatedReport: HseReport = {
+      ...target,
+      actionStatus: 'resolved',
+      notes: nextNotes,
+      updatedAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) =>
+        r.id === updatedReport.id ? updatedReport : r
+      ),
+    }));
+    syncReportAndNotifications(updatedReport, [], next);
+
+    pushToast(
+      `تم إغلاق البلاغ (${updatedReport.id}) وتوثيق إتمام المعالجة بنجاح.`,
+      'success'
+    );
+  };
+
+  const handleCreateTask = async (payload: TaskUpsertPayload) => {
+    if (
+      !activeUser ||
+      (!isSystemAdmin(activeUser) &&
+        !isSupervisorTier(activeUser.role) &&
+        activeUser.role !== 'safety_monitor')
+    ) {
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const basePool = getOperationalStaffUsers(stateRef.current.users);
+    const eligiblePool =
+      isQaTestAccount(activeUser) && loggedInUser
+        ? [...basePool, loggedInUser]
+        : basePool;
+
+    const matchedAssignees = eligiblePool.filter((u) =>
+      payload.assignedToIds.includes(u.id) ||
+      payload.assignedToIds.includes(u.loginId)
+    );
+    const finalAssignees =
+      matchedAssignees.length > 0
+        ? matchedAssignees
+        : eligiblePool.find((u) => u.id !== activeUser.id)
+          ? [eligiblePool.find((u) => u.id !== activeUser.id)!]
+          : [activeUser];
+    const primary = finalAssignees[0];
+    const floorDisplay =
+      payload.floors.length > 0 ? payload.floors.join('، ') : '01';
+
+    const newTask: HseTask = {
+      id: generateNextId('TSK', stateRef.current.tasks, 300),
+      title: payload.title,
+      ...(payload.inspectionFrequency
+        ? { inspectionFrequency: payload.inspectionFrequency }
+        : {}),
+      floor: floorDisplay,
+      floors: payload.floors,
+      locationZone: payload.locationZone,
+      area: payload.area,
+      priority: payload.priority,
+      shift: payload.shift,
+      dueDate: payload.dueDate,
+      instructions: payload.instructions,
+      assignedToId: primary.loginId,
+      assignedToName: finalAssignees.map((u) => u.name).join('، '),
+      assignedToIds: buildTaskAssigneeTokens(finalAssignees),
+      assignedToNames: finalAssignees.map((u) => u.name),
+      assigneeConfirmations: buildInitialAssigneeConfirmations(finalAssignees),
+      status: 'open',
+      completionNotes: '',
+      photos: [],
+      supervisorNotes: '',
+      reviewedByName: '',
+      deliveryChannel: payload.deliveryChannel || 'not_sent',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const taskRecipientIds = buildTargetedRecipientIds(stateRef.current.users, [
+      activeUser,
+      ...finalAssignees,
+      ...resolveActiveShiftSupervisors(
+        stateRef.current.users,
+        stateRef.current.shiftAttendances,
+        payload.shift
+      ),
+      ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+    ]);
+
+    const newNotifications: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: primary.role,
+        targetUserId: primary.loginId,
+        targetUserIds: Array.from(
+          new Set(
+            finalAssignees
+              .flatMap((a) => [
+                a.loginId,
+                a.id,
+                (a.username || '').trim().toLowerCase(),
+              ])
+              .filter(Boolean)
+          )
+        ),
+        recipientIds: taskRecipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
+        titleEn: `New Task Assigned: ${newTask.id}`,
+        bodyAr: `أرسل ${activeUser.name} مهمة (${newTask.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}) إلى (${newTask.assignedToName}) موعدها ${newTask.dueDate}. تفقد قسم (مهامي المسندة).`,
+        bodyEn: `${activeUser.name} assigned (${newTask.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}) to (${newTask.assignedToName}), due ${newTask.dueDate}. Check "My Tasks".`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: [newTask, ...prev.tasks],
+      notifications: [...newNotifications, ...prev.notifications],
+    }));
+
+    const writeRes = await syncTaskAndNotifications(newTask, newNotifications, next);
+    if (writeRes.ok) {
+      pushToast(
+        isSystemAdmin(activeUser)
+          ? state.lang === 'ar'
+            ? 'تم حفظ التوجيه القيادي في Cloud Firestore وإسناد المهمة للموظفين بنجاح.'
+            : 'Executive directive saved to Cloud Firestore and assigned to staff successfully.'
+          : state.lang === 'ar'
+            ? 'تم حفظ المهمة في Cloud Firestore وإرسال الإشعار للموظفين بنجاح.'
+            : 'Task saved to Cloud Firestore and notification dispatched successfully.',
+        'success'
+      );
+    }
+  };
+
+  const handleUpdateTask = async (taskId: string, payload: TaskUpsertPayload) => {
+    if (
+      !activeUser ||
+      (!isSystemAdmin(activeUser) &&
+        !isSupervisorTier(activeUser.role) &&
+        activeUser.role !== 'safety_monitor')
+    ) {
+      return;
+    }
+    const existingTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
+    if (!existingTask) return;
+    if (
+      (existingTask.status === 'approved' ||
+        existingTask.status === 'approved_by_supervisor') &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذه المهمة معتمدة ومغلقة نهائياً ولا يمكن تعديلها.'
+          : 'This task is finally approved and locked.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const basePool = getOperationalStaffUsers(stateRef.current.users);
+    const eligiblePool =
+      isQaTestAccount(activeUser) && loggedInUser
+        ? [...basePool, loggedInUser]
+        : basePool;
+
+    const matchedAssignees = eligiblePool.filter((u) =>
+      payload.assignedToIds.includes(u.id) ||
+      payload.assignedToIds.includes(u.loginId)
+    );
+    const finalAssignees =
+      matchedAssignees.length > 0
+        ? matchedAssignees
+        : eligiblePool[0]
+          ? [eligiblePool[0]]
+          : [activeUser];
+    const primary = finalAssignees[0];
+    const floorDisplay =
+      payload.floors.length > 0 ? payload.floors.join('، ') : '01';
+
+    const updatedTask: HseTask = {
+      ...existingTask,
+      title: payload.title,
+      floor: floorDisplay,
+      floors: payload.floors,
+      locationZone: payload.locationZone,
+      area: payload.area,
+      priority: payload.priority,
+      shift: payload.shift,
+      dueDate: payload.dueDate,
+      instructions: payload.instructions,
+      assignedToId: primary.loginId,
+      assignedToName: finalAssignees.map((u) => u.name).join('، '),
+      assignedToIds: buildTaskAssigneeTokens(finalAssignees),
+      assignedToNames: finalAssignees.map((u) => u.name),
+      assigneeConfirmations: buildInitialAssigneeConfirmations(
+        finalAssignees,
+        existingTask.assigneeConfirmations
+      ),
+      deliveryChannel:
+        payload.deliveryChannel || existingTask.deliveryChannel || 'not_sent',
+      updatedAt: nowIso,
+    };
+    if (payload.inspectionFrequency) {
+      updatedTask.inspectionFrequency = payload.inspectionFrequency;
+    } else {
+      delete updatedTask.inspectionFrequency;
+    }
+
+    const updateTaskRecipientIds = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        ...finalAssignees,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          payload.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const updateNotifs: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-UPD-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: primary.role,
+        targetUserId: primary.loginId,
+        targetUserIds: finalAssignees.flatMap((a) => [a.loginId, a.id]),
+        recipientIds: updateTaskRecipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        titleAr: `تحديث بيانات المهمة: ${taskId}`,
+        titleEn: `Task Details Updated: ${taskId}`,
+        bodyAr: `قام ${activeUser.name} بتحديث (${payload.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
+        bodyEn: `${activeUser.name} updated (${payload.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
+      notifications: [...updateNotifs, ...prev.notifications],
+    }));
+    const writeRes = await syncTaskAndNotifications(updatedTask, updateNotifs, next);
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم تعديل وحفظ بيانات المهمة في Cloud Firestore بنجاح.'
+          : 'Task details updated in Cloud Firestore successfully.',
+        'success'
+      );
+    }
+  };
+
+  const handleStartTask = async (taskId: string) => {
+    if (!activeUser) return;
+    const nowIso = new Date().toISOString();
+    const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
+    if (
+      !targetTask ||
+      targetTask.status === 'approved' ||
+      targetTask.status === 'approved_by_supervisor'
+    ) {
+      return;
+    }
+
+    const existingStartedIds = Array.isArray(targetTask.startedByIds)
+      ? targetTask.startedByIds
+      : [];
+    const nextStartedIds = Array.from(
+      new Set([
+        ...existingStartedIds,
+        activeUser.id,
+        activeUser.loginId,
+      ].filter(Boolean))
+    );
+
+    const updatedTask: HseTask = {
+      ...targetTask,
+      startedAt: targetTask.startedAt || nowIso,
+      startedByIds: nextStartedIds,
+      updatedAt: nowIso,
+    };
+
+    updateLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
+    }));
+
+    const writeRes = await trackCloudWrite(updateTaskInFirestore(updatedTask));
+    if (writeRes.ok) {
+      pushToast(
+        'تم بدء تنفيذ المهمة بنجاح — يمكنك الآن استكمال التنفيذ ثم الضغط على «إنجاز المهمة».',
+        'success'
+      );
+    }
+  };
+
+  const handleSaveAutoTaskConfig = async (nextConfig: AutoTaskConfig) => {
+    if (!activeUser || (!isSystemAdmin(activeUser) && !isTechSupport(activeUser))) {
+      return;
+    }
+    const sanitized = sanitizeAutoTaskConfig({
+      ...nextConfig,
+      updatedAt: new Date().toISOString(),
+      updatedBy: activeUser.id,
+    });
+    setAutoTaskConfig(sanitized);
+    saveCachedAutoTaskConfig(sanitized);
+    const res = await trackCloudWrite(
+      saveAutoTaskConfigToFirestore(sanitized, activeUser.id)
+    );
+    if (res.ok) {
+      pushToast(
+        `تم حفظ إعدادات التوزيع التلقائي (الحد الشهري: ${sanitized.monthlyAutoTaskCap} مهمة / موظف) بنجاح.`,
+        'success'
+      );
+    }
+  };
+
+  const handleAutoDistributeShiftTasks = async (
+    assignments: AutoDistributionAssignment[]
+  ): Promise<{ createdCount: number }> => {
+    if (
+      !activeUser ||
+      (!isSystemAdmin(activeUser) &&
+        !isSupervisorTier(activeUser.role) &&
+        activeUser.role !== 'safety_monitor')
+    ) {
+      return { createdCount: 0 };
+    }
+    if (!Array.isArray(assignments) || assignments.length === 0) {
+      return { createdCount: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingTasksSnapshot = [...stateRef.current.tasks];
+    const existingAutoKeys = new Set(
+      existingTasksSnapshot
+        .map((tk) => tk.autoDistributionKey)
+        .filter((k): k is string => Boolean(k))
+    );
+
+    const createdTasks: HseTask[] = [];
+    const createdNotifications: HseNotification[] = [];
+    const workingTasksForIdGen = [...existingTasksSnapshot];
+
+    for (const item of assignments) {
+      if (existingAutoKeys.has(item.autoDistributionKey)) {
+        continue;
+      }
+      existingAutoKeys.add(item.autoDistributionKey);
+
+      const officer = item.officer;
+      const newTaskId = generateNextId('TSK', workingTasksForIdGen, 300);
+      const newTask: HseTask = {
+        id: newTaskId,
+        title: item.template.titleAr,
+        inspectionFrequency: 'daily',
+        floor: item.floor,
+        floors: [item.floor],
+        locationZone: 'Zone 1 & Zone 2',
+        area: item.template.areaAr,
+        priority: 'medium',
+        shift: item.shift,
+        dueDate: item.date,
+        instructions: item.template.instructionsAr,
+        assignedToId: officer.loginId,
+        assignedToName: officer.name,
+        assignedToIds: buildTaskAssigneeTokens([officer]),
+        assignedToNames: [officer.name],
+        assigneeConfirmations: buildInitialAssigneeConfirmations([officer]),
+        status: 'open',
+        isAutoDistributed: true,
+        autoDistributionKey: item.autoDistributionKey,
+        autoTaskTemplateId: item.template.id,
+        completionNotes: '',
+        photos: [],
+        supervisorNotes: '',
+        reviewedByName: '',
+        deliveryChannel: 'not_sent',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      workingTasksForIdGen.unshift(newTask);
+      createdTasks.push(newTask);
+
+      const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
+        activeUser,
+        officer,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          item.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]);
+
+      const notif: HseNotification = {
+        id: `NTF-${Date.now()}-AUTO-${createdTasks.length}-${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
+        type: 'operational',
+        priority: 'normal',
+        targetRole: officer.role,
+        targetUserId: officer.loginId,
+        targetUserIds: Array.from(
+          new Set(
+            [
+              officer.loginId,
+              officer.id,
+              (officer.username || '').trim().toLowerCase(),
+            ].filter(Boolean)
+          )
+        ),
+        recipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        titleAr: 'إشعار مهمة جديدة',
+        titleEn: 'New Scheduled Safety Task',
+        bodyAr: `تم توزيع مهمة سلامة مجدولة لك (${item.template.titleAr}) في الطابق ${item.floor} — ${getShiftLabel('ar', item.shift)} (${item.date}). الرصيد الشهري: ${item.monthlyUsedBefore + 1}/${item.monthlyCap}.`,
+        bodyEn: `Scheduled task assigned (${item.template.titleAr}) on Floor ${item.floor} — ${getShiftLabel('en', item.shift)} (${item.date}).`,
+        read: false,
+        createdAt: nowIso,
+      };
+      createdNotifications.push(notif);
+    }
+
+    if (createdTasks.length === 0) {
+      pushToast(
+        'جميع موظفي الوردية الحاضرين تم توزيع مهامهم التلقائية مسبقاً أو وصلوا للحد الشهري.',
+        'info'
+      );
+      return { createdCount: 0 };
+    }
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: [...createdTasks, ...prev.tasks],
+      notifications: [...createdNotifications, ...prev.notifications],
+    }));
+
+    for (let i = 0; i < createdTasks.length; i += 1) {
+      const tk = createdTasks[i];
+      const ntf = createdNotifications[i];
+      await syncTaskAndNotifications(tk, ntf ? [ntf] : [], next);
+    }
+
+    pushToast(
+      `تم توزيع (${createdTasks.length}) مهمة سلامة وقائية تلقائياً على موظفي الوردية الحاضرين وإرسال الإشعارات الفورية بنجاح.`,
+      'success'
+    );
+    return { createdCount: createdTasks.length };
+  };
+
+  const handleCompleteTask = async (
+    taskId: string,
+    completionNotes: string,
+    photos: string[]
+  ) => {
+    if (!activeUser) return;
+    const nowIso = new Date().toISOString();
+    const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
+    if (
+      !targetTask ||
+      targetTask.status === 'approved' ||
+      targetTask.status === 'approved_by_supervisor'
+    ) {
+      return;
+    }
+
+    const cleanNote = String(completionNotes ?? '').trim();
+
+    // Seed assigneeConfirmations map from all currently resolved assignees so partial/full counts are exact
+    const resolvedEntries = resolveTaskAssigneeEntries(
+      targetTask,
+      stateRef.current.users
+    );
+    const updatedConfirmations: NonNullable<HseTask['assigneeConfirmations']> = {};
+    for (const entry of resolvedEntries) {
+      updatedConfirmations[entry.key] = {
+        name: entry.name,
+        confirmed: entry.confirmed,
+        ...(entry.confirmed && entry.confirmedAt
+          ? { confirmedAt: entry.confirmedAt }
+          : {}),
+        executionNote: entry.executionNote || '',
+      };
+    }
+
+    const matchedKey =
+      findMatchingConfirmationKey(updatedConfirmations, activeUser) ||
+      getCanonicalAssigneeKey(activeUser);
+
+    updatedConfirmations[matchedKey] = {
+      name: activeUser.name,
+      confirmed: true,
+      confirmedAt: nowIso,
+      executionNote: cleanNote,
+    };
+
+    const candidateTask: HseTask = {
+      ...targetTask,
+      assigneeConfirmations: updatedConfirmations,
+      updatedAt: nowIso,
+    };
+    const progress = getTaskConfirmationProgress(
+      candidateTask,
+      stateRef.current.users
+    );
+    const aggregatedNotes = buildAggregatedCompletionNotes(
+      progress.entries,
+      cleanNote
+    );
+
+    // Transition global task status to awaiting approval ONLY when ALL assignees have confirmed.
+    // Otherwise keep status = 'open' so remaining assignees still see it in their active tasks.
+    const nextStatus: WorkflowStatus = progress.allConfirmed
+      ? 'completed_by_staff'
+      : 'open';
+
+    const assignedTaskIds = resolveTaskAssigneeUserIds(
+      targetTask,
+      stateRef.current.users
+    );
+    const completionRecipientIds = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        ...assignedTaskIds,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          targetTask.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const newNotifications: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-CMP-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'manager',
+        recipientIds: completionRecipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        reportId: taskId,
+        titleAr: progress.allConfirmed
+          ? `اكتمال تأكيد جميع المكلفين بانتظار الاعتماد: ${taskId}`
+          : `تأكيد تنفيذ فردي (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+        titleEn: progress.allConfirmed
+          ? `All Assignees Confirmed — Awaiting Approval: ${taskId}`
+          : `Individual Confirmation (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+        bodyAr: progress.allConfirmed
+          ? `أكمل ${activeUser.name} تأكيد المهمة (${targetTask.title}) واكتمل تأكيد جميع المكلفين (${progress.confirmedCount}/${progress.total}) ورُفعت للاعتماد النهائي.`
+          : `أكد ${activeUser.name} تنفيذه للمهمة (${targetTask.title}) بملاحظة: "${cleanNote}" — بانتظار تأكيد بقية المكلفين (${progress.confirmedCount}/${progress.total}).`,
+        bodyEn: progress.allConfirmed
+          ? `${activeUser.name} completed confirmation for (${targetTask.title}). All assignees confirmed (${progress.confirmedCount}/${progress.total}); ready for approval.`
+          : `${activeUser.name} confirmed their part of (${targetTask.title}) — awaiting remaining assignees (${progress.confirmedCount}/${progress.total}).`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const mergedPhotos =
+      photos.length > 0
+        ? Array.from(new Set([...(targetTask.photos || []), ...photos])).slice(0, 4)
+        : targetTask.photos || [];
+
+    const updatedTask: HseTask = {
+      ...targetTask,
+      status: nextStatus,
+      assigneeConfirmations: updatedConfirmations,
+      completionNotes: aggregatedNotes,
+      photos: mergedPhotos,
+      updatedAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
+      notifications: [...newNotifications, ...prev.notifications],
+    }));
+
+    const uid = activeUser.id;
+    let committedTask: HseTask = updatedTask;
+    const writeRes = await trackCloudWrite(
+      confirmTaskAssigneeInFirestore({
+        task: updatedTask,
+        assigneeKey: matchedKey,
+        assigneeName: activeUser.name,
+        executionNote: cleanNote,
+        confirmedAt: nowIso,
+        users: stateRef.current.users,
+        fallbackFullState: next,
+        updatedByUserId: uid,
+      }).then(({ result, task: savedTk }) => {
+        committedTask = savedTk;
+        updateLocalState((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((tk) => (tk.id === savedTk.id ? savedTk : tk)),
+        }));
+        return result;
+      })
+    );
+
+    if (newNotifications.length > 0) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore(newNotifications, next, uid),
+        false
+      );
+    }
+
+    const finalProgress = getTaskConfirmationProgress(
+      committedTask,
+      stateRef.current.users
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        finalProgress.allConfirmed
+          ? state.lang === 'ar'
+            ? 'تم تأكيد تنفيذك واكتمال تأكيد جميع المكلفين — رُفعت المهمة للاعتماد.'
+            : 'All assignees confirmed — task submitted for approval.'
+          : state.lang === 'ar'
+            ? `تم حفظ تأكيدك وملاحظاتك بنجاح (${finalProgress.confirmedCount}/${finalProgress.total})، وتبقى المهمة مفتوحة لبقية المكلفين.`
+            : `Your confirmation and note were saved (${finalProgress.confirmedCount}/${finalProgress.total}). Task stays open for co-assignees.`,
+        'success'
+      );
+    }
+  };
+
+  const handleConfirmReport = (
+    reportId: string,
+    supervisorNote: string,
+    supervisorSignature?: string,
+    supervisorStamp?: OfficialApprovalStamp
+  ) => {
+    if (!activeUser || (!isSupervisorTier(activeUser.role) && !isSystemAdmin(activeUser))) return;
+    const target = stateRef.current.reports.find((r) => r.id === reportId);
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا السجل معتمد ومقفل نهائياً من مدير السلامة.'
+          : 'This record is finally approved and locked.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanNote =
+      normalizeInput(supervisorNote) ||
+      (state.lang === 'ar'
+        ? 'تم تأكيد الملاحظة والمراجعة من قبل مشرف السلامة.'
+        : 'Confirmed and verified by Safety Supervisor.');
+
+    const appliedSupervisorStamp =
+      supervisorStamp || buildOfficialStamp(activeUser, 'supervisor', nowIso);
+
+    const supervisorLogEntry: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-SUP-${Math.random().toString(36).slice(2, 5)}`,
+      action: 'معتمد من المشرف — بانتظار اعتماد المدير',
+      actorId: activeUser.id,
+      actorName: getLocalizedUserName(activeUser, 'ar') || activeUser.name,
+      actorRoleAr: getRoleLabel('ar', activeUser.role),
+      timestamp: nowIso,
+      riyadhTimestamp: formatMakkahTimestamp(nowIso, true),
+      note: cleanNote,
+    };
+
+    const updatedReport: HseReport = {
+      ...target,
+      status: 'approved_by_supervisor',
+      supervisorNotes: cleanNote,
+      supervisorSignature: supervisorSignature || target.supervisorSignature,
+      supervisorStamp: appliedSupervisorStamp,
+      reviewedByName: activeUser.name,
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+      managerNotified: true,
+      managerNotifiedAt: nowIso,
+      managerApprovedAt: undefined,
+      managerApprovedBy: undefined,
+      managerStamp: undefined,
+      managerNotes: undefined,
+      locked: false,
+      updateHistory: [...(target.updateHistory || []), supervisorLogEntry],
+    };
+
+    const confirmReportRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.createdById,
+        activeUser,
+        ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const newNotifs: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-CF-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'manager',
+        targetUserId: target.createdById,
+        recipientIds: confirmReportRecipients,
+        isGlobalEmergency: false,
+        targetRoute: 'final_reports',
+        reportId: target.id,
+        titleAr: `تقرير مؤكد من المشرف بانتظار الاعتماد النهائي: ${target.id}`,
+        titleEn: `Report Confirmed by Supervisor — Awaiting Final Approval: ${target.id}`,
+        bodyAr: `قام المشرف ${activeUser.name} بتأكيد (${target.title} — طابق ${target.floor}) ورفعه لمدير السلامة للاعتماد النهائي: ${cleanNote}`,
+        bodyEn: `Supervisor ${activeUser.name} confirmed (${target.title} — Floor ${target.floor}) and escalated it to the Safety Manager: ${cleanNote}`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
+      notifications: [...newNotifs, ...prev.notifications],
+    }));
+    syncReportAndNotifications(updatedReport, newNotifs, next);
+
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم تأكيد التقرير وإشعار مدير السلامة للاعتماد النهائي.'
+        : 'Report confirmed and Safety Manager notified.',
+      'success'
+    );
+  };
+
+  const handleReturnReport = (reportId: string, supervisorNote: string) => {
+    if (!activeUser || !isSupervisorTier(activeUser.role)) return;
+    const target = stateRef.current.reports.find((r) => r.id === reportId);
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا السجل معتمد ومقفل نهائياً من مدير السلامة ولا يمكن إعادته.'
+          : 'This record is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const cleanNote =
+      normalizeInput(supervisorNote) ||
+      (state.lang === 'ar'
+        ? 'أُعيد لاستكمال الملاحظات الميدانية.'
+        : 'Returned for additional field notes.');
+
+    const updatedReport: HseReport = {
+      ...target,
+      status: 'open',
+      supervisorNotes: cleanNote,
+      reviewedByName: activeUser.name,
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+      managerNotified: false,
+    };
+
+    const returnReportRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.createdById,
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const newNotif: HseNotification = {
+      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'officer',
+      targetUserId: target.createdById,
+      recipientIds: returnReportRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'reports_archive',
+      reportId,
+      titleAr: `تقرير معاد بملاحظات المشرف: ${reportId}`,
+      titleEn: `Report Returned with Supervisor Notes: ${reportId}`,
+      bodyAr: `أعاد المشرف ${activeUser.name} (${target.title || reportId}): ${cleanNote}`,
+      bodyEn: `Supervisor ${activeUser.name} returned (${target.title || reportId}): ${cleanNote}`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
+      notifications: [newNotif, ...prev.notifications],
+    }));
+    syncReportAndNotifications(updatedReport, [newNotif], next);
+
+    pushToast(
+      state.lang === 'ar'
+        ? 'تمت إعادة التقرير للموظف بملاحظات.'
+        : 'Report returned to officer with notes.',
+      'info'
+    );
+  };
+
+  const handleConfirmTask = async (taskId: string, supervisorNote: string) => {
+    if (!activeUser || (!isSystemAdmin(activeUser) && !isSupervisorTier(activeUser.role))) return;
+    const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
+    if (!targetTask) return;
+    const nowIso = new Date().toISOString();
+    const cleanNote =
+      normalizeInput(supervisorNote) ||
+      (state.lang === 'ar'
+        ? 'تم التحقق واعتماد إغلاق المهمة رسمياً.'
+        : 'Verified and officially approved.');
+
+    const targetIds = resolveTaskAssigneeUserIds(
+      targetTask,
+      stateRef.current.users
+    );
+    const isManagerFinalApproval =
+      isSafetyManagerAccount(activeUser) || isManagerTier(activeUser.role);
+    const appreciation = isManagerFinalApproval
+      ? pickRotatingManagerApprovalAppreciation()
+      : null;
+
+    const confirmTaskRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        ...targetIds,
+        activeUser,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          targetTask.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const confirmNotifs: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-CF-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'officer',
+        targetUserId: targetIds[0],
+        targetUserIds: targetIds,
+        recipientIds: confirmTaskRecipients,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        reportId: taskId,
+        titleAr: isManagerFinalApproval
+          ? `اعتماد مدير السلامة النهائي وإغلاق المهمة: ${taskId}`
+          : `تم اعتماد وإغلاق المهمة: ${taskId}`,
+        titleEn: isManagerFinalApproval
+          ? `Safety Manager Final Approval & Task Closure: ${taskId}`
+          : `Task Approved & Closed: ${taskId}`,
+        bodyAr: appreciation
+          ? `اعتمد ${activeUser.name} إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.ar}`
+          : `اعتمد ${activeUser.name} إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}`,
+        bodyEn: appreciation
+          ? `${activeUser.name} approved and closed (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.en}`
+          : `${activeUser.name} approved and closed (${targetTask.title || taskId}): ${cleanNote}`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const updatedTask: HseTask = {
+      ...targetTask,
+      status: 'approved_by_supervisor',
+      supervisorNotes: cleanNote,
+      reviewedByName: activeUser.name,
+      updatedAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
+      notifications: [...confirmNotifs, ...prev.notifications],
+    }));
+    const writeRes = await syncTaskAndNotifications(
+      updatedTask,
+      confirmNotifs,
+      next
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم تأكيد إنجاز المهمة وحفظها في السحابة.'
+          : 'Task completion confirmed and saved to cloud.',
+        'success'
+      );
+    }
+  };
+
+  const handleReturnTask = async (taskId: string, supervisorNote: string) => {
+    if (!activeUser || (!isSystemAdmin(activeUser) && !isSupervisorTier(activeUser.role))) return;
+    const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
+    if (!targetTask) return;
+    if (
+      (targetTask.status === 'approved' ||
+        targetTask.status === 'approved_by_supervisor') &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذه المهمة معتمدة ومقفلة نهائياً ولا يمكن إعادتها إلا من مدير السلامة أو الدعم الفني.'
+          : 'This task is finally approved and locked; only Safety Manager or Technical Support can reopen it.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const cleanNote =
+      normalizeInput(supervisorNote) ||
+      (state.lang === 'ar'
+        ? 'أُعيدت المهمة لاستكمال التنفيذ الميداني.'
+        : 'Task returned to assignee for further action.');
+
+    const targetIds = resolveTaskAssigneeUserIds(
+      targetTask,
+      stateRef.current.users
+    );
+
+    const returnTaskRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        ...targetIds,
+        activeUser,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          targetTask.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const returnNotifs: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-RT-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'officer',
+        targetUserId: targetIds[0],
+        targetUserIds: targetIds,
+        recipientIds: returnTaskRecipients,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        reportId: taskId,
+        titleAr: `إعادة مهمة للمُكلَّف: ${taskId}`,
+        titleEn: `Task Returned to Assignee: ${taskId}`,
+        bodyAr: `أعاد ${activeUser.name} المهمة (${targetTask.title || taskId}): ${cleanNote}`,
+        bodyEn: `${activeUser.name} returned task (${targetTask.title || taskId}): ${cleanNote}`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const resetEntries = resolveTaskAssigneeEntries(
+      targetTask,
+      stateRef.current.users
+    );
+    const resetConfirmations: NonNullable<HseTask['assigneeConfirmations']> = {};
+    for (const entry of resetEntries) {
+      resetConfirmations[entry.key] = {
+        name: entry.name,
+        confirmed: false,
+        executionNote: '',
+      };
+    }
+
+    const updatedTask: HseTask = {
+      ...targetTask,
+      status: 'open',
+      assigneeConfirmations:
+        Object.keys(resetConfirmations).length > 0
+          ? resetConfirmations
+          : targetTask.assigneeConfirmations,
+      supervisorNotes: cleanNote,
+      reviewedByName: activeUser.name,
+      updatedAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
+      notifications: [...returnNotifs, ...prev.notifications],
+    }));
+    const writeRes = await syncTaskAndNotifications(
+      updatedTask,
+      returnNotifs,
+      next
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تمت إعادة المهمة للموظف وحفظ التحديث.'
+          : 'Task returned to officer and saved.',
+        'info'
+      );
+    }
+  };
+
+  const handleSubmitIncidentInvestigation = async (
+    payload: IncidentInvestigationSubmitPayload
+  ): Promise<HseReport | null> => {
+    if (!activeUser || !canAccessIncidentInvestigation(activeUser)) {
+      pushToast(
+        'صلاحية إنشاء تقرير التحقيق في الحادث مخصصة لمشرفي الورديات ومدير السلامة فقط.',
+        'warning'
+      );
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso, true);
+    const makkahYear = getMakkahCurrentYear();
+    const reportId = allocateLocalInvestigationId(
+      stateRef.current.reports.map((r) => r.id),
+      makkahYear
+    );
+
+    const isManagerActor = isExclusiveSafetyManager(activeUser);
+    const immediateApprove =
+      isManagerActor && payload.approveImmediatelyByManager;
+
+    const actorNameAr =
+      getLocalizedUserName(activeUser, 'ar')
+        .replace(/\s*\|\s*[A-Za-z][^|]*$/g, '')
+        .trim() || activeUser.name;
+    const actorRoleAr = getRoleLabel('ar', activeUser.role);
+
+    const preparerStamp = buildOfficialStamp(activeUser, 'preparer', nowIso);
+    const supervisorStamp = !isManagerActor
+      ? buildOfficialStamp(activeUser, 'supervisor', nowIso)
+      : undefined;
+    const managerStamp = immediateApprove
+      ? buildOfficialStamp(activeUser, 'executive', nowIso)
+      : undefined;
+
+    const officialManagerLabel = `${actorNameAr} — مدير السلامة`;
+
+    const enrichedInvestigationData = {
+      ...payload.investigationData,
+      preparerName: actorNameAr,
+      preparerRoleAr: actorRoleAr,
+      preparedDateMakkah: riyadhTs,
+      ...(!isManagerActor
+        ? {
+            supervisorVerifiedBy: actorNameAr,
+            supervisorVerifiedAt: riyadhTs,
+            supervisorSignature: payload.signatureDataUrl || undefined,
+          }
+        : {}),
+      ...(immediateApprove
+        ? {
+            managerApprovedBy: officialManagerLabel,
+            managerApprovedAt: riyadhTs,
+            managerSignature: payload.signatureDataUrl || undefined,
+          }
+        : {}),
+    };
+
+    const creationLog: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-INV-${Math.random().toString(36).slice(2, 5)}`,
+      action: immediateApprove
+        ? 'إنشاء واعتماد نهائي مباشر لتقرير التحقيق في الحادث من مدير السلامة'
+        : 'إنشاء وتحقق مشرف الوردية — رفع تقرير التحقيق مباشرة لاعتماد مدير السلامة',
+      actorId: activeUser.id,
+      actorName: actorNameAr,
+      actorRoleAr,
+      timestamp: nowIso,
+      riyadhTimestamp: riyadhTs,
+    };
+
+    const newReport: HseReport = {
+      id: reportId,
+      category: 'incident',
+      title: payload.title.slice(0, 290),
+      floor: payload.floor || 'G',
+      area: payload.area || 'فندق بولمان زمزم مكة',
+      severity: payload.severity || 'high',
+      status: immediateApprove ? 'approved' : 'approved_by_supervisor',
+      notes: payload.notes,
+      photos: payload.photos,
+      createdById: activeUser.id,
+      createdByName: actorNameAr,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      supervisorNotes: !isManagerActor
+        ? 'تم التحقق الميداني من مشرف الوردية ورفع تقرير التحقيق مباشرة للاعتماد النهائي لمدير السلامة.'
+        : '',
+      supervisorSignature:
+        !isManagerActor && payload.signatureDataUrl
+          ? payload.signatureDataUrl
+          : undefined,
+      reviewedByName: !isManagerActor ? actorNameAr : '',
+      reviewedAt: !isManagerActor ? nowIso : '',
+      managerNotified: true,
+      managerNotifiedAt: nowIso,
+      managerSignature:
+        immediateApprove && payload.signatureDataUrl
+          ? payload.signatureDataUrl
+          : undefined,
+      managerNotes: immediateApprove
+        ? 'تم إعداد واعتماد تقرير التحقيق في الحادث نهائياً من مدير السلامة.'
+        : undefined,
+      managerApprovedBy: immediateApprove ? officialManagerLabel : undefined,
+      managerApprovedAt: immediateApprove ? nowIso : undefined,
+      locked: immediateApprove,
+      preparerStamp,
+      supervisorStamp,
+      managerStamp,
+      updateHistory: [creationLog],
+      investigationData: enrichedInvestigationData,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: [newReport, ...prev.reports],
+    }));
+
+    // Strictly ONE Firestore write on submit (zero background writes / zero extra notification writes)
+    let savedReport: HseReport = newReport;
+    const writeRes = await trackCloudWrite(
+      saveReportToFirestore(newReport, next, activeUser.id).then(
+        ({ result, report: committed }) => {
+          savedReport = committed;
+          const mediaChanged =
+            committed.photos.join('|') !== newReport.photos.join('|') ||
+            committed.supervisorSignature !== newReport.supervisorSignature ||
+            committed.managerSignature !== newReport.managerSignature;
+          if (mediaChanged) {
+            updateLocalState((prev) => ({
+              ...prev,
+              reports: prev.reports.map((r) =>
+                r.id === committed.id
+                  ? {
+                      ...r,
+                      photos: committed.photos,
+                      supervisorSignature: committed.supervisorSignature,
+                      managerSignature: committed.managerSignature,
+                    }
+                  : r
+              ),
+            }));
+          }
+          return result;
+        }
+      )
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        immediateApprove
+          ? `تم حفظ واعتماد تقرير التحقيق (${reportId}) نهائياً بنجاح.`
+          : `تم حفظ تقرير التحقيق (${reportId}) ورفعه مباشرة للاعتماد النهائي لمدير السلامة.`,
+        'success'
+      );
+    }
+
+    return savedReport;
+  };
+
+  const handleManagerApproveReport = (
+    reportId: string,
+    managerNotes: string,
+    signatureDataUrl: string,
+    managerStamp?: OfficialApprovalStamp
+  ) => {
+    if (!activeUser || !canStampOfficialManagerApproval) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'الاعتماد والختم النهائي حصري لحساب مدير السلامة فقط (غير متاح لحسابات الدعم الفني 0000 أو التجربة 9999 أو المشرفين).'
+          : 'Final official approval and stamping is restricted exclusively to the Safety Manager account.',
+        'warning'
+      );
+      return;
+    }
+    const target = stateRef.current.reports.find((r) => r.id === reportId);
+    if (!target) return;
+    if (
+      isRecordLockedAfterApproval(target) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا التقرير معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.'
+          : 'This report is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso, true);
+    const managerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const officialManagerLabel = `${managerNameAr} — مدير السلامة`;
+    const cleanNotes =
+      normalizeInput(managerNotes) ||
+      (state.lang === 'ar'
+        ? 'تم الاعتماد النهائي وختم السجل من مدير السلامة.'
+        : 'Final executive approval granted by Safety Manager.');
+
+    const appliedManagerStamp =
+      managerStamp || buildOfficialStamp(activeUser, 'executive', nowIso);
+
+    const managerLogEntry: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-MGR-${Math.random().toString(36).slice(2, 5)}`,
+      action: 'اعتماد وختم نهائي من مدير السلامة (مختوم من المدير)',
+      actorId: activeUser.id,
+      actorName: managerNameAr,
+      actorRoleAr: 'مدير السلامة',
+      timestamp: nowIso,
+      riyadhTimestamp: riyadhTs,
+      note: cleanNotes,
+    };
+
+    const updatedReport: HseReport = {
+      ...target,
+      status: 'approved',
+      managerNotes: cleanNotes,
+      managerSignature: signatureDataUrl || target.managerSignature,
+      managerStamp: appliedManagerStamp,
+      managerApprovedBy: officialManagerLabel,
+      managerApprovedAt: nowIso,
+      locked: true,
+      updatedAt: nowIso,
+      updateHistory: [...(target.updateHistory || []), managerLogEntry],
+      ...(target.investigationData
+        ? {
+            investigationData: {
+              ...target.investigationData,
+              managerApprovedBy: officialManagerLabel,
+              managerApprovedAt: riyadhTs,
+              managerSignature:
+                signatureDataUrl || target.investigationData.managerSignature,
+            },
+          }
+        : {}),
+    };
+
+    const appreciation = pickRotatingManagerApprovalAppreciation();
+    const reviewingSupervisor = findSupervisorByName(
+      stateRef.current.users,
+      target.reviewedByName
+    );
+    const managerApprovalRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.createdById,
+        reviewingSupervisor,
+        ...(reviewingSupervisor
+          ? []
+          : resolveActiveShiftSupervisors(
+              stateRef.current.users,
+              stateRef.current.shiftAttendances
+            )),
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const newNotifs: HseNotification[] = [
+      {
+        id: `NTF-${Date.now()}-MGRAPP-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: 'officer',
+        targetUserId: target.createdById,
+        recipientIds: managerApprovalRecipients,
+        isGlobalEmergency: false,
+        targetRoute: 'reports_archive',
+        reportId: target.id,
+        titleAr: `اعتماد مدير السلامة النهائي: ${target.id}`,
+        titleEn: `Safety Manager Final Approval: ${target.id}`,
+        bodyAr: `اعتمد وختم ${officialManagerLabel} التقرير (${target.title}) نهائياً.\n${appreciation.ar}`,
+        bodyEn: `Safety Manager ${managerNameAr} granted final approval for (${target.title}).\n${appreciation.en}`,
+        read: false,
+        createdAt: nowIso,
+      },
+    ];
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
+      notifications: [...newNotifs, ...prev.notifications],
+    }));
+    syncReportAndNotifications(updatedReport, newNotifs, next);
+
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم الاعتماد النهائي وختم السجل بنجاح من مدير السلامة.'
+        : 'Final approval and Manager stamp saved.',
+      'success'
+    );
+  };
+
+  const handleBatchManagerApprove = async (payload: {
+    reportIds: string[];
+    dailyReportIds?: string[];
+  }): Promise<boolean> => {
+    if (!activeUser || !canStampOfficialManagerApproval) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'صلاحية الاعتماد والختم الجماعي حصرية لحساب مدير السلامة فقط.'
+          : 'Batch final approval is restricted exclusively to the Safety Manager.',
+        'warning'
+      );
+      return false;
+    }
+
+    const reportIdSet = new Set(payload.reportIds || []);
+    const dailyIdSet = new Set(payload.dailyReportIds || []);
+
+    const targetReports = stateRef.current.reports.filter(
+      (r) =>
+        reportIdSet.has(r.id) &&
+        r.status !== 'approved' &&
+        !r.managerApprovedAt
+    );
+    const targetDailyReports = (
+      stateRef.current.supervisorDailyReports || []
+    ).filter(
+      (d) =>
+        dailyIdSet.has(d.id) &&
+        d.status !== 'approved' &&
+        !d.managerApprovedAt
+    );
+
+    const totalCount = targetReports.length + targetDailyReports.length;
+    if (totalCount === 0) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'لا توجد سجلات غير معتمدة ضمن التحديد الحالي.'
+          : 'No unapproved records found in current selection.',
+        'info'
+      );
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso, true);
+    const managerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const officialManagerLabel = `${managerNameAr} — مدير السلامة`;
+    const executiveStamp = buildOfficialStamp(activeUser, 'executive', nowIso);
+
+    const updatedReportsMap = new Map<string, HseReport>();
+    for (const r of targetReports) {
+      const logEntry: ReportUpdateLogEntry = {
+        id: `LOG-${Date.now()}-BMGR-${Math.random().toString(36).slice(2, 6)}`,
+        action: `اعتماد وختم نهائي جماعي (${totalCount} سجلات) — مختوم من المدير`,
+        actorId: activeUser.id,
+        actorName: managerNameAr,
+        actorRoleAr: 'مدير السلامة',
+        timestamp: nowIso,
+        riyadhTimestamp: riyadhTs,
+        batchCount: totalCount,
+      };
+      updatedReportsMap.set(r.id, {
+        ...r,
+        status: 'approved',
+        managerApprovedBy: officialManagerLabel,
+        managerApprovedAt: nowIso,
+        managerStamp: executiveStamp,
+        managerNotes:
+          r.managerNotes ||
+          'تم الاعتماد النهائي وختم السجل ضمن الاعتماد الجماعي من مدير السلامة.',
+        locked: true,
+        updatedAt: nowIso,
+        updateHistory: [...(r.updateHistory || []), logEntry],
+      });
+    }
+
+    const updatedDailyMap = new Map<string, SupervisorDailyReport>();
+    for (const d of targetDailyReports) {
+      const logEntry: ReportUpdateLogEntry = {
+        id: `LOG-${Date.now()}-BDLY-${Math.random().toString(36).slice(2, 6)}`,
+        action: `اعتماد وختم نهائي جماعي (${totalCount} سجلات) — مختوم من المدير`,
+        actorId: activeUser.id,
+        actorName: managerNameAr,
+        actorRoleAr: 'مدير السلامة',
+        timestamp: nowIso,
+        riyadhTimestamp: riyadhTs,
+        batchCount: totalCount,
+      };
+      updatedDailyMap.set(d.id, {
+        ...d,
+        status: 'approved',
+        managerApprovedBy: officialManagerLabel,
+        managerApprovedById: activeUser.id,
+        managerApprovedAt: nowIso,
+        managerStamp: executiveStamp,
+        managerNotes:
+          d.managerNotes ||
+          'تم الاعتماد النهائي وختم التقرير اليومي ضمن الاعتماد الجماعي من مدير السلامة.',
+        locked: true,
+        updatedAt: nowIso,
+        updateHistory: [...(d.updateHistory || []), logEntry],
+      });
+    }
+
+    const updatedReportsList = Array.from(updatedReportsMap.values());
+    const updatedDailyList = Array.from(updatedDailyMap.values());
+
+    const writeRes = await trackCloudWrite(
+      batchApproveRecordsInFirestore({
+        reports: updatedReportsList,
+        dailyReports: updatedDailyList,
+      })
+    );
+
+    if (!writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تعذر حفظ الاعتماد الجماعي في قاعدة البيانات. يرجى المحاولة مجدداً.'
+          : 'Failed to commit batch approval to Firestore. Please try again.',
+        'danger'
+      );
+      return false;
+    }
+
+    updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => updatedReportsMap.get(r.id) || r),
+      supervisorDailyReports: (prev.supervisorDailyReports || []).map(
+        (d) => updatedDailyMap.get(d.id) || d
+      ),
+    }));
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم اعتماد وختم عدد (${totalCount}) سجلات نهائياً بختم ${officialManagerLabel}.`
+        : `Successfully approved and stamped (${totalCount}) records.`,
+      'success'
+    );
+    return true;
+  };
+
+  const handleExecuteMonthlySafePurge = async (
+    dataset: MonthlyArchiveDataset
+  ): Promise<{
+    ok: boolean;
+    deletedDocsCount: number;
+    deletedMediaCount: number;
+    updatedLogs?: ReportUpdateLogEntry[];
+  }> => {
+    if (!activeUser || !canAccessMonthlyArchive) {
+      pushToast(
+        'صلاحية الأرشفة الشهرية وتصفية السجل حصرية لمدير السلامة أو الدعم الفني فقط.',
+        'warning'
+      );
+      return { ok: false, deletedDocsCount: 0, deletedMediaCount: 0 };
+    }
+
+    // Re-validate every candidate against latest live state so NO open/in-progress/awaiting-supervisor
+    // record can ever be deleted even if reopened right before confirmation.
+    const latest = stateRef.current;
+    const requestedReportIds = new Set([
+      ...dataset.purgeableFieldReports.map((r) => r.id),
+      ...dataset.purgeableInspections.map((r) => r.id),
+    ]);
+    const requestedMedicalIds = new Set(
+      dataset.purgeableMedicalCases.map((m) => m.id)
+    );
+    const requestedAttendanceIds = new Set(
+      dataset.purgeableShiftAttendances.map((a) => a.id)
+    );
+    const requestedDailyIds = new Set(
+      dataset.purgeableDailyReports.map((d) => d.id)
+    );
+
+    const verifiedReports = latest.reports.filter(
+      (r) =>
+        requestedReportIds.has(r.id) &&
+        (r.category === 'inspection'
+          ? isInspectionPurgeable(r)
+          : isFieldReportPurgeable(r))
+    );
+    const verifiedMedical = (latest.medicalCases || []).filter(
+      (m) => requestedMedicalIds.has(m.id) && isMedicalCasePurgeable(m)
+    );
+    const verifiedAttendances = (latest.shiftAttendances || []).filter(
+      (a) => requestedAttendanceIds.has(a.id) && isShiftAttendancePurgeable(a)
+    );
+    const verifiedDaily = (latest.supervisorDailyReports || []).filter(
+      (d) => requestedDailyIds.has(d.id) && isDailyReportPurgeable(d)
+    );
+
+    const verifiedReportIds = verifiedReports.map((r) => r.id);
+    const verifiedMedicalIds = verifiedMedical.map((m) => m.id);
+    const verifiedAttendanceIds = verifiedAttendances.map((a) => a.id);
+    const verifiedDailyIds = verifiedDaily.map((d) => d.id);
+    const verifiedDailyDates = verifiedDaily
+      .map((d) => d.date)
+      .filter((d): d is string => Boolean(d));
+
+    const totalToDelete =
+      verifiedReportIds.length +
+      verifiedMedicalIds.length +
+      verifiedAttendanceIds.length +
+      verifiedDailyIds.length;
+
+    if (totalToDelete === 0) {
+      pushToast(
+        'لا توجد سجلات معتمدة نهائياً أو مغلقة قابلة للتصفية في هذا الشهر.',
+        'info'
+      );
+      return { ok: true, deletedDocsCount: 0, deletedMediaCount: 0 };
+    }
+
+    const storageUrls = new Set<string>();
+    const collectHttpsStorage = (raw?: string | null) => {
+      if (typeof raw !== 'string') return;
+      const trimmed = raw.trim();
+      if (
+        /^https:\/\/(?:firebasestorage\.googleapis\.com|storage\.googleapis\.com)\//i.test(
+          trimmed
+        )
+      ) {
+        storageUrls.add(trimmed);
+      }
+    };
+    for (const r of verifiedReports) {
+      (r.photos || []).forEach(collectHttpsStorage);
+      collectHttpsStorage(r.supervisorSignature);
+      collectHttpsStorage(r.managerSignature);
+    }
+    for (const m of verifiedMedical) {
+      (m.photos || []).forEach(collectHttpsStorage);
+      collectHttpsStorage(m.dutyManagerSignature);
+    }
+    for (const d of verifiedDaily) {
+      (d.photos || []).forEach(collectHttpsStorage);
+      collectHttpsStorage(d.signature);
+      collectHttpsStorage(d.supervisorSignature);
+      collectHttpsStorage(d.managerSignature);
+    }
+
+    const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso);
+    const actorName =
+      activeUser.nameAr || activeUser.name || 'مدير السلامة';
+    const actorRoleAr = isSupportAccount(activeUser)
+      ? 'الدعم الفني'
+      : 'مدير السلامة';
+
+    const logEntry: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-PURGE-${Math.random().toString(36).slice(2, 6)}`,
+      action: `أرشفة وتصفية آمنة لسجلات شهر (${dataset.month}) المعتمدة نهائياً`,
+      actorId: activeUser.id,
+      actorName,
+      actorRoleAr,
+      timestamp: nowIso,
+      riyadhTimestamp: riyadhTs,
+      batchCount: totalToDelete,
+      note: `تم حذف ${verifiedReportIds.length} بلاغ/جولة، ${verifiedMedicalIds.length} حالة إسعافية، ${verifiedAttendanceIds.length} كشف تحضير، ${verifiedDailyIds.length} تقرير يومي (و${storageUrls.size} صورة تخزين) مع الإبقاء التام على السجلات المفتوحة وقيد المتابعة.`,
+    };
+
+    const purgeRes = await batchPurgeMonthlyArchiveInFirestore({
+      month: dataset.month,
+      reportIds: verifiedReportIds,
+      medicalCaseIds: verifiedMedicalIds,
+      shiftAttendanceIds: verifiedAttendanceIds,
+      dailyReportIds: verifiedDailyIds,
+      dailyReportDates: verifiedDailyDates,
+      storageMediaUrls: Array.from(storageUrls),
+      logEntry,
+    });
+    await trackCloudWrite(Promise.resolve(purgeRes));
+
+    if (!purgeRes.ok) {
+      pushToast(
+        'تعذر تنفيذ التصفية الآمنة في قاعدة البيانات. لم يتم حذف أي سجلات.',
+        'danger'
+      );
+      return {
+        ok: false,
+        deletedDocsCount: 0,
+        deletedMediaCount: 0,
+        updatedLogs: purgeRes.updatedLogs,
+      };
+    }
+
+    const delReportSet = new Set(verifiedReportIds);
+    const delMedicalSet = new Set(verifiedMedicalIds);
+    const delAttendanceSet = new Set(verifiedAttendanceIds);
+    const delDailySet = new Set(verifiedDailyIds);
+
+    updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.filter((r) => !delReportSet.has(r.id)),
+      medicalCases: (prev.medicalCases || []).filter(
+        (m) => !delMedicalSet.has(m.id)
+      ),
+      shiftAttendances: (prev.shiftAttendances || []).filter(
+        (a) => !delAttendanceSet.has(a.id)
+      ),
+      supervisorDailyReports: (prev.supervisorDailyReports || []).filter(
+        (d) => !delDailySet.has(d.id)
+      ),
+    }));
+
+    pushToast(
+      `تمت تصفية وحذف (${purgeRes.deletedDocsCount}) سجل معتمد نهائياً لشهر ${dataset.month} بنجاح وتوثيق العملية في سجل التحديثات.`,
+      'success'
+    );
+
+    return {
+      ok: true,
+      deletedDocsCount: purgeRes.deletedDocsCount,
+      deletedMediaCount: purgeRes.deletedMediaCount,
+      updatedLogs: purgeRes.updatedLogs,
+    };
+  };
+
+  const handleManagerReturnToSupervisor = (
+    reportId: string,
+    managerNotes: string
+  ) => {
+    if (!activeUser || !isSystemAdmin(activeUser)) return;
+    const target = stateRef.current.reports.find((r) => r.id === reportId);
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'صلاحية فتح أو تعديل السجل المعتمد حصرية لمدير السلامة أو الدعم الفني فقط.'
+          : 'Only the Safety Manager or Technical Support can unlock or amend an approved record.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const cleanNotes =
+      normalizeInput(managerNotes) ||
+      (state.lang === 'ar'
+        ? 'أُعيد من مدير السلامة لمراجعة المشرف واستكمال الملاحظات.'
+        : 'Returned by Safety Manager for Supervisor review.');
+
+    const updatedReport: HseReport = {
+      ...target,
+      status: 'pending_supervisor',
+      managerNotified: false,
+      managerNotes: cleanNotes,
+      managerApprovedAt: undefined,
+      managerApprovedBy: undefined,
+      locked: false,
+      updatedAt: nowIso,
+    };
+
+    const reviewingSup = findSupervisorByName(
+      stateRef.current.users,
+      target.reviewedByName
+    );
+    const managerReturnRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.createdById,
+        reviewingSup,
+        ...(reviewingSup
+          ? []
+          : resolveActiveShiftSupervisors(
+              stateRef.current.users,
+              stateRef.current.shiftAttendances
+            )),
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const newNotif: HseNotification = {
+      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'supervisor',
+      recipientIds: managerReturnRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'supervisor_review',
+      reportId: target.id,
+      titleAr: `إعادة تقرير من مدير السلامة: ${target.id}`,
+      titleEn: `Returned by Safety Manager: ${target.id}`,
+      bodyAr: `أعاد المدير ${activeUser.name} التقرير (${target.title}) للمراجعة: ${cleanNotes}`,
+      bodyEn: `Manager ${activeUser.name} returned (${target.title}): ${cleanNotes}`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
+      notifications: [newNotif, ...prev.notifications],
+    }));
+    syncReportAndNotifications(updatedReport, [newNotif], next);
+
+    pushToast(
+      state.lang === 'ar'
+        ? 'تمت إعادة التقرير إلى مشرف السلامة بملاحظات المدير.'
+        : 'Report returned to Safety Supervisor.',
+      'info'
+    );
+  };
+
+  const handleExportBackup = () => {
+    if (!activeUser || !isSystemAdmin(activeUser)) return;
+    exportStateBackupJson(stateRef.current);
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم تنزيل النسخة الاحتياطية المشفرة كلمات مرورها بنجاح.'
+        : 'Privacy-protected backup file downloaded.',
+      'success'
+    );
+  };
+
+  const handleImportBackup = (rawJson: string) => {
+    if (!activeUser || !isSystemAdmin(activeUser)) return;
+    const imported = parseBackupJson(rawJson);
+    if (!imported) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'ملف النسخة الاحتياطية غير صالح.'
+          : 'Invalid backup JSON file.',
+        'danger'
+      );
+      return;
+    }
+    const saved = persistState(imported, true);
+    stateRef.current = saved;
+    setState(saved);
+    void trackCloudWrite(saveStateToFirestore(saved, activeUser.id));
+    pushToast(
+      saved.lang === 'ar'
+        ? 'تمت استعادة البيانات وجاري رفعها لقاعدة البيانات السحابية.'
+        : 'Data restored and syncing to cloud database.',
+      'success'
+    );
+  };
+
+  const handleSubmitShiftAttendance = (
+    record: ShiftAttendanceRecord,
+    options?: { silent?: boolean }
+  ) => {
+    if (!activeUser) return;
+    if (isPreviewMode) {
+      if (!options?.silent) {
+        pushToast(
+          state.lang === 'ar'
+            ? 'وضع المعاينة للقراءة والاختبار فقط — لا يتم حفظ تعديلات تحضير الورديات.'
+            : 'Preview Mode is read-only — shift attendance changes are not saved.',
+          'info'
+        );
+      }
+      return;
+    }
+    if (!canManageShiftRoster(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'إدارة كشف تحضير الشفت مخصصة للمشرفين وإدارة السلامة فقط.'
+          : 'Shift roster management is restricted to Supervisors and Safety Management.',
+        'warning'
+      );
+      return;
+    }
+    const existingRec = (stateRef.current.shiftAttendances || []).find(
+      (s) => s.id === record.id || (s.date === record.date && s.shift === record.shift)
+    );
+    const guardEntries =
+      existingRec?.entries && existingRec.entries.length > 0
+        ? existingRec.entries
+        : record.entries;
+    if (
+      !canEditOrDeleteShiftRosterEntry(activeUser, existingRec, {
+        entries: guardEntries,
+        users: stateRef.current.users,
+      })
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تعديل كشف تحضير الشفت مخصص للمشرفين والإدارة، أو للموظف المناوب (حاضر) في الشفت عند غياب المشرف.'
+          : 'Editing shift attendance is restricted to Supervisors/Management, or an on-duty Present officer when no supervisor is active.',
+        'warning'
+      );
+      return;
+    }
+    if (
+      isRecordLockedAfterApproval(existingRec) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا الكشف معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.'
+          : 'This shift roster is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const updatedByName = activeUser.name || getLocalizedUserName(activeUser, 'ar');
+    const canonicalDocId = buildShiftAttendanceDocId(record.date, record.shift);
+    const recordWithTimestamp: ShiftAttendanceRecord = {
+      ...record,
+      id: canonicalDocId,
+      updatedBy: record.updatedBy || updatedByName,
+      editedById: record.editedById || activeUser.id,
+      editedByName: record.editedByName || updatedByName,
+      editedAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const isExistingEdit = Boolean(existingRec);
+
+    const upsertByDateAndShift = (
+      list: ShiftAttendanceRecord[],
+      nextRec: ShiftAttendanceRecord
+    ): ShiftAttendanceRecord[] => {
+      const filtered = list.filter(
+        (s) =>
+          s.id !== nextRec.id &&
+          !(s.date === nextRec.date && s.shift === nextRec.shift)
+      );
+      const SHIFT_RANK: Record<ShiftType, number> = {
+        night: 3,
+        evening: 2,
+        morning: 1,
+      };
+      return [nextRec, ...filtered].sort((a, b) => {
+        const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+        if (dateCmp !== 0) return dateCmp;
+        return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
+      });
+    };
+
+    if (options?.silent) {
+      const next = updateLocalState((prev) => ({
+        ...prev,
+        shiftAttendances: upsertByDateAndShift(
+          prev.shiftAttendances || [],
+          recordWithTimestamp
+        ),
+      }));
+      void trackCloudWrite(
+        saveShiftAttendanceToFirestore(recordWithTimestamp, next, activeUser.id),
+        false
+      );
+      return;
+    }
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      shiftAttendances: upsertByDateAndShift(
+        prev.shiftAttendances || [],
+        recordWithTimestamp
+      ),
+    }));
+
+    // Strictly ONE Firestore write on explicit save ("اعتماد وحفظ كشف الوردية")
+    void trackCloudWrite(
+      saveShiftAttendanceToFirestore(recordWithTimestamp, next, activeUser.id)
+    );
+
+    pushToast(
+      isExistingEdit
+        ? state.lang === 'ar'
+          ? 'تم حفظ تعديلات تحضير الشفت ومزامنتها سحابياً بنجاح.'
+          : 'Shift attendance edits saved and synced to cloud.'
+        : state.lang === 'ar'
+          ? 'تم اعتماد وحفظ كشف الوردية سحابياً بنجاح.'
+          : 'Shift attendance submitted and saved successfully.',
+      'success'
+    );
+  };
+
+  const handleDeleteOfficerFromShiftRoster = async (
+    date: string,
+    shift: ShiftType,
+    entry: ShiftAttendanceEntry
+  ): Promise<boolean> => {
+    if (!activeUser) return false;
+    if (isPreviewMode) {
+      pushToast(
+        'وضع المعاينة للقراءة فقط — لا يمكن حذف تحضير الموظف أثناء المعاينة.',
+        'info'
+      );
+      return false;
+    }
+
+    const existingRec = (stateRef.current.shiftAttendances || []).find(
+      (s) => s.date === date && s.shift === shift
+    );
+    if (
+      !canEditOrDeleteShiftRosterEntry(activeUser, existingRec, {
+        entries: existingRec?.entries,
+        users: stateRef.current.users,
+      })
+    ) {
+      pushToast(
+        'صلاحية حذف أو تعديل التحضير مخصصة للمشرفين ومدير السلامة، أو للموظف المناوب (حاضر) عند عدم وجود مشرف مناوب.',
+        'warning'
+      );
+      return false;
+    }
+
+    if (
+      isRecordLockedAfterApproval(existingRec) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        'هذا الكشف معتمد ومقفل نهائياً من مدير السلامة ولا يمكن حذف الموظفين منه.',
+        'warning'
+      );
+      return false;
+    }
+
+    const docId = existingRec?.id || buildShiftAttendanceDocId(date, shift);
+    const actorName =
+      activeUser.name || getLocalizedUserName(activeUser, 'ar');
+
+    const { result, record, lockedError } =
+      await deleteShiftAttendanceEntryFromFirestore({
+        docId,
+        userId: entry.userId,
+        loginId: entry.loginId,
+        actorId: activeUser.id,
+        actorName,
+        canUnlock: canUnlockApprovedRecord(activeUser),
+        notesBuilder: buildAutoArabicShiftSummary,
+      });
+
+    if (lockedError) {
+      pushToast(
+        'هذا الكشف معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.',
+        'warning'
+      );
+      return false;
+    }
+
+    await trackCloudWrite(Promise.resolve(result));
+    if (!result.ok) {
+      return false;
+    }
+
+    if (record) {
+      updateLocalState((prev) => {
+        const list = prev.shiftAttendances || [];
+        const nextList = list.some((s) => s.id === record.id)
+          ? list.map((s) => (s.id === record.id ? record : s))
+          : [record, ...list];
+        return {
+          ...prev,
+          shiftAttendances: nextList,
+        };
+      });
+    }
+
+    pushToast(
+      `تم حذف تحضير ${entry.userName} نهائياً من كشف ${getShiftLabel('ar', shift)}.`,
+      'success'
+    );
+    return true;
+  };
+
+  const handleTransferOfficerShift = async (
+    date: string,
+    fromShift: ShiftType,
+    toShift: ShiftType,
+    entry: ShiftAttendanceEntry
+  ): Promise<boolean> => {
+    if (!activeUser || fromShift === toShift) return false;
+    if (isPreviewMode) {
+      pushToast(
+        'وضع المعاينة للقراءة فقط — لا يمكن نقل الموظف بين الورديات أثناء المعاينة.',
+        'info'
+      );
+      return false;
+    }
+
+    const existingFromRec = (stateRef.current.shiftAttendances || []).find(
+      (s) => s.date === date && s.shift === fromShift
+    );
+    const existingToRec = (stateRef.current.shiftAttendances || []).find(
+      (s) => s.date === date && s.shift === toShift
+    );
+
+    if (
+      !canEditOrDeleteShiftRosterEntry(activeUser, existingFromRec, {
+        entries: existingFromRec?.entries,
+        users: stateRef.current.users,
+      })
+    ) {
+      pushToast(
+        'صلاحية نقل الموظف للشفت الصحيح مخصصة للمشرفين ومدير السلامة، أو للموظف المناوب (حاضر) عند عدم وجود مشرف مناوب.',
+        'warning'
+      );
+      return false;
+    }
+
+    if (
+      (isRecordLockedAfterApproval(existingFromRec) ||
+        isRecordLockedAfterApproval(existingToRec)) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        'أحد كشوف الورديات معتمد ومقفل نهائياً من مدير السلامة ولا يمكن النقل إليه أو منه.',
+        'warning'
+      );
+      return false;
+    }
+
+    const targetHours = getStandardShiftWindow(toShift);
+    const actorName =
+      activeUser.name || getLocalizedUserName(activeUser, 'ar');
+
+    const { result, sourceRecord, targetRecord, lockedError } =
+      await transferShiftAttendanceEntryInFirestore({
+        date,
+        fromShift,
+        toShift,
+        entry,
+        targetShiftFrom: targetHours.from,
+        targetShiftTo: targetHours.to,
+        actorId: activeUser.id,
+        actorName,
+        canUnlock: canUnlockApprovedRecord(activeUser),
+        notesBuilder: buildAutoArabicShiftSummary,
+      });
+
+    if (lockedError) {
+      pushToast(
+        'أحد كشوف الورديات معتمد ومقفل نهائياً من مدير السلامة ولا يمكن النقل إليه أو منه.',
+        'warning'
+      );
+      return false;
+    }
+
+    await trackCloudWrite(Promise.resolve(result));
+    if (!result.ok) {
+      return false;
+    }
+
+    updateLocalState((prev) => {
+      let nextList = [...(prev.shiftAttendances || [])];
+      for (const updated of [sourceRecord, targetRecord]) {
+        if (!updated) continue;
+        if (nextList.some((s) => s.id === updated.id)) {
+          nextList = nextList.map((s) => (s.id === updated.id ? updated : s));
+        } else {
+          nextList = [updated, ...nextList];
+        }
+      }
+      return {
+        ...prev,
+        shiftAttendances: nextList,
+      };
+    });
+
+    pushToast(
+      `تم نقل ${entry.userName} إلى ${getShiftLabel('ar', toShift)} بنجاح.`,
+      'success'
+    );
+    return true;
+  };
+
+  const handleApproveAndLockShiftAttendance = async (
+    record: ShiftAttendanceRecord
+  ) => {
+    if (!activeUser || isPreviewMode || !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'الاعتماد النهائي وقفل كشف الوردية حصري لمدير السلامة أو الدعم الفني فقط.'
+          : 'Final approval and roster locking is restricted to the Safety Manager or Technical Support.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const actorName = getLocalizedUserName(activeUser, state.lang) || activeUser.name;
+    const patch = {
+      locked: true,
+      managerApprovedAt: nowIso,
+      managerApprovedBy: actorName,
+      managerApprovedById: activeUser.id,
+      updatedAt: nowIso,
+    };
+
+    updateLocalState((prev) => ({
+      ...prev,
+      shiftAttendances: (prev.shiftAttendances || []).map((s) =>
+        s.id === record.id ? { ...s, ...patch } : s
+      ),
+    }));
+
+    const res = await trackCloudWrite(
+      updateShiftAttendanceLockInFirestore(record.id, patch)
+    );
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم الاعتماد النهائي لمدير السلامة وقفل كشف الوردية للقراءة فقط.'
+          : 'Shift roster finally approved by Safety Manager and locked read-only.',
+        'success'
+      );
+    }
+  };
+
+  const handleUnlockShiftAttendance = async (record: ShiftAttendanceRecord) => {
+    if (!activeUser || isPreviewMode || !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'فتح قفل الكشف المعتمد حصري لمدير السلامة (3569) أو الدعم الفني (0000).'
+          : 'Only the Safety Manager (3569) or Technical Support (0000) can unlock an approved roster.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const actorName = getLocalizedUserName(activeUser, state.lang) || activeUser.name;
+    const patch = {
+      locked: false,
+      unlockedByName: actorName,
+      unlockedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    updateLocalState((prev) => ({
+      ...prev,
+      shiftAttendances: (prev.shiftAttendances || []).map((s) =>
+        s.id === record.id ? { ...s, ...patch } : s
+      ),
+    }));
+
+    const res = await trackCloudWrite(
+      updateShiftAttendanceLockInFirestore(record.id, patch)
+    );
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم فتح قفل كشف الوردية للتعديل.'
+          : 'Shift roster unlocked for amendment.',
+        'info'
+      );
+    }
+  };
+
+  const handleUnlockReport = async (reportId: string) => {
+    if (!activeUser || isPreviewMode || !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'فتح قفل التقرير المعتمد حصري لمدير السلامة (3569) أو الدعم الفني (0000).'
+          : 'Only the Safety Manager (3569) or Technical Support (0000) can unlock an approved record.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const actorName = getLocalizedUserName(activeUser, state.lang) || activeUser.name;
+    const patch = {
+      locked: false,
+      unlockedByName: actorName,
+      unlockedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    updateLocalState((prev) => ({
+      ...prev,
+      reports: prev.reports.map((r) =>
+        r.id === reportId ? { ...r, ...patch } : r
+      ),
+    }));
+
+    const res = await trackCloudWrite(updateReportLockInFirestore(reportId, patch));
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم فتح قفل السجل المعتمد للتعديل.'
+          : 'Approved record unlocked for amendment.',
+        'info'
+      );
+    }
+  };
+
+  const handleUnlockDailyReport = async (reportId: string) => {
+    if (!activeUser || isPreviewMode || !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'فتح قفل التقرير اليومي المعتمد حصري لمدير السلامة (3569) أو الدعم الفني (0000).'
+          : 'Only the Safety Manager (3569) or Technical Support (0000) can unlock an approved daily report.',
+        'warning'
+      );
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const actorName = getLocalizedUserName(activeUser, state.lang) || activeUser.name;
+    const patch = {
+      locked: false,
+      unlockedByName: actorName,
+      unlockedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    updateLocalState((prev) => ({
+      ...prev,
+      supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+        d.id === reportId ? { ...d, ...patch } : d
+      ),
+    }));
+
+    const res = await trackCloudWrite(
+      updateDailyReportLockInFirestore(reportId, patch)
+    );
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم فتح قفل التقرير اليومي المعتمد للتعديل.'
+          : 'Approved daily report unlocked for amendment.',
+        'info'
+      );
+    }
+  };
+
+  const attendanceLoaded = Boolean(
+    loggedInUser && attendanceLoadedForUserId === loggedInUser.id
+  );
+
+  // Post-Login Daily Shift Attendance Prompt ("تأكيد تسجيل الحضور والوردية"):
+  // - Waits strictly until the live Firestore attendance snapshot finishes loading (`attendanceLoaded === true`).
+  // - Excludes ONLY Technical Support (`0000` / `الدعم الفني`) and simulated Role Preview mode.
+  // - Tracks per-user + todayDate strictly in React state (never stale localStorage/sessionStorage)
+  //   so switching accounts on a shared iPad/device always prompts the newly logged-in employee.
+  // - Reliably matches user by ANY identifier (`employeeId`, `loginId`, `code`, `id`, `username`, or Arabic/English name)
+  //   and prompts whenever they do NOT already have a confirmed status (`Present`, `Late`, `Off`, `Leave`) for today.
+  useEffect(() => {
+    if (!loggedInUser) {
+      setDailyAttendancePromptOpen(false);
+      return;
+    }
+
+    const todayDate = getLocalTodayIsoDate();
+    const calendarToday = getMakkahTodayDateStr();
+    const shouldShow = shouldPromptAttendance({
+      currentUser: loggedInUser,
+      isPreviewMode: isPreviewMode || previewRole !== null,
+      attendanceLoaded,
+      shiftAttendances: state.shiftAttendances,
+      todayDate,
+      alternateTodayDate: calendarToday,
+      handledSessionKeys: handledAttendancePromptKeys,
+    });
+
+    setDailyAttendancePromptOpen(shouldShow);
+  }, [
+    loggedInUser,
+    previewRole,
+    isPreviewMode,
+    attendanceLoaded,
+    state.shiftAttendances,
+    handledAttendancePromptKeys,
+  ]);
+
+  const handleSkipDailyCheckIn = () => {
+    if (loggedInUser) {
+      const todayDate = getLocalTodayIsoDate();
+      const userKey = loggedInUser.id || loggedInUser.loginId || '';
+      if (userKey) {
+        const promptKey = buildAttendancePromptKey(userKey, todayDate);
+        setHandledAttendancePromptKeys((prev) => ({
+          ...prev,
+          [promptKey]: 'skipped',
+        }));
+      }
+    }
+    setDailyAttendancePromptOpen(false);
+  };
+
+  // Single-write Firestore check-in confirmation with cross-shift atomic daily lock
+  const handleConfirmDailyCheckIn = async (chosenShift: ShiftType) => {
+    if (
+      !loggedInUser ||
+      isPreviewMode ||
+      previewRole !== null ||
+      !canAutoCheckInUser(loggedInUser, isPreviewMode) ||
+      submittingDailyCheckIn
+    ) {
+      return;
+    }
+    setSubmittingDailyCheckIn(true);
+    try {
+      // Strictly validate auto-attendance against the employee's assigned 9-hour shift window (-120m to +60m)
+      const now = new Date();
+      const hasExplicitShift = Boolean(
+        loggedInUser.assignedShift || loggedInUser.defaultShift
+      );
+      const effectiveEmployeeForCheckIn = hasExplicitShift
+        ? loggedInUser
+        : { ...loggedInUser, assignedShift: chosenShift };
+      const autoAttendance = processAutoAttendance(effectiveEmployeeForCheckIn, now);
+
+      if (!autoAttendance) {
+        const assignedShift = getEmployeeAssignedShift(effectiveEmployeeForCheckIn);
+        const sched = SHIFT_SCHEDULE_BY_TYPE[assignedShift];
+        setDailyAttendancePromptOpen(false);
+        pushToast(
+          state.lang === 'ar'
+            ? `تم تجاهل التحضير الآلي لأن الوقت الحالي خارج نطاق ورديتك المسجلة (${sched.name}: ${sched.hoursLabel}).`
+            : `Auto-attendance skipped: current Makkah time is outside your assigned shift window (${sched.nameEn}: ${sched.hoursLabel}).`,
+          'info'
+        );
+        return;
+      }
+
+      const targetShift: ShiftType = autoAttendance.shift;
+      const todayDate = autoAttendance.operationalDate;
+      const calendarToday = getMakkahTodayDateStr(now);
+      const userKey = loggedInUser.id || loggedInUser.loginId || '';
+      const promptKey = userKey
+        ? buildAttendancePromptKey(userKey, todayDate)
+        : '';
+
+      const alreadyConfirmedToday = hasConfirmedAttendanceForToday(
+        stateRef.current.shiftAttendances,
+        loggedInUser,
+        todayDate,
+        calendarToday
+      );
+
+      if (alreadyConfirmedToday) {
+        if (promptKey) {
+          setHandledAttendancePromptKeys((prev) => ({
+            ...prev,
+            [promptKey]: 'checked_in',
+          }));
+        }
+        setDailyAttendancePromptOpen(false);
+        pushToast(
+          state.lang === 'ar'
+            ? 'تم تسجيل حالتك مسبقاً لليوم في ورديتك ولا يمكن تكرار التحضير.'
+            : 'Your attendance status for today is already recorded in your shift.',
+          'info'
+        );
+        return;
+      }
+
+      const nowIso = autoAttendance.checkInTime;
+      const exactTimeLabel = autoAttendance.checkInTimeLabel;
+      const shiftFrom = autoAttendance.shiftFrom;
+      const shiftTo = autoAttendance.shiftTo;
+      const actorNameAr =
+        getLocalizedUserName(loggedInUser, 'ar') || loggedInUser.name;
+      const docId = buildShiftAttendanceDocId(todayDate, targetShift);
+
+      const selfEntry: ShiftAttendanceEntry = {
+        userId: loggedInUser.id,
+        loginId: loggedInUser.loginId,
+        userName: actorNameAr,
+        userRole: loggedInUser.role,
+        status: autoAttendance.canonicalStatus,
+        shiftFrom,
+        shiftTo,
+        checkInAt: nowIso,
+        checkInTimeLabel: exactTimeLabel,
+        verificationMethod: 'auto_login',
+      };
+
+      const existingShiftRec = (stateRef.current.shiftAttendances || []).find(
+        (r) => r.date === todayDate && r.shift === targetShift
+      );
+      const fallbackEntries = [
+        ...(existingShiftRec?.entries || []).filter(
+          (e) => !matchesAttendanceEntryUser(e, loggedInUser)
+        ),
+        selfEntry,
+      ];
+      const fallbackSummary = computeAttendanceSummary(fallbackEntries);
+
+      const fallbackRecord: ShiftAttendanceRecord = {
+        id: docId,
+        date: todayDate,
+        shift: targetShift,
+        supervisorId: existingShiftRec?.supervisorId || 'system-auto-checkin',
+        supervisorName: existingShiftRec?.supervisorName || 'التحضير الآلي',
+        submittedAt: existingShiftRec?.submittedAt || nowIso,
+        updatedAt: nowIso,
+        editedById: loggedInUser.id,
+        editedByName: actorNameAr,
+        editedAt: nowIso,
+        notes:
+          existingShiftRec?.notes ||
+          buildAutoArabicShiftSummary({
+            present: fallbackSummary.present,
+            substitute: fallbackSummary.substitute || 0,
+            offLeave:
+              (fallbackSummary.dayOff || 0) +
+              (fallbackSummary.officialLeave || 0),
+            sickLeave: fallbackSummary.sickLeave || 0,
+            absent: fallbackSummary.absent || 0,
+          }),
+        entries: fallbackEntries,
+        summary: fallbackSummary,
+      };
+
+      // Strictly ONE atomic Firestore transaction updating ONLY the employee's own assigned shift document
+      const {
+        result: checkInResult,
+        record: committedRecord,
+        skippedReason,
+      } = await recordAutoLoginCheckInToFirestore({
+        docId,
+        date: todayDate,
+        shift: targetShift,
+        entry: selfEntry,
+        actorName: actorNameAr,
+        notesBuilder: buildAutoArabicShiftSummary,
+        fallbackRecord,
+        updatedByUserId: loggedInUser.id,
+        managerNotification: null,
+      });
+
+      if (skippedReason === 'already_recorded_today') {
+        if (promptKey) {
+          setHandledAttendancePromptKeys((prev) => ({
+            ...prev,
+            [promptKey]: 'checked_in',
+          }));
+        }
+        setDailyAttendancePromptOpen(false);
+        pushToast(
+          state.lang === 'ar'
+            ? 'يوجد سجل حضور أو إجازة مسجل لك اليوم بالفعل — تم منع التكرار.'
+            : 'An attendance or leave record already exists for you today.',
+          'info'
+        );
+        return;
+      }
+
+      if (skippedReason === 'roster_locked') {
+        setDailyAttendancePromptOpen(false);
+        pushToast(
+          state.lang === 'ar'
+            ? 'كشف هذه الوردية معتمد ومقفل من مدير السلامة.'
+            : 'This shift roster is already approved and locked by the Safety Manager.',
+          'warning'
+        );
+        return;
+      }
+
+      await trackCloudWrite(Promise.resolve(checkInResult));
+      if (!checkInResult.ok) return;
+
+      if (promptKey) {
+        setHandledAttendancePromptKeys((prev) => ({
+          ...prev,
+          [promptKey]: 'checked_in',
+        }));
+      }
+
+      // Immediately update local state deduplicated by date + shift
+      updateLocalState((prev) => {
+        const filtered = (prev.shiftAttendances || []).filter(
+          (s) =>
+            s.id !== committedRecord.id &&
+            !(s.date === committedRecord.date && s.shift === committedRecord.shift)
+        );
+        const SHIFT_RANK: Record<ShiftType, number> = {
+          night: 3,
+          evening: 2,
+          morning: 1,
+        };
+        const nextList = [committedRecord, ...filtered].sort((a, b) => {
+          const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+          if (dateCmp !== 0) return dateCmp;
+          return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
+        });
+        return {
+          ...prev,
+          shiftAttendances: nextList,
+        };
+      });
+
+      setDailyAttendancePromptOpen(false);
+      setAttendanceConfirmBanner({
+        shift: targetShift,
+        checkInTime: exactTimeLabel,
+        date: todayDate,
+      });
+      pushToast(
+        state.lang === 'ar'
+          ? `تم تسجيل حضورك بنجاح في ${getShiftLabel('ar', targetShift)} الساعة ${exactTimeLabel}.`
+          : `Checked in successfully for ${getShiftLabel('en', targetShift)} at ${exactTimeLabel}.`,
+        'success'
+      );
+    } finally {
+      setSubmittingDailyCheckIn(false);
+    }
+  };
+
+  const handleIssuePerformanceAlert = async (alert: PerformanceAlert) => {
+    if (isPreviewMode) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'وضع المعاينة للقراءة فقط — لا يمكن إصدار تنبيهات أداء أثناء المعاينة.'
+          : 'Preview Mode is read-only — performance alerts cannot be issued during preview.',
+        'info'
+      );
+      return;
+    }
+    if (!activeUser || !canManagePerformanceAlerts(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'صلاحية إصدار تنبيهات الأداء والمخالفات حصرية لمدير السلامة فقط.'
+          : 'Issuing performance alerts is restricted exclusively to the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    // Strictly private: ONLY the Targeted Employee and the Safety Manager (3569)
+    const privateAlertRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        alert.targetUserId,
+        alert.targetLoginId,
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+    const targetNotif: HseNotification = {
+      id: `NTF-ALT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      targetUserId: alert.targetUserId,
+      targetUserIds: [alert.targetUserId, alert.targetLoginId || ''].filter(Boolean),
+      recipientIds: privateAlertRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'employee_performance',
+      performanceAlertId: alert.id,
+      priority: 'normal',
+      titleAr: alert.titleAr,
+      titleEn: alert.titleEn,
+      bodyAr: `${alert.description}\n— صادر بواسطة: ${alert.issuedByName}`,
+      bodyEn: `${alert.description}\n— Issued by: ${alert.issuedByName}`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const nextState = updateLocalState((prev) => ({
+      ...prev,
+      performanceAlerts: [alert, ...(prev.performanceAlerts || [])],
+      notifications: [targetNotif, ...(prev.notifications || [])],
+    }));
+
+    const [alertRes] = await Promise.all([
+      trackCloudWrite(savePerformanceAlertToFirestore(alert)),
+      trackCloudWrite(
+        saveNotificationsToFirestore([targetNotif], nextState, activeUser.id)
+      ),
+    ]);
+
+    if (alertRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? `تم توثيق وإرسال التنبيه الرسمي إلى ${alert.targetUserName} بنجاح.`
+          : `Official notice issued and sent to ${alert.targetUserName}.`,
+        'success'
+      );
+    }
+  };
+
+  const handleAcknowledgePerformanceAlert = async (alertId: string) => {
+    if (!activeUser || isPreviewMode) return;
+    const targetAlert = (stateRef.current.performanceAlerts || []).find(
+      (a) => a.id === alertId
+    );
+    if (!targetAlert || targetAlert.acknowledgedAt) return;
+
+    const nowIso = new Date().toISOString();
+    const actorName = getLocalizedUserName(activeUser, state.lang) || activeUser.name;
+
+    const ackManagerRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        targetAlert.issuedById,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const ackNotif: HseNotification = {
+      id: `NTF-ALT-ACK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      targetRole: 'manager',
+      recipientIds: ackManagerRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'employee_performance',
+      performanceAlertId: alertId,
+      titleAr: `تأكيد اطلاع موظف على تنبيه — ${actorName}`,
+      titleEn: `Notice Acknowledged — ${actorName}`,
+      bodyAr: `أكد ${actorName} اطلاعه على (${targetAlert.titleAr}) بتاريخ ${formatMakkahTimestamp(nowIso)}.`,
+      bodyEn: `${actorName} acknowledged (${targetAlert.titleEn}) at ${formatMakkahTimestamp(nowIso)}.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const nextState = updateLocalState((prev) => ({
+      ...prev,
+      performanceAlerts: (prev.performanceAlerts || []).map((al) =>
+        al.id === alertId
+          ? {
+              ...al,
+              acknowledgedAt: nowIso,
+              acknowledgedById: activeUser.id,
+              acknowledgedByName: actorName,
+              updatedAt: nowIso,
+            }
+          : al
+      ),
+      notifications: [ackNotif, ...(prev.notifications || [])],
+    }));
+
+    const res = await trackCloudWrite(
+      acknowledgePerformanceAlertInFirestore({
+        alertId,
+        acknowledgedById: activeUser.id,
+        acknowledgedByName: actorName,
+        acknowledgedAt: nowIso,
+      })
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([ackNotif], nextState, activeUser.id)
+    );
+
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم تسجيل تأكيد اطلاعك على التنبيه وتوثيق الوقت سحابياً.'
+          : 'Notice acknowledgement timestamp recorded in cloud.',
+        'success'
+      );
+    }
+  };
+
+  const handleDeletePerformanceAlert = async (alertId: string) => {
+    if (!activeUser || isPreviewMode || !canManagePerformanceAlerts(activeUser)) return;
+    const knownNotifications = stateRef.current.notifications || [];
+    updateLocalState((prev) => ({
+      ...prev,
+      performanceAlerts: (prev.performanceAlerts || []).filter(
+        (al) => al.id !== alertId
+      ),
+      notifications: (prev.notifications || []).filter(
+        (n) => n.performanceAlertId !== alertId
+      ),
+    }));
+
+    const [res] = await Promise.all([
+      trackCloudWrite(deletePerformanceAlertFromFirestore(alertId)),
+      deleteLinkedNotificationsFromFirestore(alertId, knownNotifications),
+    ]);
+
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم حذف التنبيه وإزالة إشعاره وإعادة احتساب الامتثال النهائي بنجاح.'
+          : 'Performance alert deleted, notification removed, and final compliance recalculated.',
+        'info'
+      );
+    }
+  };
+
+  const handlePrintEmployeeEvaluation = (
+    evaluation: EmployeeMonthlyEvaluation
+  ) => {
+    setPrintingReportId(null);
+    setPrintingKpi(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftHandover(null);
+    setPrintingEmployeeEval(evaluation);
+  };
+
+  const handleSendHrEvaluationEmail = (
+    evaluation: EmployeeMonthlyEvaluation
+  ) => {
+    const isAr = state.lang === 'ar';
+    const roleLabel = getRoleLabel(state.lang, evaluation.user.role);
+    const subject = isAr
+      ? `كشف التقييم الشهري للأداء والامتثال (HR) — ${evaluation.localizedName} (${evaluation.evaluationMonth})`
+      : `Monthly HR Performance & Compliance Evaluation — ${evaluation.localizedName} (${evaluation.evaluationMonth})`;
+
+    const kpiSummaryAr =
+      evaluation.roleTrack === 'supervisor'
+        ? `- نسبة الامتثال الإشرافي: ${evaluation.supervisoryComplianceRate}%\n- تقارير المشرف اليومية للسلامة: ${evaluation.dailyReportsSubmitted}\n- مراجعات الجولات والبلاغات والمهام: ${evaluation.supervisorReviewsCompleted} (بلاغات وجولات ${evaluation.reviewedReportsCount} / مهام ${evaluation.reviewedTasksCount})\n- البلاغات المتأخرة (>48س): ${evaluation.overdueShiftReportsCount}`
+        : `- نسبة إنجاز المهام: ${evaluation.taskCompletionRate}% (${evaluation.tasksCompleted}/${evaluation.tasksAssigned})\n- الجولات التفتيشية الميدانية: ${evaluation.inspectionsConducted}\n- بلاغات الحوادث والملاحظات: ${evaluation.incidentReportsSubmitted}\n- إجمالي الأنشطة الميدانية المنجزة: ${evaluation.tasksCompleted + evaluation.inspectionsConducted + evaluation.incidentReportsSubmitted}`;
+
+    const kpiSummaryEn =
+      evaluation.roleTrack === 'supervisor'
+        ? `- Supervisory Compliance Rate: ${evaluation.supervisoryComplianceRate}%\n- Supervisor Daily Safety Reports: ${evaluation.dailyReportsSubmitted}\n- Inspections & Task Reviews: ${evaluation.supervisorReviewsCompleted} (Reports ${evaluation.reviewedReportsCount} / Tasks ${evaluation.reviewedTasksCount})\n- Overdue Reports (>48h): ${evaluation.overdueShiftReportsCount}`
+        : `- Task Completion Rate: ${evaluation.taskCompletionRate}% (${evaluation.tasksCompleted}/${evaluation.tasksAssigned})\n- Field Inspections: ${evaluation.inspectionsConducted}\n- Incident Reports: ${evaluation.incidentReportsSubmitted}\n- Total Completed Field Activities: ${evaluation.tasksCompleted + evaluation.inspectionsConducted + evaluation.incidentReportsSubmitted}`;
+
+    const alertsLines =
+      evaluation.alertsInMonth.length === 0
+        ? isAr
+          ? 'لا توجد تنبيهات أو مخالفات امتثال مسجلة خلال فترة التقييم (سجل نظيف).'
+          : 'No performance notices or compliance alerts recorded (Clean Record).'
+        : evaluation.alertsInMonth
+            .map(
+              (al, idx) =>
+                `${idx + 1}. [${al.incidentDate}] ${isAr ? al.titleAr : al.titleEn} — ${al.description}`
+            )
+            .join('\n');
+
+    const body = isAr
+      ? `السادة / إدارة الموارد البشرية (HR) الموقرين،\nتحية طيبة وبعد،\n\nمرفق أدناه ملخص كشف التقييم الشهري للأداء والامتثال الصادر عن إدارة السلامة — فندق بولمان زمزم مكة:\n\n• الاسم: ${evaluation.localizedName} (#${evaluation.user.loginId})\n• المسمى الوظيفي: ${roleLabel}\n• فترة التقييم: ${evaluation.evaluationMonth}\n• درجة الامتثال النهائية: ${evaluation.finalComplianceScore}% (الأساسي ${evaluation.baseComplianceScore}% − خصم التنبيهات ${evaluation.alertPenaltyPoints}%)\n\nمؤشرات الأداء الشهرية:\n${kpiSummaryAr}\n\nسجل التنبيهات ومخالفات الامتثال (${evaluation.alertsInMonth.length}):\n${alertsLines}\n\nمع خالص التحية،\nPullman Zamzam Makkah — Safety Department | إدارة السلامة`
+      : `Dear Human Resources (HR) Team,\n\nPlease find below the Monthly Performance & Compliance Evaluation summary from Pullman Zamzam Makkah — Safety Department:\n\n• Employee: ${evaluation.localizedName} (#${evaluation.user.loginId})\n• Role: ${roleLabel}\n• Evaluation Period: ${evaluation.evaluationMonth}\n• Final Compliance Score: ${evaluation.finalComplianceScore}% (Base ${evaluation.baseComplianceScore}% − Alerts ${evaluation.alertPenaltyPoints}%)\n\nMonthly KPI Summary:\n${kpiSummaryEn}\n\nPerformance & Compliance Alerts Log (${evaluation.alertsInMonth.length}):\n${alertsLines}\n\nBest regards,\nPullman Zamzam Makkah — Safety Department | إدارة السلامة`;
+
+    setPrintingEmployeeEval(null);
+    setEmailSendError(null);
+    setEmailDraft({
+      to: '',
+      subject,
+      bodyText: body,
+      contextLabel: isAr
+        ? `تقييم الموارد البشرية — ${evaluation.localizedName}`
+        : `HR Evaluation — ${evaluation.localizedName}`,
+    });
+  };
+
+  const handleSaveHotelAreas = async (nextAreas: HotelAreaOption[]) => {
+    if (!activeUser || !canManageHotelAreas(activeUser)) return;
+    updateLocalState((prev) => ({
+      ...prev,
+      hotelAreas: nextAreas,
+    }));
+    const res = await trackCloudWrite(
+      saveHotelAreasToFirestore(nextAreas, activeUser.id)
+    );
+    if (res.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم تحديث قائمة المناطق السريعة ومزامنتها فورياً لجميع المستخدمين.'
+          : 'Quick-select locations updated and synced live to all users.',
+        'success'
+      );
+    }
+  };
+
+  const handleSaveDailyInspectionAxes = async (
+    nextAxes: DailyInspectionAxis[]
+  ) => {
+    if (!activeUser || !canManageDailyAxes(activeUser)) return;
+    setSavingDailyAxes(true);
+    try {
+      const normalized = nextAxes.map((ax, idx) => ({ ...ax, order: idx }));
+      updateLocalState((prev) => ({
+        ...prev,
+        dailyInspectionAxes: normalized,
+      }));
+      const res = await trackCloudWrite(
+        saveDailyInspectionAxesToFirestore(normalized, activeUser.id)
+      );
+      if (res.ok) {
+        setDailyAxesModalOpen(false);
+        pushToast(
+          state.lang === 'ar'
+            ? 'تم حفظ محاور الفحص اليومي في Cloud Firestore وتحديثها فورياً لجميع المستخدمين.'
+            : 'Daily inspection axes saved to Cloud Firestore and synced live to all users.',
+          'success'
+        );
+      }
+    } finally {
+      setSavingDailyAxes(false);
+    }
+  };
+
+  const handleCreateShiftHandover = (record: ShiftHandoverRecord) => {
+    if (!activeUser) return;
+    const nowIso = new Date().toISOString();
+    const recordWithTimestamp: ShiftHandoverRecord = {
+      ...record,
+      createdAt: record.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const handoverReceiverRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [record.receiverId, record.receiverUserId]
+    );
+
+    const receiverNotif: HseNotification = {
+      id: `NTF-HND-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetUserId: record.receiverId,
+      targetUserIds: [record.receiverId, record.receiverUserId].filter(
+        Boolean
+      ) as string[],
+      recipientIds: handoverReceiverRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'shift_handover',
+      titleAr: `طلب استلام عهدة ووردية جديد: ${record.id}`,
+      titleEn: `New Shift Handover Awaiting Receipt: ${record.id}`,
+      bodyAr: `قام ${record.senderName} بإرسال تقرير تسليم العهدة والوردية إليك. يرجى فتح قسم (تسليم العهدة والوردية) وتأكيد الاستلام.`,
+      bodyEn: `${record.senderName} sent a Shift & Equipment Handover (${record.id}) to you. Open "Shift & Equipment Handover" to confirm receipt.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      shiftHandovers: [recordWithTimestamp, ...(prev.shiftHandovers || [])],
+      notifications: [receiverNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveShiftHandoverToFirestore(recordWithTimestamp, next, activeUser.id).then(
+        (r) => r.result
+      )
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([receiverNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم إرسال تسليم العهدة (${record.id}) إلى ${record.receiverName} بانتظار تأكيد الاستلام.`
+        : `Handover (${record.id}) sent to ${record.receiverName} awaiting confirmation.`,
+      'success'
+    );
+  };
+
+  const handleConfirmShiftHandover = (
+    handoverId: string,
+    receiverSignature?: string
+  ) => {
+    if (!activeUser) return;
+    const existing = (stateRef.current.shiftHandovers || []).find(
+      (h) => h.id === handoverId
+    );
+    if (!existing || !canConfirmHandoverReceipt(existing, activeUser)) {
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const confirmedRecord: ShiftHandoverRecord = {
+      ...existing,
+      status: 'confirmed',
+      receiverSignature: receiverSignature || existing.receiverSignature,
+      receiverConfirmedAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const handoverSenderRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [existing.senderId, existing.senderUserId]
+    );
+
+    const senderNotif: HseNotification = {
+      id: `NTF-HND-OK-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetUserId: existing.senderId,
+      targetUserIds: [existing.senderId, existing.senderUserId].filter(
+        Boolean
+      ) as string[],
+      recipientIds: handoverSenderRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'shift_handover',
+      titleAr: `تم تأكيد استلام العهدة واعتماد التقرير: ${existing.id}`,
+      titleEn: `Handover Confirmed & Approved: ${existing.id}`,
+      bodyAr: `قام ${existing.receiverName} بتأكيد استلام العهدة والوردية (${existing.id}). يمكنك الآن مشاركة بطاقة بولمان عبر واتساب.`,
+      bodyEn: `${existing.receiverName} confirmed receipt of Handover (${existing.id}). Official Pullman PNG WhatsApp sharing is now unlocked.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      shiftHandovers: (prev.shiftHandovers || []).map((h) =>
+        h.id === handoverId ? confirmedRecord : h
+      ),
+      notifications: [senderNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveShiftHandoverToFirestore(confirmedRecord, next, activeUser.id).then(
+        (r) => r.result
+      )
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([senderNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم تأكيد استلام العهدة (${existing.id}) وفتح مشاركة بطاقة واتساب الرسمية بنجاح.`
+        : `Handover (${existing.id}) confirmed! Official WhatsApp PNG sharing is now unlocked.`,
+      'success'
+    );
+  };
+
+  const handleSubmitSupervisorDailyReport = async (
+    report: SupervisorDailyReport,
+    isResubmission = false
+  ) => {
+    if (!activeUser) return;
+    const existingListSnapshot = stateRef.current.supervisorDailyReports || [];
+    const existingDaily = report.id
+      ? existingListSnapshot.find((d) => d.id === report.id)
+      : existingListSnapshot.find(
+          (d) =>
+            d.date === report.date &&
+            d.isConsolidatedFullDay &&
+            !d.managerApprovedAt &&
+            d.status !== 'approved'
+        );
+    if (
+      isRecordLockedAfterApproval(existingDaily) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        'هذا التقرير اليومي معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.',
+        'warning'
+      );
+      return;
+    }
+
+    // Explicit manual creation/submission of a daily report clears any prior deleted-date skip marker
+    if (report.date && isDailyReportDateDeleted(report.date)) {
+      autoCompileCheckedDatesRef.current.delete(report.date.trim());
+      void unmarkDailyReportDateDeletedInFirestore(report.date);
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedId =
+      existingDaily?.id ||
+      (report.id && report.id.trim().length > 0
+        ? report.id.trim()
+        : await allocateSequentialReferenceId(
+            'DLY',
+            existingListSnapshot.flatMap((d) => [d.id, d.reportNumber || '']),
+            report.date?.slice(0, 4)
+          ));
+    const serial = existingDaily?.reportNumber || resolvedId;
+    const isStillCollectingShifts =
+      report.status === 'open' &&
+      Boolean(report.isConsolidatedFullDay) &&
+      !hasPassedMakkahMorningCutoff(report.date);
+    const pastCutoff = hasPassedMakkahMorningCutoff(report.date);
+    const nextStatus: WorkflowStatus = isStillCollectingShifts
+      ? 'open'
+      : pastCutoff || report.status === 'pending_manager'
+        ? 'pending_manager'
+        : 'pending_supervisor';
+
+    const reportWithTimestamp: SupervisorDailyReport = {
+      ...report,
+      id: resolvedId,
+      reportNumber: serial,
+      status: nextStatus,
+      preparerStamp:
+        report.preparerStamp || buildOfficialStamp(activeUser, 'preparer', nowIso),
+      returnedByName: undefined,
+      returnedAt: undefined,
+      returnNotes: undefined,
+      updatedAt: nowIso,
+    };
+
+    const shiftsCount = reportWithTimestamp.completedShifts?.length || 1;
+    const dailySubmitRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        report.supervisorId,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          report.shift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+    const newNotif: HseNotification | null = isStillCollectingShifts
+      ? null
+      : {
+          id: `NTF-SUPREP-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          targetRole: nextStatus === 'pending_manager' ? 'manager' : 'supervisor',
+          recipientIds: dailySubmitRecipients,
+          isGlobalEmergency: false,
+          targetRoute:
+            nextStatus === 'pending_manager'
+              ? 'final_reports'
+              : 'supervisor_review',
+          reportId: resolvedId,
+          titleAr: isResubmission
+            ? `إعادة إرسال التقرير اليومي الموحد بعد التعديل: ${serial}`
+            : nextStatus === 'pending_manager'
+              ? `تقرير يومي موحد جاهز لاعتماد مدير السلامة: ${serial}`
+              : `تقرير يومي موحد مكتمل للمراجعة والاعتماد: ${serial}`,
+          titleEn: isResubmission
+            ? `Consolidated Daily Report Resubmitted: ${serial}`
+            : nextStatus === 'pending_manager'
+              ? `Consolidated Daily HSE Report Ready for Safety Manager: ${serial}`
+              : `Consolidated Daily HSE Report Awaiting Review: ${serial}`,
+          bodyAr:
+            nextStatus === 'pending_manager'
+              ? `تم تسليم التقرير اليومي الموحد ليوم ${report.date} (${shiftsCount}/3 ورديات — ${report.supervisorName}) مباشرة إلى قائمة اعتماد مدير السلامة.`
+              : `تم إغلاق التقرير اليومي الموحد ليوم ${report.date} (${shiftsCount}/3 ورديات — ${report.supervisorName}) — متاح لمراجعة المشرف ويصل تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً.`,
+          bodyEn: `Consolidated Daily HSE Report for ${report.date} (${shiftsCount}/3 shifts — ${report.supervisorName}) has been compiled and routed.`,
+          read: false,
+          createdAt: nowIso,
+        };
+
+    const next = updateLocalState((prev) => {
+      const existingList = prev.supervisorDailyReports || [];
+      const existsInList = existingList.some((d) => d.id === resolvedId);
+      const nextDailyReports = existsInList
+        ? existingList.map((d) => (d.id === resolvedId ? reportWithTimestamp : d))
+        : [reportWithTimestamp, ...existingList];
+      return {
+        ...prev,
+        supervisorDailyReports: nextDailyReports,
+        notifications: newNotif ? [newNotif, ...prev.notifications] : prev.notifications,
+      };
+    });
+
+    void trackCloudWrite(
+      saveSupervisorDailyReportToFirestore(
+        reportWithTimestamp,
+        next,
+        activeUser.id
+      ).then(({ result, report: savedRep }) => {
+        if (savedRep.photos.join('|') !== reportWithTimestamp.photos.join('|')) {
+          updateLocalState((prev) => ({
+            ...prev,
+            supervisorDailyReports: (prev.supervisorDailyReports || []).map(
+              (d) =>
+                d.id === savedRep.id ? { ...d, photos: savedRep.photos } : d
+            ),
+          }));
+        }
+        return result;
+      })
+    );
+    if (newNotif) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore([newNotif], next, activeUser.id),
+        false
+      );
+    }
+
+    pushToast(
+      isStillCollectingShifts
+        ? `تم حفظ بيانات الوردية داخل التقرير اليومي الموحد (${serial}) — يُرفع تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً بتوقيت مكة.`
+        : isResubmission
+          ? `تم تعديل التقرير اليومي (${serial}) وإعادة توجيهه بنجاح.`
+          : nextStatus === 'pending_manager'
+            ? `تم تسليم التقرير اليومي الموحد (${serial}) مباشرة إلى قائمة اعتماد مدير السلامة.`
+            : `تم حفظ وإرسال التقرير اليومي الموحد (${serial}) بنجاح.`,
+      'success'
+    );
+  };
+
+  const handleSupervisorConfirmDailyReport = (
+    reportId: string,
+    supervisorNotes: string,
+    supervisorSignature?: string,
+    supervisorStamp?: OfficialApprovalStamp
+  ) => {
+    if (
+      !activeUser ||
+      (!isSupervisorTier(activeUser.role) && !isSystemAdmin(activeUser))
+    ) {
+      return;
+    }
+    const target = (stateRef.current.supervisorDailyReports || []).find(
+      (d) => d.id === reportId
+    );
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا التقرير اليومي معتمد ومقفل نهائياً من مدير السلامة.'
+          : 'This daily report is finally approved and locked.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const serial = target.reportNumber || target.id;
+    const appliedSupervisorStamp =
+      supervisorStamp || buildOfficialStamp(activeUser, 'supervisor', nowIso);
+
+    const updatedReport: SupervisorDailyReport = {
+      ...target,
+      status: 'pending_manager',
+      supervisorApproved: true,
+      supervisorTimestamp: nowIso,
+      supervisorName:
+        target.supervisorId === 'system-auto-daily'
+          ? activeUser.name
+          : target.supervisorName,
+      supervisorReviewedById: activeUser.id,
+      supervisorReviewedByName: activeUser.name,
+      supervisorReviewedAt: nowIso,
+      supervisorReviewNotes:
+        normalizeInput(supervisorNotes) ||
+        (state.lang === 'ar'
+          ? 'تمت المراجعة والتأكيد من مشرف السلامة ورفعه للاعتماد النهائي.'
+          : 'Reviewed and confirmed by Safety Supervisor; escalated for final approval.'),
+      supervisorStamp: appliedSupervisorStamp,
+      ...(supervisorSignature
+        ? { supervisorSignature }
+        : target.supervisorSignature
+          ? { supervisorSignature: target.supervisorSignature }
+          : {}),
+      returnedByName: undefined,
+      returnedAt: undefined,
+      returnNotes: undefined,
+      updatedAt: nowIso,
+    };
+
+    const dailyEscalationRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        target.supervisorId,
+        ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const managerNotif: HseNotification = {
+      id: `NTF-DLYESC-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'manager',
+      recipientIds: dailyEscalationRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'final_reports',
+      reportId: target.id,
+      titleAr: `تقرير يومي مؤكد من المشرف بانتظار اعتماد المدير: ${serial}`,
+      titleEn: `Supervisor-Confirmed Daily Report Awaiting Manager Sign-off: ${serial}`,
+      bodyAr: `أكد المشرف ${activeUser.name} التقرير اليومي (${target.date} — مُعد بواسطة ${target.supervisorName}) ورفعه لقائمة بانتظار اعتماد المدير.`,
+      bodyEn: `Supervisor ${activeUser.name} confirmed Daily HSE Report (${target.date} — by ${target.supervisorName}) and escalated it to Awaiting Manager Approval.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+        d.id === reportId ? updatedReport : d
+      ),
+      notifications: [managerNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveSupervisorDailyReportToFirestore(
+        updatedReport,
+        next,
+        activeUser.id
+      ).then(({ result }) => result)
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([managerNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم تأكيد التقرير اليومي (${serial}) وتصعيده فوراً إلى قائمة اعتماد مدير السلامة.`
+        : `Daily report (${serial}) confirmed and escalated to Safety Manager approval queue.`,
+      'success'
+    );
+  };
+
+  const handleSupervisorReturnDailyReport = (
+    reportId: string,
+    returnNotes: string
+  ) => {
+    if (
+      !activeUser ||
+      (!isSupervisorTier(activeUser.role) &&
+        !isSystemAdmin(activeUser) &&
+        !isManagerTier(activeUser.role))
+    ) {
+      return;
+    }
+    const target = (stateRef.current.supervisorDailyReports || []).find(
+      (d) => d.id === reportId
+    );
+    if (!target) return;
+    if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا التقرير اليومي معتمد ومقفل نهائياً من مدير السلامة ولا يمكن إعادته.'
+          : 'This daily report is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const serial = target.reportNumber || target.id;
+    const cleanReason =
+      normalizeInput(returnNotes) ||
+      (state.lang === 'ar'
+        ? 'يرجى مراجعة الملاحظات واستكمال البيانات ثم إعادة الإرسال.'
+        : 'Please review feedback, update the report, and resubmit.');
+
+    const updatedReport: SupervisorDailyReport = {
+      ...target,
+      status: 'returned',
+      returnedByName: activeUser.name,
+      returnedAt: nowIso,
+      returnNotes: cleanReason,
+      updatedAt: nowIso,
+    };
+
+    const dailyReturnRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.supervisorId,
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const returnNotif: HseNotification = {
+      id: `NTF-DLYRET-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetUserId: target.supervisorId,
+      recipientIds: dailyReturnRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'supervisor_daily_report',
+      reportId: target.id,
+      titleAr: `إعادة التقرير اليومي للتعديل: ${serial}`,
+      titleEn: `Daily HSE Report Returned for Edits: ${serial}`,
+      bodyAr: `أعاد ${activeUser.name} التقرير اليومي (${target.date}) للتعديل. الملاحظة: ${cleanReason}`,
+      bodyEn: `${activeUser.name} returned Daily HSE Report (${target.date}) for edits. Note: ${cleanReason}`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+        d.id === reportId ? updatedReport : d
+      ),
+      notifications: [returnNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveSupervisorDailyReportToFirestore(
+        updatedReport,
+        next,
+        activeUser.id
+      ).then(({ result }) => result)
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([returnNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تمت إعادة التقرير اليومي (${serial}) إلى مُعدّ التقرير مع إشعار فوري بالتعديل المطلوب.`
+        : `Daily report (${serial}) returned to preparer with an instant notification.`,
+      'info'
+    );
+  };
+
+  const handleApproveDailyReport = (
+    reportId: string,
+    managerNotes: string,
+    managerSignature?: string,
+    managerStamp?: OfficialApprovalStamp
+  ) => {
+    if (!activeUser || !canStampOfficialManagerApproval) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'اعتماد وختم التقرير اليومي نهائياً حصري لحساب مدير السلامة فقط.'
+          : 'Final approval of Daily HSE Reports is restricted exclusively to the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+    const target = (stateRef.current.supervisorDailyReports || []).find(
+      (d) => d.id === reportId
+    );
+    if (!target) return;
+    if (
+      isRecordLockedAfterApproval(target) &&
+      !canUnlockApprovedRecord(activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'هذا التقرير اليومي معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.'
+          : 'This Daily HSE Report is finally approved and locked by the Safety Manager.',
+        'warning'
+      );
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso, true);
+    const serial = target.reportNumber || target.id;
+    const managerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const officialManagerLabel = `${managerNameAr} — مدير السلامة`;
+    const appliedManagerStamp =
+      managerStamp || buildOfficialStamp(activeUser, 'executive', nowIso);
+    const cleanManagerNotes =
+      normalizeInput(managerNotes) ||
+      (state.lang === 'ar'
+        ? 'تم الاطلاع والاعتماد الرسمي النهائي من مدير السلامة.'
+        : 'Reviewed and officially approved by Safety Manager.');
+
+    const dailyLogEntry: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-DLYMGR-${Math.random().toString(36).slice(2, 5)}`,
+      action: 'اعتماد وختم نهائي للتقرير اليومي (مختوم من المدير)',
+      actorId: activeUser.id,
+      actorName: managerNameAr,
+      actorRoleAr: 'مدير السلامة',
+      timestamp: nowIso,
+      riyadhTimestamp: riyadhTs,
+      note: cleanManagerNotes,
+    };
+
+    const updatedReport: SupervisorDailyReport = {
+      ...target,
+      status: 'approved',
+      managerApprovedBy: officialManagerLabel,
+      managerApprovedById: activeUser.id,
+      managerApprovedAt: nowIso,
+      locked: true,
+      managerNotes: cleanManagerNotes,
+      managerStamp: appliedManagerStamp,
+      ...(managerSignature
+        ? { managerSignature }
+        : target.managerSignature
+          ? { managerSignature: target.managerSignature }
+          : {}),
+      updatedAt: nowIso,
+      updateHistory: [...(target.updateHistory || []), dailyLogEntry],
+    };
+
+    const targetIds = Array.from(
+      new Set(
+        [target.supervisorId, target.supervisorReviewedById].filter(
+          (id): id is string => Boolean(id && id !== activeUser.id)
+        )
+      )
+    );
+
+    const appreciation = pickRotatingManagerApprovalAppreciation();
+    const dailyApprovalRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        target.supervisorId,
+        target.supervisorReviewedById,
+        activeUser,
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]
+    );
+
+    const approvalNotif: HseNotification = {
+      id: `NTF-DLYAPP-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetUserId: target.supervisorId,
+      ...(targetIds.length > 0 ? { targetUserIds: targetIds } : {}),
+      recipientIds: dailyApprovalRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'supervisor_daily_report',
+      reportId: target.id,
+      titleAr: `اعتماد مدير السلامة النهائي للتقرير اليومي: ${serial}`,
+      titleEn: `Safety Manager Final Approval — Daily Report: ${serial}`,
+      bodyAr: `اعتمد ${activeUser.name} التقرير اليومي (${target.date}) بالختم الإلكتروني الرسمي وأُغلق بنجاح.\n${appreciation.ar}`,
+      bodyEn: `${activeUser.name} issued final approval with Official Stamp for Daily HSE Report (${target.date}).\n${appreciation.en}`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+        d.id === reportId ? updatedReport : d
+      ),
+      notifications: [approvalNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveSupervisorDailyReportToFirestore(updatedReport, next, activeUser.id).then(
+        ({ result }) => result
+      )
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([approvalNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم اعتماد التقرير اليومي (${serial}) نهائياً بالختم الرسمي وحفظه في السحابة.`
+        : `Daily report (${serial}) finally approved with Official Stamp and saved.`,
+      'success'
+    );
+  };
+
+  // Client-side catch-up auto-compilation of Daily Unified Operations Reports directly from live Firestore collections
+  const ensureDailyReportForDate = useCallback(
+    async (
+      targetDate: string,
+      options?: { silent?: boolean; forceEvenIfPreview?: boolean }
+    ): Promise<SupervisorDailyReport | null> => {
+      if (!activeUser) return null;
+      if (previewRole !== null && !options?.forceEvenIfPreview) return null;
+      if (options?.silent && !isDailyAutoCompileReady) return null;
+
+      const cleanDate = (targetDate || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
+
+      // Never auto-recreate a daily consolidated report date explicitly deleted by the Safety Manager
+      if (options?.silent && isDailyReportDateDeleted(cleanDate)) {
+        autoCompileCheckedDatesRef.current.add(cleanDate);
+        return null;
+      }
+      if (!options?.silent && isDailyReportDateDeleted(cleanDate)) {
+        autoCompileCheckedDatesRef.current.delete(cleanDate);
+        void unmarkDailyReportDateDeletedInFirestore(cleanDate);
+      }
+
+      // 1. Check in-memory daily reports list first
+      const existingLocal = (stateRef.current.supervisorDailyReports || []).find(
+        (d) => d.date === cleanDate
+      );
+      if (existingLocal) {
+        if (
+          (existingLocal.status === 'open' ||
+            existingLocal.status === 'pending_supervisor') &&
+          !existingLocal.managerApprovedAt &&
+          hasPassedMakkahMorningCutoff(cleanDate)
+        ) {
+          const nowIso = new Date().toISOString();
+          const routed: SupervisorDailyReport = {
+            ...existingLocal,
+            status: 'pending_manager',
+            autoRoutedAt: existingLocal.autoRoutedAt || nowIso,
+            updatedAt: nowIso,
+          };
+          const next = updateLocalState((prev) => ({
+            ...prev,
+            supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+              d.id === routed.id ? routed : d
+            ),
+          }));
+          void trackCloudWrite(
+            saveSupervisorDailyReportToFirestore(routed, next, activeUser.id).then(
+              ({ result }) => result
+            ),
+            false
+          );
+          return routed;
+        }
+        return existingLocal;
+      }
+
+      // 2. Guard against concurrent duplicate writes for the same operational date
+      if (autoCompileInFlightDatesRef.current.has(cleanDate)) {
+        return null;
+      }
+      autoCompileInFlightDatesRef.current.add(cleanDate);
+
+      try {
+        // 3. Verify directly against Cloud Firestore (bounded query, limit 1)
+        const cloudLookup = await findDailyReportByDateInFirestore(cleanDate);
+        if (cloudLookup.found && cloudLookup.report) {
+          const remoteReport = cloudLookup.report;
+          updateLocalState((prev) => {
+            const list = prev.supervisorDailyReports || [];
+            if (list.some((d) => d.id === remoteReport.id || d.date === cleanDate)) {
+              return prev;
+            }
+            return {
+              ...prev,
+              supervisorDailyReports: [remoteReport, ...list],
+            };
+          });
+          return remoteReport;
+        }
+
+        // 4. Allocate sequential DLY-YYYY-XXXX ID atomically in Firestore
+        const existingIds = (
+          stateRef.current.supervisorDailyReports || []
+        ).flatMap((d) => [d.id, d.reportNumber || '']);
+        const sequentialId = await allocateSequentialReferenceId(
+          'DLY',
+          existingIds,
+          cleanDate.slice(0, 4)
+        );
+
+        // 5. Auto-compile directly from actual Firestore collections (24h Asia/Riyadh operational cycle)
+        const snapshot = stateRef.current;
+        const compiledReport = compileDailyUnifiedReportFromRecords({
+          targetDate: cleanDate,
+          reportId: sequentialId,
+          shiftAttendances: snapshot.shiftAttendances || [],
+          reports: snapshot.reports || [],
+          medicalCases: snapshot.medicalCases || [],
+          shiftHandovers: snapshot.shiftHandovers || [],
+          users: snapshot.users || [],
+          inspectionAxes: effectiveDailyInspectionAxes,
+        });
+
+        const nowIso = compiledReport.submittedAt;
+        const autoDailyRecipients = buildTargetedRecipientIds(snapshot.users, [
+          ...resolveSafetyManagerRecipientTokens(snapshot.users),
+          ...resolveManagementApprovalRecipientTokens(snapshot.users),
+        ]);
+        const autoNotif: HseNotification = {
+          id: `NTF-AUTO-DLY-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          targetRole: 'manager',
+          recipientIds: autoDailyRecipients,
+          isGlobalEmergency: false,
+          targetRoute: 'final_reports',
+          reportId: compiledReport.id,
+          titleAr: `تجميع وتسليم تلقائي للتقرير اليومي الموحد (${cleanDate}): ${compiledReport.id}`,
+          titleEn: `Auto-Compiled Daily HSE Report (${cleanDate}): ${compiledReport.id}`,
+          bodyAr: `تم تجميع التقرير اليومي الموحد ليوم ${cleanDate} (دورة 24 ساعة — 3 ورديات) تلقائياً من سجلات التحضير والجولات والبلاغات وصيانة الحريق والحالات الإسعافية وتسليم العهدة، وتم تسليمه مباشرة إلى قائمة اعتماد مدير السلامة.`,
+          bodyEn: `Daily Unified HSE Report for ${cleanDate} (24h / 3 shifts) was auto-compiled from live Firestore records and delivered directly to the Safety Manager approval queue.`,
+          read: false,
+          createdAt: nowIso,
+        };
+
+        const next = updateLocalState((prev) => {
+          const prevList = prev.supervisorDailyReports || [];
+          if (
+            prevList.some(
+              (d) => d.date === cleanDate || d.id === compiledReport.id
+            )
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            supervisorDailyReports: [compiledReport, ...prevList],
+            notifications: [autoNotif, ...prev.notifications],
+          };
+        });
+
+        await trackCloudWrite(
+          saveSupervisorDailyReportToFirestore(
+            compiledReport,
+            next,
+            activeUser.id
+          ).then(({ result }) => result),
+          false
+        );
+        void trackCloudWrite(
+          saveNotificationsToFirestore([autoNotif], next, activeUser.id),
+          false
+        );
+
+        if (!options?.silent) {
+          pushToast(
+            `تم تجميع وحفظ التقرير اليومي الموحد ليوم ${cleanDate} (${compiledReport.id}) تلقائياً بحالة «بانتظار اعتماد المدير».`,
+            'success'
+          );
+        }
+
+        return compiledReport;
+      } finally {
+        autoCompileInFlightDatesRef.current.delete(cleanDate);
+      }
+    },
+    [
+      activeUser,
+      previewRole,
+      isDailyAutoCompileReady,
+      pushToast,
+      trackCloudWrite,
+      updateLocalState,
+    ]
+  );
+
+  // Background 60-second daily report auto-compile/auto-route interval removed
+  // to prevent Firestore write quota exhaustion (writes now occur ONLY on explicit user submit/approve).
+
+  const handleCreateMedicalCase = async (mc: MedicalCase): Promise<MedicalCase> => {
+    if (!activeUser) return mc;
+    const nowIso = new Date().toISOString();
+    const sequentialId = await allocateSequentialReferenceId(
+      'MED',
+      (stateRef.current.medicalCases || []).map((c) => c.id),
+      mc.date?.slice(0, 4)
+    );
+    const record: MedicalCase = {
+      ...mc,
+      id: sequentialId,
+      createdAt: mc.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    const caseTypeAr = getMedicalCaseTypeLabel(
+      record.medicalCaseType,
+      record.medicalCaseTypeOther,
+      'ar'
+    );
+    const caseTypeEn = getMedicalCaseTypeLabel(
+      record.medicalCaseType,
+      record.medicalCaseTypeOther,
+      'en'
+    );
+
+    // Critical Emergency / Medical Alert: Global broadcast to ALL staff (`isGlobalEmergency: true`)
+    const newNotif: HseNotification = {
+      id: `NTF-MED-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      recipientIds: [],
+      isGlobalEmergency: true,
+      targetRoute: 'medical_cases',
+      medicalCaseId: record.id,
+      priority: 'urgent',
+      titleAr: `🚨 بلاغ حالة إسعافية عاجل: ${record.id}`,
+      titleEn: `🚨 New Medical / Emergency Case: ${record.id}`,
+      bodyAr: `سجّل ${activeUser.name} حالة (${caseTypeAr}) للمصاب ${record.patientName} — الطابق ${record.floor}${
+        record.roomOrLocation ? ` (${record.roomOrLocation})` : ''
+      }.`,
+      bodyEn: `${activeUser.name} logged a ${caseTypeEn} case for ${record.patientName} — Floor ${record.floor}${
+        record.roomOrLocation ? ` (${record.roomOrLocation})` : ''
+      }.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    // Track locally before Firestore echoes so we play the chime once on creator's device
+    knownMedicalCaseIdsRef.current.add(record.id);
+    knownNotificationIdsRef.current.add(newNotif.id);
+    playMedicalAlertChime('emergency');
+    setLiveMedicalAlert(record);
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      medicalCases: [record, ...(prev.medicalCases || [])],
+      notifications: [newNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveMedicalCaseToFirestore(record, next, activeUser.id).then(
+        ({ result, medicalCase: savedMc }) => {
+          const mediaChanged =
+            savedMc.photos.join('|') !== record.photos.join('|') ||
+            savedMc.dutyManagerSignature !== record.dutyManagerSignature;
+          if (mediaChanged) {
+            updateLocalState((prev) => ({
+              ...prev,
+              medicalCases: (prev.medicalCases || []).map((item) =>
+                item.id === savedMc.id
+                  ? {
+                      ...item,
+                      photos: savedMc.photos,
+                      dutyManagerSignature: savedMc.dutyManagerSignature,
+                    }
+                  : item
+              ),
+            }));
+          }
+          return result;
+        }
+      )
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([newNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      `تم توثيق الحالة الإسعافية (${record.id}) وإرسال التنبيه اللحظي لجميع المستخدمين.`,
+      'success'
+    );
+    return record;
+  };
+
+  const handleSignMedicalCase = (
+    caseId: string,
+    dutyManagerName: string,
+    signatureDataUrl: string,
+    dutyManagerConfirmed: boolean
+  ) => {
+    if (!activeUser) return;
+    const target = (stateRef.current.medicalCases || []).find(
+      (item) => item.id === caseId
+    );
+    if (!target) return;
+
+    const nowIso = new Date().toISOString();
+    const updatedCase: MedicalCase = {
+      ...target,
+      dutyManagerName: normalizeInput(dutyManagerName) || target.dutyManagerName,
+      dutyManagerConfirmed,
+      dutyManagerSignature: signatureDataUrl || target.dutyManagerSignature,
+      dutyManagerApprovedAt:
+        dutyManagerConfirmed || signatureDataUrl
+          ? nowIso
+          : target.dutyManagerApprovedAt,
+      updatedAt: nowIso,
+    };
+
+    const updateNotif: HseNotification = {
+      id: `NTF-MED-UPD-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      recipientIds: [],
+      isGlobalEmergency: true,
+      targetRoute: 'medical_cases',
+      medicalCaseId: updatedCase.id,
+      priority: 'urgent',
+      titleAr: dutyManagerConfirmed
+        ? `✅ اعتماد حالة إسعافية (${updatedCase.id})`
+        : `🩺 تحديث حالة إسعافية (${updatedCase.id})`,
+      titleEn: dutyManagerConfirmed
+        ? `✅ Medical Case Confirmed (${updatedCase.id})`
+        : `🩺 Medical Case Updated (${updatedCase.id})`,
+      bodyAr: `قام ${activeUser.name} ${
+        dutyManagerConfirmed ? 'باعتماد وتوقيع' : 'بتحديث بيانات'
+      } الحالة الإسعافية للمصاب ${updatedCase.patientName} — الطابق ${updatedCase.floor}.`,
+      bodyEn: `${activeUser.name} ${
+        dutyManagerConfirmed ? 'confirmed and signed' : 'updated'
+      } the medical case for ${updatedCase.patientName} — Floor ${updatedCase.floor}.`,
+      read: false,
+      createdAt: nowIso,
+    };
+    knownNotificationIdsRef.current.add(updateNotif.id);
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      medicalCases: (prev.medicalCases || []).map((item) =>
+        item.id === caseId ? updatedCase : item
+      ),
+      notifications: [updateNotif, ...prev.notifications],
+    }));
+
+    void trackCloudWrite(
+      saveMedicalCaseToFirestore(updatedCase, next, activeUser.id).then(
+        ({ result, medicalCase: savedMc }) => {
+          if (savedMc.dutyManagerSignature !== updatedCase.dutyManagerSignature) {
+            updateLocalState((prev) => ({
+              ...prev,
+              medicalCases: (prev.medicalCases || []).map((item) =>
+                item.id === savedMc.id
+                  ? { ...item, dutyManagerSignature: savedMc.dutyManagerSignature }
+                  : item
+              ),
+            }));
+          }
+          return result;
+        }
+      )
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([updateNotif], next, activeUser.id),
+      false
+    );
+
+    pushToast(
+      state.lang === 'ar'
+        ? dutyManagerConfirmed
+          ? 'تم تأكيد واعتماد الحالة الإسعافية وحفظ التوقيع سحابياً.'
+          : 'تم تحديث بيانات المدير المناوب والتوقيع سحابياً.'
+        : dutyManagerConfirmed
+          ? 'Medical case confirmed & approved by Duty Manager and synced to cloud.'
+          : 'Duty Manager details and signature synced to cloud.',
+      'success'
+    );
+  };
+
+  const handleCreateUser = async (payload: {
+    name: string;
+    nameAr?: string;
+    nameEn?: string;
+    loginId: string;
+    username?: string;
+    email?: string;
+    pin: string;
+    role: UserRole;
+    roles?: UserRole[];
+    department: string;
+    assignedShift?: ShiftType;
+    shiftFrom?: string;
+    shiftTo?: string;
+    weeklyRestDays?: WeekdayKey[];
+  }): Promise<string | null> => {
+    if (!activeUser || !isSystemAdmin(activeUser)) {
+      return state.lang === 'ar'
+        ? 'إضافة المستخدمين متاحة لمدير السلامة والدعم الفني ونائب المدير فقط.'
+        : 'Only Safety Manager, Technical Support, and Deputy Manager can create users.';
+    }
+
+    const cleanName = normalizeInput(payload.name);
+    const cleanNameAr = normalizeInput(payload.nameAr);
+    const cleanNameEn = normalizeInput(payload.nameEn);
+    const resolvedName =
+      cleanNameAr && cleanNameEn
+        ? `${cleanNameAr} | ${cleanNameEn}`
+        : cleanName || cleanNameAr || cleanNameEn;
+
+    const rawLoginId = normalizeInput(payload.loginId);
+    const rawUsername = normalizeInput(payload.username).toLowerCase();
+    const cleanLoginId = rawLoginId || rawUsername;
+    const cleanUsername = rawUsername || rawLoginId;
+    const cleanEmail = normalizeInput(payload.email).toLowerCase();
+    const cleanPin = normalizeInput(payload.pin);
+    const cleanDept = normalizeInput(payload.department);
+
+    if (!resolvedName || !cleanLoginId || !cleanPin) {
+      return state.lang === 'ar'
+        ? 'يرجى إدخال الاسم والرقم الوظيفي أو اسم المستخدم وكلمة المرور.'
+        : 'Please enter Name, Employee ID / Username, and Password / PIN.';
+    }
+
+    if (cleanPin.length < 4) {
+      return state.lang === 'ar'
+        ? 'يجب أن تتكون كلمة المرور / الرمز من 4 أحرف أو أرقام على الأقل لحماية الحساب.'
+        : 'Password / PIN must be at least 4 characters for account security.';
+    }
+
+    if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+      return state.lang === 'ar'
+        ? 'صيغة البريد الإلكتروني غير صحيحة (مثال: name@gmail.com).'
+        : 'Invalid email address format (e.g. name@gmail.com).';
+    }
+
+    const normalizedCandidateId = cleanLoginId.toLowerCase();
+    const exists = stateRef.current.users.some((u) => {
+      const takenIds = [u.loginId, u.username, u.email]
+        .map((v) => normalizeInput(v).toLowerCase())
+        .filter(Boolean);
+      return (
+        takenIds.includes(normalizedCandidateId) ||
+        takenIds.includes(cleanUsername) ||
+        (Boolean(cleanEmail) && takenIds.includes(cleanEmail))
+      );
+    });
+
+    if (exists) {
+      return state.lang === 'ar'
+        ? 'الرقم الوظيفي أو اسم المستخدم أو البريد الإلكتروني مستخدم مسبقاً.'
+        : 'Employee ID, Username, or Email already exists.';
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolvedAssignedShift = payload.assignedShift;
+    const defaultHoursForNew = resolvedAssignedShift
+      ? getStandardShiftWindow(resolvedAssignedShift)
+      : undefined;
+    const cleanedRestDays = Array.isArray(payload.weeklyRestDays)
+      ? Array.from(new Set(payload.weeklyRestDays)).slice(0, 2)
+      : undefined;
+    const newEmp: UserAccount = {
+      id: `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      loginId: cleanLoginId,
+      username: cleanUsername,
+      email: cleanEmail,
+      pin: hashCredential(cleanPin),
+      name: resolvedName,
+      nameAr: cleanNameAr || undefined,
+      nameEn: cleanNameEn || undefined,
+      role: payload.role,
+      roles:
+        payload.roles && payload.roles.length > 0
+          ? payload.roles
+          : [payload.role],
+      department: cleanDept || 'إدارة السلامة والصحة المهنية',
+      assignedShift: resolvedAssignedShift,
+      shiftFrom: payload.shiftFrom || defaultHoursForNew?.from,
+      shiftTo: payload.shiftTo || defaultHoursForNew?.to,
+      weeklyRestDays: cleanedRestDays,
+      isCore: false,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const previousDeletedIds = stateRef.current.deletedUserIds || [];
+    const reAddedKeys = new Set([cleanLoginId, cleanLoginId.toLowerCase()]);
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      users: [...prev.users, newEmp],
+      deletedUserIds: (prev.deletedUserIds || []).filter(
+        (entry) => !reAddedKeys.has(entry) && !reAddedKeys.has(entry.toLowerCase())
+      ),
+    }));
+
+    const writeRes = await trackCloudWrite(
+      saveSingleUserToFirestore(newEmp, next, activeUser.id, previousDeletedIds)
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم حفظ حساب الموظف الجديد في Cloud Firestore بنجاح ويمكنه الدخول فوراً من أي جهاز.'
+          : 'Employee account saved to Cloud Firestore and ready for instant login on any device.',
+        'success'
+      );
+    }
+    return null;
+  };
+
+  const handleUpdateUser = async (
+    userId: string,
+    payload: {
+      name: string;
+      nameAr?: string;
+      nameEn?: string;
+      loginId: string;
+      username?: string;
+      email?: string;
+      pin: string;
+      role: UserRole;
+      roles?: UserRole[];
+      department: string;
+      assignedShift?: ShiftType;
+      shiftFrom?: string;
+      shiftTo?: string;
+      weeklyRestDays?: WeekdayKey[];
+    }
+  ): Promise<string | null> => {
+    if (!activeUser || !isSystemAdmin(activeUser)) {
+      return state.lang === 'ar'
+        ? 'تعديل الحسابات متاحة لمدير السلامة والدعم الفني ونائب المدير فقط.'
+        : 'Only Safety Manager, Technical Support, and Deputy Manager can update employee accounts.';
+    }
+
+    const target = stateRef.current.users.find((u) => u.id === userId);
+    if (!target) {
+      return state.lang === 'ar' ? 'الحساب غير موجود.' : 'Account not found.';
+    }
+
+    const cleanName = normalizeInput(payload.name);
+    const cleanNameAr = normalizeInput(payload.nameAr);
+    const cleanNameEn = normalizeInput(payload.nameEn);
+    const resolvedName =
+      cleanNameAr && cleanNameEn
+        ? `${cleanNameAr} | ${cleanNameEn}`
+        : cleanName || cleanNameAr || cleanNameEn;
+
+    const rawEditLoginId = normalizeInput(payload.loginId);
+    const rawEditUsername = normalizeInput(
+      payload.username || target.username || payload.loginId
+    ).toLowerCase();
+    const cleanLoginId = rawEditLoginId || rawEditUsername;
+    const cleanUsername = rawEditUsername || rawEditLoginId;
+    const cleanEmail = normalizeInput(payload.email).toLowerCase();
+    const cleanNewPin = normalizeInput(payload.pin);
+    const cleanDept = normalizeInput(payload.department);
+
+    if (!resolvedName || !cleanLoginId) {
+      return state.lang === 'ar'
+        ? 'الاسم والرقم الوظيفي مطلوبان.'
+        : 'Name and Login ID are required.';
+    }
+
+    if (cleanNewPin && cleanNewPin.length < 4) {
+      return state.lang === 'ar'
+        ? 'يجب أن تتكون كلمة المرور الجديدة من 4 أحرف أو أرقام على الأقل.'
+        : 'New Password / PIN must be at least 4 characters.';
+    }
+
+    if (cleanEmail && !isValidEmailAddress(cleanEmail)) {
+      return state.lang === 'ar'
+        ? 'صيغة البريد الإلكتروني غير صحيحة (مثال: name@gmail.com).'
+        : 'Invalid email address format (e.g. name@gmail.com).';
+    }
+
+    if (userId === activeUser.id && !isManagerTier(payload.role)) {
+      return state.lang === 'ar'
+        ? 'لا يمكنك إلغاء الدور الإداري لحسابك النشط.'
+        : 'You cannot demote your own active Safety Manager account.';
+    }
+
+    const normalizedCandidateId = cleanLoginId.toLowerCase();
+    const clash = stateRef.current.users.some((other) => {
+      if (other.id === userId) return false;
+      const takenIds = [other.loginId, other.username, other.email]
+        .map((v) => normalizeInput(v).toLowerCase())
+        .filter(Boolean);
+      return (
+        takenIds.includes(normalizedCandidateId) ||
+        takenIds.includes(cleanUsername) ||
+        (Boolean(cleanEmail) && takenIds.includes(cleanEmail))
+      );
+    });
+
+    if (clash) {
+      return state.lang === 'ar'
+        ? 'الرقم الوظيفي أو اسم المستخدم أو البريد الإلكتروني مستخدم لحساب آخر.'
+        : 'Login ID, Username, or Email is already used by another account.';
+    }
+
+    const nextHashedPin = cleanNewPin ? hashCredential(cleanNewPin) : target.pin;
+
+    const resolvedEditShift =
+      payload.assignedShift !== undefined
+        ? payload.assignedShift
+        : target.assignedShift;
+    const defaultEditHours = resolvedEditShift
+      ? getStandardShiftWindow(resolvedEditShift)
+      : undefined;
+    const cleanedEditRestDays =
+      payload.weeklyRestDays !== undefined
+        ? Array.from(new Set(payload.weeklyRestDays)).slice(0, 2)
+        : target.weeklyRestDays;
+
+    const updatedUser: UserAccount = {
+      ...target,
+      name: resolvedName,
+      nameAr: cleanNameAr || undefined,
+      nameEn: cleanNameEn || undefined,
+      loginId: cleanLoginId,
+      username: cleanUsername,
+      email: cleanEmail,
+      pin: nextHashedPin,
+      role: payload.role,
+      roles:
+        payload.roles && payload.roles.length > 0
+          ? payload.roles
+          : [payload.role],
+      department: cleanDept || 'إدارة السلامة والصحة المهنية',
+      assignedShift: resolvedEditShift,
+      defaultShift: resolvedEditShift,
+      shiftFrom:
+        payload.shiftFrom !== undefined
+          ? payload.shiftFrom
+          : target.shiftFrom || defaultEditHours?.from,
+      shiftTo:
+        payload.shiftTo !== undefined
+          ? payload.shiftTo
+          : target.shiftTo || defaultEditHours?.to,
+      shiftHours: (() => {
+        const from =
+          payload.shiftFrom !== undefined
+            ? payload.shiftFrom
+            : target.shiftFrom || defaultEditHours?.from;
+        const to =
+          payload.shiftTo !== undefined
+            ? payload.shiftTo
+            : target.shiftTo || defaultEditHours?.to;
+        return from && to ? { from, to } : undefined;
+      })(),
+      weeklyRestDays: cleanedEditRestDays,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+    }));
+
+    const writeRes = await trackCloudWrite(
+      saveSingleUserToFirestore(updatedUser, next, activeUser.id)
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم تحديث بيانات الحساب في السحابة بنجاح.'
+          : 'Employee account updated in Cloud Firestore successfully.',
+        'success'
+      );
+    }
+    return null;
+  };
+
+  const handleUpdateEmployeeSchedule = async (
+    userId: string,
+    payload: {
+      assignedShift: ShiftType;
+      shiftFrom: string;
+      shiftTo: string;
+      weeklyRestDays: WeekdayKey[];
+    }
+  ): Promise<string | null> => {
+    if (!activeUser || isPreviewMode) {
+      return 'وضع المعاينة للقراءة فقط — لا يمكن حفظ إعدادات الدوام.';
+    }
+    if (!canEditEmployeeShiftSchedule(activeUser)) {
+      return 'تعديل الوردية الأساسية وأيام الراحة الأسبوعية متاح لمدير السلامة والمشرفين فقط.';
+    }
+
+    const target = stateRef.current.users.find((u) => u.id === userId);
+    if (!target) {
+      return 'الحساب غير موجود.';
+    }
+
+    const cleanedRestDays = normalizeWeeklyRestDays(payload.weeklyRestDays);
+    const stdHours = getStandardShiftWindow(payload.assignedShift);
+    const resolvedFrom = (payload.shiftFrom || stdHours.from).trim();
+    const resolvedTo = (payload.shiftTo || stdHours.to).trim();
+
+    const updatedUser: UserAccount = {
+      ...target,
+      assignedShift: payload.assignedShift,
+      defaultShift: payload.assignedShift,
+      shiftFrom: resolvedFrom,
+      shiftTo: resolvedTo,
+      shiftHours: { from: resolvedFrom, to: resolvedTo },
+      weeklyRestDays: cleanedRestDays,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+    }));
+
+    const writeRes = await trackCloudWrite(
+      saveSingleUserToFirestore(updatedUser, next, activeUser.id)
+    );
+
+    if (!writeRes.ok) {
+      return 'تعذر حفظ إعدادات الدوام في السحابة — يرجى المحاولة مرة أخرى.';
+    }
+
+    pushToast(
+      `تم حفظ إعدادات الدوام ويومي الراحة الأسبوعية بنجاح (${getLocalizedUserName(updatedUser, 'ar')})`,
+      'success'
+    );
+    return null;
+  };
+
+  const handleHydrateUserFromCloud = useCallback(
+    (cloudUser: UserAccount) => {
+      updateLocalState((prev) => {
+        const existing = prev.users.find((u) => u.id === cloudUser.id);
+        if (!existing) return prev;
+        const existingTs = existing.updatedAt
+          ? Date.parse(existing.updatedAt) || 0
+          : 0;
+        const cloudTs = cloudUser.updatedAt
+          ? Date.parse(cloudUser.updatedAt) || 0
+          : 0;
+        if (cloudTs < existingTs) return prev;
+
+        const nextShift =
+          cloudUser.assignedShift ||
+          cloudUser.defaultShift ||
+          existing.assignedShift ||
+          existing.defaultShift;
+        const nextFrom =
+          cloudUser.shiftFrom ||
+          cloudUser.shiftHours?.from ||
+          existing.shiftFrom ||
+          existing.shiftHours?.from;
+        const nextTo =
+          cloudUser.shiftTo ||
+          cloudUser.shiftHours?.to ||
+          existing.shiftTo ||
+          existing.shiftHours?.to;
+        const nextRestDays = Array.isArray(cloudUser.weeklyRestDays)
+          ? normalizeWeeklyRestDays(cloudUser.weeklyRestDays)
+          : existing.weeklyRestDays;
+
+        const sameSchedule =
+          existing.assignedShift === nextShift &&
+          existing.shiftFrom === nextFrom &&
+          existing.shiftTo === nextTo &&
+          JSON.stringify(existing.weeklyRestDays || []) ===
+            JSON.stringify(nextRestDays || []);
+        if (sameSchedule) return prev;
+
+        return {
+          ...prev,
+          users: prev.users.map((u) =>
+            u.id === cloudUser.id
+              ? {
+                  ...u,
+                  assignedShift: nextShift,
+                  defaultShift: nextShift,
+                  shiftFrom: nextFrom,
+                  shiftTo: nextTo,
+                  shiftHours:
+                    nextFrom && nextTo
+                      ? { from: nextFrom, to: nextTo }
+                      : u.shiftHours,
+                  weeklyRestDays: nextRestDays,
+                  updatedAt: cloudUser.updatedAt || u.updatedAt,
+                }
+              : u
+          ),
+        };
+      });
+    },
+    [updateLocalState]
+  );
+
+  const handleResetUserPassword = async (
+    userId: string,
+    rawNewPin: string
+  ): Promise<string | null> => {
+    if (!activeUser || !isSystemAdmin(activeUser)) {
+      return state.lang === 'ar'
+        ? 'إعادة تعيين كلمات المرور متاحة لمدير السلامة والدعم الفني فقط.'
+        : 'Only Safety Manager and Technical Support can reset employee passwords.';
+    }
+
+    const target = stateRef.current.users.find((u) => u.id === userId);
+    if (!target) {
+      return state.lang === 'ar' ? 'الحساب غير موجود.' : 'Account not found.';
+    }
+
+    const cleanPin = normalizeInput(rawNewPin);
+    if (cleanPin.length < 4) {
+      return state.lang === 'ar'
+        ? 'يجب أن تتكون كلمة المرور المؤقتة من 4 أحرف أو أرقام على الأقل.'
+        : 'Temporary password / PIN must be at least 4 characters.';
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatedUser: UserAccount = {
+      ...target,
+      pin: hashCredential(cleanPin),
+      updatedAt: nowIso,
+    };
+
+    const resetPwdRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [target, activeUser]
+    );
+    const resetNotif: HseNotification = {
+      id: `NTF-RST-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: target.role,
+      targetUserId: target.id,
+      recipientIds: resetPwdRecipients,
+      isGlobalEmergency: false,
+      titleAr: 'تم تحديث كلمة المرور الخاصة بحسابك',
+      titleEn: 'Your Account Password Was Reset',
+      bodyAr: `قام مدير السلامة ${activeUser.name} بإعادة تعيين كلمة مرور حسابك (${target.loginId}).`,
+      bodyEn: `Safety Manager ${activeUser.name} issued a new temporary PIN for account (${target.loginId}).`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
+      notifications: [resetNotif, ...prev.notifications],
+    }));
+
+    const writeRes = await trackCloudWrite(
+      saveSingleUserToFirestore(updatedUser, next, activeUser.id)
+    );
+    void trackCloudWrite(
+      saveNotificationsToFirestore([resetNotif], next, activeUser.id),
+      false
+    );
+
+    if (writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? `تم تعيين وحفظ كلمة المرور في Cloud Firestore لحساب (${target.loginId}) بنجاح.`
+          : `New temporary password saved to Cloud Firestore for (${target.loginId}).`,
+        'success'
+      );
+    }
+    return null;
+  };
+
+  const handleSendRecoveryEmail = (
+    targetUser: UserAccount,
+    temporaryPin: string
+  ) => {
+    setEmailSendError(null);
+    setEmailDraft({
+      to: targetUser.email || '',
+      subject:
+        state.lang === 'ar'
+          ? `[HSE بولمان زمزم مكة] استعادة بيانات الدخول — ${targetUser.loginId}`
+          : `[Pullman Zamzam HSE] Account Password Recovery — ${targetUser.loginId}`,
+      bodyText:
+        state.lang === 'ar'
+          ? `مرحباً ${targetUser.name}،\n\nتمت إعادة تعيين كلمة المرور المؤقتة لحسابك في نظام السلامة والصحة المهنية (Pullman Zamzam Makkah HSE):\n\nالرقم الوظيفي / الدخول: ${targetUser.loginId}\nكلمة المرور / الرمز المؤقت: ${temporaryPin}\n\nيرجى تسجيل الدخول بهذه البيانات، وفي حال الرغبة يمكنك التواصل مع مدير السلامة لتغيير الرمز.\n\nإدارة السلامة والصحة المهنية`
+          : `Hello ${targetUser.name},\n\nYour temporary credentials for the Pullman Zamzam Makkah HSE system have been reset:\n\nLogin ID: ${targetUser.loginId}\nTemporary Password / PIN: ${temporaryPin}\n\nPlease use these details to sign in.\n\nHSE Management`,
+      contextLabel:
+        state.lang === 'ar'
+          ? `إرسال رمز الاستعادة إلى ${targetUser.loginId}`
+          : `Send Recovery PIN to ${targetUser.loginId}`,
+    });
+  };
+
+  const handleDeleteUser = async (userId: string): Promise<string | null> => {
+    if (!activeUser || !isSystemAdmin(activeUser)) {
+      return state.lang === 'ar'
+        ? 'حذف الحسابات متاح لمدير السلامة والدعم الفني ونائب المدير فقط.'
+        : 'Only Safety Manager, Technical Support, and Deputy Manager can delete accounts.';
+    }
+    const target = stateRef.current.users.find((u) => u.id === userId);
+    if (!target) {
+      return state.lang === 'ar' ? 'الحساب غير موجود.' : 'Account not found.';
+    }
+    if (isProtectedSystemAccount(target)) {
+      return state.lang === 'ar'
+        ? 'حسابات النظام الأساسية (3569 و 0000 وحساب التجربة 9999) محمية ولا يمكن حذفها.'
+        : 'Protected built-in accounts (3569, 0000, and QA 9999) cannot be deleted.';
+    }
+    if (target.id === activeUser.id) {
+      return state.lang === 'ar'
+        ? 'لا يمكنك حذف حسابك النشط حالياً.'
+        : 'You cannot delete your own active account.';
+    }
+
+    const cleanLogin = normalizeInput(target.loginId);
+    const tombstones = Array.from(
+      new Set([userId, cleanLogin, cleanLogin.toLowerCase()].filter(Boolean))
+    );
+
+    // 1. Await actual cloud deletion (deleteDoc + deletedBadges in system/app_state) FIRST
+    const res = await trackCloudWrite(
+      deleteUserFromFirestore(userId, target.loginId, stateRef.current, activeUser.id)
+    );
+
+    if (!res.ok) {
+      return (
+        res.error ||
+        (state.lang === 'ar'
+          ? 'فشل حذف الحساب من Cloud Firestore. يرجى التحقق من الاتصال والصلاحيات.'
+          : 'Failed to delete account from Cloud Firestore. Check network and permissions.')
+      );
+    }
+
+    // 2. Remove from UI state only after cloud deleteDoc + deletedBadges succeeded
+    updateLocalState((prev) => ({
+      ...prev,
+      users: prev.users.filter((u) => u.id !== userId),
+      deletedUserIds: Array.from(
+        new Set([...(prev.deletedUserIds || []), ...tombstones])
+      ),
+    }));
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم حذف حساب (${target.name} — ${target.loginId}) نهائياً من Firestore ومنع عودته.`
+        : `Permanently deleted (${target.name} — ${target.loginId}) from Firestore.`,
+      'info'
+    );
+    return null;
+  };
+
+  // Global Super-Admin (0000 / 3569) direct Firestore updateDoc & deleteDoc handlers
+  const openAdminEdit = useCallback(
+    (target: SuperAdminRecordTarget) => {
+      if (!canManageAllRecords) return;
+      setAdminActionError(null);
+      setAdminEditTarget(target);
+    },
+    [canManageAllRecords]
+  );
+
+  const openAdminDelete = useCallback(
+    (target: SuperAdminRecordTarget) => {
+      if (!canManageAllRecords) return;
+      setAdminActionError(null);
+      setAdminDeleteTarget(target);
+    },
+    [canManageAllRecords]
+  );
+
+  const handleAdminSaveEdit = async (
+    updatedTarget: SuperAdminRecordTarget
+  ): Promise<void> => {
+    if (!activeUser || !canManageRecords(activeUser)) return;
+    setAdminActionBusy(true);
+    setAdminActionError(null);
+
+    try {
+      let res: FirestoreWriteResult;
+      switch (updatedTarget.kind) {
+        case 'report':
+          res = await trackCloudWrite(
+            updateReportInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              reports: prev.reports.map((r) =>
+                r.id === updatedTarget.record.id ? updatedTarget.record : r
+              ),
+            }));
+          }
+          break;
+        case 'task':
+          res = await trackCloudWrite(
+            updateTaskInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((tk) =>
+                tk.id === updatedTarget.record.id ? updatedTarget.record : tk
+              ),
+            }));
+          }
+          break;
+        case 'medical_case':
+          res = await trackCloudWrite(
+            updateMedicalCaseInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            const nowEditIso = new Date().toISOString();
+            const medEditNotif: HseNotification = {
+              id: `NTF-MED-EDIT-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              recipientIds: [],
+              isGlobalEmergency: true,
+              targetRoute: 'medical_cases',
+              medicalCaseId: updatedTarget.record.id,
+              priority: 'urgent',
+              titleAr: `🩺 تحديث سجل حالة إسعافية (${updatedTarget.record.id})`,
+              titleEn: `🩺 Medical Case Updated (${updatedTarget.record.id})`,
+              bodyAr: `تم تحديث بيانات الحالة الإسعافية للمصاب ${updatedTarget.record.patientName} — الطابق ${updatedTarget.record.floor} بواسطة ${activeUser.name}.`,
+              bodyEn: `Medical case for ${updatedTarget.record.patientName} (Floor ${updatedTarget.record.floor}) was updated by ${activeUser.name}.`,
+              read: false,
+              createdAt: nowEditIso,
+            };
+            knownNotificationIdsRef.current.add(medEditNotif.id);
+            const nextMedState = updateLocalState((prev) => ({
+              ...prev,
+              medicalCases: (prev.medicalCases || []).map((mc) =>
+                mc.id === updatedTarget.record.id ? updatedTarget.record : mc
+              ),
+              notifications: [medEditNotif, ...prev.notifications],
+            }));
+            void trackCloudWrite(
+              saveNotificationsToFirestore([medEditNotif], nextMedState, activeUser.id),
+              false
+            );
+          }
+          break;
+        case 'shift_handover':
+          res = await trackCloudWrite(
+            updateShiftHandoverInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftHandovers: (prev.shiftHandovers || []).map((h) =>
+                h.id === updatedTarget.record.id ? updatedTarget.record : h
+              ),
+            }));
+          }
+          break;
+        case 'shift_attendance':
+          res = await trackCloudWrite(
+            updateShiftAttendanceInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftAttendances: (prev.shiftAttendances || []).map((a) =>
+                a.id === updatedTarget.record.id ? updatedTarget.record : a
+              ),
+            }));
+          }
+          break;
+        case 'daily_report':
+          res = await trackCloudWrite(
+            updateSupervisorDailyReportInFirestore(updatedTarget.record),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              supervisorDailyReports: (prev.supervisorDailyReports || []).map(
+                (dr) =>
+                  dr.id === updatedTarget.record.id ? updatedTarget.record : dr
+              ),
+            }));
+          }
+          break;
+      }
+
+      if (!res.ok) {
+        setAdminActionError(
+          res.error ||
+            (state.lang === 'ar'
+              ? 'تعذر حفظ التعديلات في Cloud Firestore. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
+              : 'Failed to save changes to Cloud Firestore. Check your connection and try again.')
+        );
+        return;
+      }
+
+      setAdminEditTarget(null);
+      pushToast(
+        state.lang === 'ar'
+          ? `تم حفظ تعديلات السجل (${updatedTarget.record.id}) وتحديثه سحابياً بنجاح.`
+          : `Saved changes to record (${updatedTarget.record.id}) in Cloud Firestore.`,
+        'success'
+      );
+    } finally {
+      setAdminActionBusy(false);
+    }
+  };
+
+  const handleAdminConfirmDelete = async (
+    target: SuperAdminRecordTarget
+  ): Promise<void> => {
+    if (!activeUser || !canManageRecords(activeUser)) return;
+    setAdminActionBusy(true);
+    setAdminActionError(null);
+
+    try {
+      let res: FirestoreWriteResult;
+      const targetId = target.record.id;
+      const maybeReportNumber =
+        'reportNumber' in target.record &&
+        typeof target.record.reportNumber === 'string' &&
+        target.record.reportNumber.trim()
+          ? target.record.reportNumber.trim()
+          : '';
+      const extraIds = Array.from(
+        new Set([maybeReportNumber].filter((v) => v && v !== targetId))
+      );
+      const matchTokens = new Set([targetId, ...extraIds]);
+
+      switch (target.kind) {
+        case 'report':
+          res = await trackCloudWrite(
+            deleteReportFromFirestore(targetId, extraIds),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              reports: prev.reports.filter((r) => !matchTokens.has(r.id)),
+            }));
+            setInspectedReportId((prevId) =>
+              prevId && matchTokens.has(prevId) ? null : prevId
+            );
+          }
+          break;
+        case 'task':
+          res = await trackCloudWrite(
+            deleteTaskFromFirestore(targetId, extraIds),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.filter((tk) => !matchTokens.has(tk.id)),
+            }));
+          }
+          break;
+        case 'medical_case':
+          res = await trackCloudWrite(
+            deleteMedicalCaseFromFirestore(
+              targetId,
+              undefined,
+              activeUser.id,
+              extraIds
+            ),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              medicalCases: (prev.medicalCases || []).filter(
+                (mc) => !matchTokens.has(mc.id)
+              ),
+            }));
+          }
+          break;
+        case 'shift_handover':
+          res = await trackCloudWrite(
+            deleteShiftHandoverFromFirestore(targetId, extraIds),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftHandovers: (prev.shiftHandovers || []).filter(
+                (h) => !matchTokens.has(h.id)
+              ),
+            }));
+          }
+          break;
+        case 'shift_attendance':
+          res = await trackCloudWrite(
+            deleteShiftAttendanceFromFirestore(targetId, extraIds),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftAttendances: (prev.shiftAttendances || []).filter(
+                (a) => !matchTokens.has(a.id)
+              ),
+            }));
+          }
+          break;
+        case 'daily_report': {
+          const matchedDaily = (
+            stateRef.current.supervisorDailyReports || []
+          ).find(
+            (dr) =>
+              matchTokens.has(dr.id) ||
+              (dr.reportNumber && matchTokens.has(dr.reportNumber))
+          );
+          const deletedDate =
+            ('date' in target.record && typeof target.record.date === 'string'
+              ? target.record.date.trim()
+              : '') || (matchedDaily?.date ? matchedDaily.date.trim() : '');
+          const wasAlreadySkipped = deletedDate
+            ? isDailyReportDateDeleted(deletedDate)
+            : false;
+          if (deletedDate) {
+            autoCompileCheckedDatesRef.current.add(deletedDate);
+            markDailyReportDateDeletedLocally(deletedDate);
+          }
+          res = await trackCloudWrite(
+            deleteSupervisorDailyReportFromFirestore(
+              targetId,
+              extraIds,
+              deletedDate
+            ),
+            false
+          );
+          if (res.ok) {
+            updateLocalState((prev) => ({
+              ...prev,
+              supervisorDailyReports: (prev.supervisorDailyReports || []).filter(
+                (dr) =>
+                  !matchTokens.has(dr.id) &&
+                  !(dr.reportNumber && matchTokens.has(dr.reportNumber))
+              ),
+            }));
+          } else if (deletedDate && !wasAlreadySkipped) {
+            autoCompileCheckedDatesRef.current.delete(deletedDate);
+            unmarkDailyReportDateDeletedLocally(deletedDate);
+          }
+          break;
+        }
+      }
+
+      if (!res.ok) {
+        setAdminActionError(
+          res.error ||
+            (state.lang === 'ar'
+              ? 'تعذر حذف السجل من Cloud Firestore. يرجى التحقق من الاتصال والمحاولة مرة أخرى.'
+              : 'Failed to delete record from Cloud Firestore. Check your connection and try again.')
+        );
+        return;
+      }
+
+      // Permanently purge all linked notifications in Firestore & local state so dashboard counters update immediately
+      const linkedPurge = await deleteLinkedNotificationsFromFirestore(
+        targetId,
+        stateRef.current.notifications,
+        extraIds
+      );
+      if (linkedPurge.deletedIds.length > 0) {
+        const deletedNotifSet = new Set(linkedPurge.deletedIds);
+        updateLocalState((prev) => ({
+          ...prev,
+          notifications: prev.notifications.filter(
+            (n) => !deletedNotifSet.has(n.id)
+          ),
+        }));
+        setOpenedUnreadNotifications((prev) =>
+          prev.filter((n) => !deletedNotifSet.has(n.id))
+        );
+      }
+
+      if (target.kind === 'medical_case') {
+        setLiveMedicalAlert((prev) => (prev?.id === targetId ? null : prev));
+      }
+
+      purgeLegacyLocalOperationalCache();
+      setAdminDeleteTarget(null);
+      pushToast(
+        state.lang === 'ar'
+          ? `تم حذف السجل (${maybeReportNumber || targetId}) نهائياً من قاعدة البيانات السحابية وتحديث كافة العدادات.`
+          : `Permanently deleted record (${maybeReportNumber || targetId}) from Cloud Firestore.`,
+        'info'
+      );
+    } finally {
+      setAdminActionBusy(false);
+    }
+  };
+
+  const handleFactoryResetAllData = async (): Promise<string | null> => {
+    if (!activeUser || !isSystemAdmin(activeUser)) {
+      return state.lang === 'ar'
+        ? 'تصفير البيانات متاح لمدير السلامة والدعم الفني فقط.'
+        : 'Factory reset is restricted to Safety Manager and Technical Support only.';
+    }
+
+    const res = await trackCloudWrite(
+      factoryResetAllCloudAndLocalData(activeUser.id)
+    );
+
+    if (!res.ok) {
+      return (
+        res.error ||
+        (state.lang === 'ar'
+          ? 'تعذر تصفير البيانات السحابية. يرجى التحقق من الاتصال والصلاحيات.'
+          : 'Failed to reset cloud data. Please check network and permissions.')
+      );
+    }
+
+    try {
+      window.localStorage.clear();
+    } catch {
+      // Ignore storage access errors
+    }
+    clearLegacyWindowBackup();
+
+    if (isProtectedCoreUser(activeUser)) {
+      const canonicalCoreId =
+        activeUser.id === PRIMARY_CORE_MANAGER_ID ||
+        normalizeInput(activeUser.loginId) === PRIMARY_CORE_MANAGER_BADGE
+          ? PRIMARY_CORE_MANAGER_ID
+          : SUPPORT_CORE_USER_ID;
+      saveActiveSessionUserId(canonicalCoreId);
+    } else {
+      saveActiveSessionUserId(null);
+    }
+
+    window.location.reload();
+    return null;
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    if (!activeUser) return;
+    const deletedIds = getDeletedNotificationIds();
+    const activeForUser = stateRef.current.notifications.filter(
+      (n) => isNotificationForUser(n, activeUser) && !deletedIds.has(n.id)
+    );
+    const unreadItems = activeForUser.filter(
+      (n) => !isNotificationReadByCurrentUser(n, activeUser)
+    );
+    const unreadIds = unreadItems.map((n) => n.id);
+    if (unreadIds.length === 0) return;
+
+    const sharedUnreadIds = unreadItems
+      .filter(
+        (n) =>
+          n.isGlobalEmergency === true ||
+          (Array.isArray(n.recipientIds) && n.recipientIds.length > 2) ||
+          (!n.targetUserId &&
+            !(Array.isArray(n.targetUserIds) && n.targetUserIds.length > 0))
+      )
+      .map((n) => n.id);
+    const sharedSet = new Set(sharedUnreadIds);
+    const readSet = new Set(unreadIds);
+    const readerId = activeUser.id;
+
+    updateLocalState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => {
+        if (!readSet.has(n.id)) return n;
+        const nextReadBy = Array.from(
+          new Set([
+            ...(Array.isArray(n.readByUserIds) ? n.readByUserIds : []),
+            readerId,
+          ])
+        );
+        if (sharedSet.has(n.id)) {
+          return { ...n, readByUserIds: nextReadBy };
+        }
+        return { ...n, read: true, readByUserIds: nextReadBy };
+      }),
+    }));
+
+    const res = await markNotificationsReadInFirestore(
+      unreadIds,
+      readerId,
+      sharedUnreadIds
+    );
+    if (res.ok) {
+      markCloudSynced();
+    }
+    pushToast(
+      state.lang === 'ar'
+        ? 'تم تحديد جميع الإشعارات كمقروءة.'
+        : 'All notifications marked as read.',
+      'success'
+    );
+  };
+
+  const handleOpenNotifications = () => {
+    if (!activeUser) return;
+    const deletedIds = getDeletedNotificationIds();
+    const activeForUser = stateRef.current.notifications.filter(
+      (n) => isNotificationForUser(n, activeUser) && !deletedIds.has(n.id)
+    );
+    setOpenedUnreadNotifications(activeForUser);
+    setNotificationsOpen(true);
+  };
+
+  const handleCloseNotifications = () => {
+    setNotificationsOpen(false);
+    setOpenedUnreadNotifications([]);
+  };
+
+  const handleDeleteNotification = async (notificationId: string) => {
+    if (!notificationId || deletingNotificationId === notificationId || isClearingNotifications) {
+      return;
+    }
+    setDeletingNotificationId(notificationId);
+    // Record tombstone + remove immediately from local state so it never flashes back
+    markNotificationIdsDeleted([notificationId]);
+    setOpenedUnreadNotifications((prev) =>
+      prev.filter((n) => n.id !== notificationId)
+    );
+    updateLocalState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.filter((n) => n.id !== notificationId),
+    }));
+
+    try {
+      const res = await deleteNotificationFromFirestore(notificationId);
+      if (res.ok) {
+        markCloudSynced();
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم حذف الإشعار نهائياً من السحابة.'
+            : 'Notification deleted from Cloud Firestore.',
+          'success'
+        );
+      } else if (res.quotaExceeded) {
+        setCloudSyncStatus('quota');
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم إخفاء الإشعار محلياً، وتعذر حذفه من السحابة بسبب الحد اليومي لـ Firestore.'
+            : 'Notification dismissed locally; Firestore daily quota limit reached.',
+          'warning'
+        );
+      } else {
+        // Keep cloud indicator green on benign errors while informing the user cleanly
+        markCloudSynced();
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم حذف الإشعار من الشاشة.'
+            : 'Notification removed.',
+          'info'
+        );
+      }
+    } finally {
+      setDeletingNotificationId(null);
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    if (isClearingNotifications) return;
+    setIsClearingNotifications(true);
+    const knownIds = Array.from(
+      new Set([
+        ...stateRef.current.notifications.map((n) => n.id),
+        ...openedUnreadNotifications.map((n) => n.id),
+      ])
+    );
+
+    // Tombstone & clear locally immediately so deleted notifications never resurface
+    markNotificationIdsDeleted(knownIds);
+    setOpenedUnreadNotifications([]);
+    updateLocalState((prev) => ({
+      ...prev,
+      notifications: [],
+    }));
+
+    try {
+      const res = await clearAllNotificationsInFirestore(knownIds);
+      if (res.result.ok) {
+        markCloudSynced();
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم مسح كافة الإشعارات نهائياً من السحابة بنجاح.'
+            : 'All notifications permanently cleared from Cloud Firestore.',
+          'success'
+        );
+      } else if (res.result.quotaExceeded) {
+        setCloudSyncStatus('quota');
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم إخفاء الإشعارات محلياً؛ تعذر الحذف السحابي بسبب الحد اليومي لـ Firestore.'
+            : 'Notifications cleared locally; Firestore daily quota limit reached.',
+          'warning'
+        );
+      } else {
+        markCloudSynced();
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'تم مسح الإشعارات بنجاح.'
+            : 'Notifications cleared.',
+          'info'
+        );
+      }
+    } finally {
+      setIsClearingNotifications(false);
+    }
+  };
+
+  const handlePrintReport = (reportId: string) => {
+    setInspectedReportId(null);
+    setPrintingKpi(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftHandover(null);
+    setPrintingShiftAttendance(null);
+    setPrintingEmployeeEval(null);
+    setPrintingReportId(reportId);
+    setTimeout(() => {
+      window.print();
+    }, 100);
+  };
+
+  const handlePrintKpi = (summary: KpiSummary) => {
+    setPrintingReportId(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftHandover(null);
+    setPrintingShiftAttendance(null);
+    setPrintingEmployeeEval(null);
+    setPrintingKpi(summary);
+    setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const handlePrintMedicalCase = (mc: MedicalCase) => {
+    setPrintingReportId(null);
+    setPrintingKpi(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftHandover(null);
+    setPrintingShiftAttendance(null);
+    setPrintingEmployeeEval(null);
+    setPrintingMedicalCase(mc);
+    setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const handlePrintDailyReport = (rep: SupervisorDailyReport) => {
+    setPrintingReportId(null);
+    setPrintingKpi(null);
+    setPrintingMedicalCase(null);
+    setPrintingShiftHandover(null);
+    setPrintingShiftAttendance(null);
+    setPrintingEmployeeEval(null);
+    setPrintingDailyReport(rep);
+    setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const handlePrintShiftHandover = (handover: ShiftHandoverRecord) => {
+    setPrintingReportId(null);
+    setPrintingKpi(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftAttendance(null);
+    setPrintingEmployeeEval(null);
+    setPrintingShiftHandover(handover);
+    setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const handlePrintShiftAttendance = (attendance: ShiftAttendanceRecord) => {
+    setPrintingReportId(null);
+    setPrintingKpi(null);
+    setPrintingMedicalCase(null);
+    setPrintingDailyReport(null);
+    setPrintingShiftHandover(null);
+    setPrintingEmployeeEval(null);
+    setPrintingShiftAttendance(attendance);
+    setTimeout(() => {
+      window.print();
+    }, 120);
+  };
+
+  const handleOpenEmailForKpi = (summary: KpiSummary) => {
+    setEmailSendError(null);
+    const managerEmail =
+      state.users.find((u) => u.role === 'manager' && u.email)?.email || '';
+    const supervisorEmail =
+      state.users.find((u) => u.role === 'supervisor' && u.email)?.email || '';
+    const defaultTo =
+      isSystemAdmin(activeUser)
+        ? supervisorEmail
+        : managerEmail || supervisorEmail;
+
+    setEmailDraft({
+      to: defaultTo,
+      subject:
+        state.lang === 'ar'
+          ? `[مؤشر الأداء HSE] امتثال الفندق ${summary.hotelComplianceRate}% · الإنجاز ${summary.overallCompletionRate}% — فندق بولمان زمزم مكة`
+          : `[HSE KPI Report] Hotel Compliance ${summary.hotelComplianceRate}% · Completion ${summary.overallCompletionRate}% — Pullman Zamzam Makkah`,
+      bodyText: buildKpiShareText(summary, state.lang),
+      contextLabel:
+        state.lang === 'ar' ? 'تقرير مؤشر الأداء (KPI)' : 'HSE KPI Summary',
+    });
+  };
+
+  const handleSaveReportFile = (report: HseReport) => {
+    downloadReportAsHtml(report, state.lang);
+    pushToast(
+      state.lang === 'ar'
+        ? `تم حفظ نسخة التقرير الكاملة (${report.id}) مع الصور على جهازك.`
+        : `Complete offline report (${report.id}) with photos saved.`,
+      'success'
+    );
+  };
+
+  const handleOpenWhatsAppShare = (report: HseReport) => {
+    setInspectedReportId(null);
+    setWhatsappReport(report);
+  };
+
+  const inspectedReport =
+    state.reports.find((r) => r.id === inspectedReportId) || null;
+  const printingReport =
+    state.reports.find((r) => r.id === printingReportId) || null;
+
+  return (
+    <>
+      {/* Dedicated Print / Save PDF Sheets */}
+      <PrintReportSheet report={printingReport} lang={state.lang} />
+      <PrintKpiSheet
+        summary={printingKpi}
+        lang={state.lang}
+        preparedByName={
+          activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
+        }
+      />
+      <PrintMedicalCaseSheet
+        medicalCase={printingMedicalCase}
+        lang={state.lang}
+      />
+      <PrintShiftHandoverSheet handover={printingShiftHandover} />
+      <PrintShiftAttendanceSheet attendance={printingShiftAttendance} />
+      <PrintDailyReportSheet
+        report={printingDailyReport}
+        lang={state.lang}
+        axes={effectiveDailyInspectionAxes}
+      />
+      <PrintEmployeePerformanceSheet
+        evaluation={printingEmployeeEval}
+        lang={state.lang}
+        preparedByName={
+          activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
+        }
+        onClose={() => setPrintingEmployeeEval(null)}
+        onSendToHrEmail={handleSendHrEvaluationEmail}
+      />
+
+      {/* Toast Stack */}
+      <div className="no-print fixed bottom-4 inset-x-4 sm:inset-x-auto sm:end-5 z-50 flex flex-col gap-2 max-w-md pointer-events-none">
+        {toasts.map((toast) => {
+          const tone =
+            toast.variant === 'success'
+              ? 'bg-emerald-950 text-emerald-50 border-emerald-700'
+              : toast.variant === 'warning'
+                ? 'bg-[#3B443B] text-white border-[#4ADE80]/60'
+                : toast.variant === 'danger'
+                  ? 'bg-rose-950 text-rose-50 border-rose-700'
+                  : 'bg-slate-900 text-white border-slate-700';
+
+          return (
+            <div
+              key={toast.id}
+              className={`pointer-events-auto px-4 py-3 rounded-xl border shadow-xl text-xs sm:text-sm font-bold ${tone}`}
+            >
+              {toast.message}
+            </div>
+          );
+        })}
+      </div>
+
+      {!activeUser ? (
+        <div className="no-print">
+          <LoginScreen
+            lang={state.lang}
+            googleConnecting={emailConnecting}
+            cloudSyncStatus={cloudSyncStatus}
+            isSyncingCloud={isSyncingCloud}
+            onTriggerCloudSync={() => void handleTriggerCloudSync(true)}
+            onSubmitCredentials={handleLogin}
+            onAdminUnlock={handleAdminUnlock}
+            onGoogleLogin={handleGoogleLogin}
+            onForgotPasswordRequest={handleForgotPasswordRequest}
+            onResetCache={handleResetCache}
+          />
+        </div>
+      ) : (
+        <div
+          className={`no-print min-h-screen w-full flex ${
+            useDrawerMode ? 'flex-col' : 'flex-row'
+          }`}
+        >
+          <Sidebar
+            lang={state.lang}
+            user={activeUser}
+            activeRoute={effectiveRoute}
+            routes={routes}
+            mobileOpen={mobileMenuOpen}
+            useDrawerMode={useDrawerMode}
+            canSwitchPreviewRole={isSupportSession}
+            previewRole={previewRole}
+            onSelectPreviewRole={(role) => {
+              setPreviewRole(role);
+              setActiveRoute('dashboard');
+              setMobileMenuOpen(false);
+            }}
+            onCloseMobile={() => setMobileMenuOpen(false)}
+            onSelectRoute={(route) => {
+              setActiveRoute(route);
+              setMobileMenuOpen(false);
+            }}
+            onOpenEmailAccount={() => {
+              setMobileMenuOpen(false);
+              setEmailAccountError(null);
+              setEmailAccountOpen(true);
+            }}
+            onOpenProfile={() => {
+              setMobileMenuOpen(false);
+              setProfileModalOpen(true);
+            }}
+            onSignOut={handleSignOut}
+          />
+
+          <div
+            className={`flex-1 flex flex-col min-w-0 w-full ${
+              liveMedicalAlert
+                ? isPreviewMode
+                  ? 'pt-[calc(13.5rem+env(safe-area-inset-top))] md:pt-[calc(11.5rem+env(safe-area-inset-top))]'
+                  : 'pt-[calc(11rem+env(safe-area-inset-top))] md:pt-[calc(9rem+env(safe-area-inset-top))]'
+                : isPreviewMode
+                  ? 'pt-[calc(6.5rem+env(safe-area-inset-top))]'
+                  : 'pt-[calc(4rem+env(safe-area-inset-top))]'
+            }`}
+          >
+            <TopBar
+              lang={state.lang}
+              pageTitle={currentPageTitle}
+              unreadCount={unreadCount}
+              hasEmergencyUnread={hasEmergencyUnread}
+              emergencyAlert={liveMedicalAlert}
+              linkedEmail={activeUser.email}
+              hasActiveGmailSession={hasActiveGmailToken}
+              cloudSyncStatus={cloudSyncStatus}
+              isSyncingCloud={isSyncingCloud}
+              lastSyncedTime={lastSyncedTime}
+              previewRoleLabel={
+                isPreviewMode && previewRole
+                  ? getRoleLabel(state.lang, previewRole)
+                  : null
+              }
+              onExitPreviewRole={() => {
+                setPreviewRole(null);
+                setActiveRoute('dashboard');
+              }}
+              qaTestMode={isQaSession ? qaTestMode : null}
+              onToggleQaTestMode={() => {
+                const nextMode =
+                  qaTestMode === 'supervisor' ? 'officer' : 'supervisor';
+                setQaTestMode(nextMode);
+                pushToast(
+                  nextMode === 'officer'
+                    ? 'تم التبديل إلى وضع الموظف — يمكنك الآن استعراض المهام المسندة وبدء التنفيذ وإنجازها.'
+                    : 'تم التبديل إلى وضع المشرف — يمكنك الآن إنشاء المهام وتعديلها وإسنادها ومراجعتها.',
+                  'info'
+                );
+              }}
+              onTriggerCloudSync={() => void handleTriggerCloudSync(true)}
+              useDrawerMode={useDrawerMode}
+              drawerOpen={mobileMenuOpen}
+              onOpenMobileMenu={() => setMobileMenuOpen((prev) => !prev)}
+              onOpenNotifications={handleOpenNotifications}
+              onOpenEmailAccount={() => {
+                setEmailAccountError(null);
+                setEmailAccountOpen(true);
+              }}
+              onViewEmergencyAlert={(mc) => {
+                setHighlightedMedicalCaseId(mc.id);
+                setActiveRoute('medical_cases');
+                setLiveMedicalAlert(null);
+              }}
+              onDismissEmergencyAlert={() => setLiveMedicalAlert(null)}
+              onReplayEmergencySound={() => playMedicalAlertChime('emergency')}
+            />
+
+            {attendanceConfirmBanner && (
+              <div className="bg-[#4ADE80] border-b-2 border-[#3B443B] px-4 sm:px-6 py-3.5 shadow-sm">
+                <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start sm:items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[#3B443B] text-[#4ADE80] flex items-center justify-center shrink-0 shadow-sm">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-[#1A241A] text-sm sm:text-base font-extrabold leading-tight">
+                          {state.lang === 'ar'
+                            ? 'تم تسجيل حضورك تلقائياً عند فتح التطبيق بنجاح!'
+                            : 'Attendance Recorded Automatically on Login!'}
+                        </p>
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#3B443B] text-[#FFFFFF] text-[11px] font-extrabold">
+                          <ShieldCheck className="w-3.5 h-3.5 text-[#4ADE80]" />
+                          {state.lang === 'ar' ? 'حاضر آلي' : 'Auto Present'}
+                        </span>
+                      </div>
+                      <p className="text-[#1A241A]/90 text-xs sm:text-sm font-bold mt-1 flex flex-wrap items-center gap-2">
+                        <span>{getShiftLabel(state.lang, attendanceConfirmBanner.shift)}</span>
+                        <span>•</span>
+                        <span className="inline-flex items-center gap-1 font-mono font-extrabold bg-[#FFFFFF]/80 text-[#3B443B] px-2 py-0.5 rounded-lg">
+                          <Clock className="w-3.5 h-3.5" />
+                          {state.lang === 'ar'
+                            ? `وقت التحضير: ${attendanceConfirmBanner.checkInTime}`
+                            : `Check-in: ${attendanceConfirmBanner.checkInTime}`}
+                        </span>
+                        <span className="text-xs font-mono opacity-80">
+                          ({attendanceConfirmBanner.date})
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAttendanceConfirmBanner(null)}
+                    aria-label={state.lang === 'ar' ? 'إغلاق الإشعار' : 'Dismiss'}
+                    className="self-end sm:self-center inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#FFFFFF] text-xs font-extrabold transition cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5 text-[#4ADE80]" />
+                    {state.lang === 'ar' ? 'إغلاق' : 'Close'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {quotaExceeded && !quotaBannerDismissed && (
+              <div className="bg-rose-50 border-b border-rose-200 px-4 sm:px-6 py-3">
+                <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <p className="text-rose-950 text-xs sm:text-sm font-bold">
+                    {state.lang === 'ar'
+                      ? 'تم بلوغ الحد اليومي المجاني لعمليات الكتابة في Cloud Firestore (يتجدد تلقائياً منتصف الليل بتوقيت المحيط الهادئ). تم إيقاف إعادة المحاولة التلقائية لحماية التطبيق، ويمكنك الاستمرار في الاستعراض أو ترقية قاعدة البيانات.'
+                      : 'Cloud Firestore free daily write quota has been reached (resets automatically at midnight Pacific). Automatic write retries are paused so the app stays responsive; you can keep viewing records or upgrade the database plan.'}
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <a
+                      href={firestoreUpgradeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-extrabold transition whitespace-nowrap"
+                    >
+                      {state.lang === 'ar' ? 'ترقية Firestore' : 'Upgrade Firestore'}
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setQuotaBannerDismissed(true)}
+                      className="px-2.5 py-1.5 rounded-xl border border-rose-300 text-rose-900 hover:bg-rose-100 text-xs font-bold transition cursor-pointer"
+                    >
+                      {state.lang === 'ar' ? 'إخفاء' : 'Dismiss'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {isSystemAdmin(activeUser) &&
+              (awaitingManagerReports.length > 0 ||
+                awaitingManagerDailyReportsCount > 0) && (
+                <div className="bg-[#EEF2EE] border-b border-[#D8DFD8] px-4 sm:px-6 py-3">
+                  <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <p className="text-[#1E251E] text-xs sm:text-sm font-bold">
+                      {state.lang === 'ar'
+                        ? `إشعار مدير السلامة: يوجد (${awaitingManagerReports.length + awaitingManagerDailyReportsCount}) تقرير مؤكد من المشرف وبانتظار اعتماد وتوقيع المدير النهائي${awaitingManagerReports[0]?.title ? ` — أحدث تقرير: ${awaitingManagerReports[0].title}` : ''}`
+                        : `Safety Manager Alert: (${awaitingManagerReports.length + awaitingManagerDailyReportsCount}) supervisor-confirmed report(s) awaiting Manager sign-off${awaitingManagerReports[0]?.title ? ` — Latest: ${awaitingManagerReports[0].title}` : ''}`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingFinalReportsFilter('awaiting_manager');
+                        setActiveRoute('final_reports');
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold transition self-start sm:self-auto cursor-pointer whitespace-nowrap"
+                    >
+                      {t(state.lang, 'openFinalReports')}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+            {isSupervisorTier(activeUser.role) &&
+              !isSystemAdmin(activeUser) &&
+              pendingSupervisorItemsCount > 0 && (
+                <div className="bg-[#EEF2EE] border-b border-[#D8DFD8] px-4 sm:px-6 py-3">
+                  <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <p className="text-[#1E251E] text-xs sm:text-sm font-bold">
+                      {state.lang === 'ar'
+                        ? `إشعار مشرف السلامة: يوجد (${pendingSupervisorItemsCount}) بلاغ/تقرير أو مهمة منجزة مرسلة من الموظفين بانتظار اطلاعك واعتمادك.`
+                        : `Supervisor Alert: (${pendingSupervisorItemsCount}) officer report(s)/task(s) awaiting your review and confirmation.`}
+                    </p>
+                    <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+                      <button
+                        type="button"
+                        onClick={() => setActiveRoute('supervisor_review')}
+                        className="px-3.5 py-1.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
+                      >
+                        {state.lang === 'ar' ? 'اعتماد التقارير' : 'Review Queue'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveRoute('tasks')}
+                        className="px-3.5 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        {state.lang === 'ar' ? 'إرسال مهمة لموظف' : 'Assign Task'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            {activeUser.role === 'officer' &&
+              (officerOpenTasksCount > 0 || officerReturnedReportsCount > 0) && (
+                <div className="bg-[#EEF2EE] border-b border-[#D8DFD8] px-4 sm:px-6 py-3">
+                  <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <p className="text-[#1E251E] text-xs sm:text-sm font-bold">
+                      {state.lang === 'ar'
+                        ? `تنبيه موظف السلامة: لديك (${officerOpenTasksCount}) مهمة ميدانية مفتوحة و (${officerReturnedReportsCount}) تقرير معاد من المشرف للتعديل.`
+                        : `Officer Alert: You have (${officerOpenTasksCount}) open field task(s) and (${officerReturnedReportsCount}) returned report(s).`}
+                    </p>
+                    <div className="flex flex-wrap gap-2 self-start sm:self-auto">
+                      {officerOpenTasksCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveRoute('tasks')}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
+                        >
+                          {state.lang === 'ar' ? 'فتح المهام' : 'Open Tasks'}
+                        </button>
+                      )}
+                      {officerReturnedReportsCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveRoute('reports_archive')}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold transition cursor-pointer whitespace-nowrap"
+                        >
+                          {state.lang === 'ar' ? 'مراجعة التقارير المعادة' : 'Fix Returned'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+              {effectiveRoute === 'dashboard' && (
+                <DashboardView
+                  lang={state.lang}
+                  user={activeUser}
+                  users={operationalUsers}
+                  floors={state.floors}
+                  reports={visibleReportsForUser}
+                  tasks={state.tasks}
+                  medicalCases={state.medicalCases || []}
+                  dailyReports={state.supervisorDailyReports || []}
+                  shiftAttendances={state.shiftAttendances || []}
+                  onNavigate={(route) => setActiveRoute(route)}
+                  onOpenFilteredTasks={(filter) => {
+                    setPendingTasksFilter(filter);
+                    setActiveRoute('tasks');
+                  }}
+                  onOpenFinalReports={(filter) => {
+                    setPendingFinalReportsFilter(filter);
+                    setActiveRoute('final_reports');
+                  }}
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                  onPrintReport={handlePrintReport}
+                />
+              )}
+
+              {effectiveRoute === 'kpi' && (
+                <KpiView
+                  lang={state.lang}
+                  reports={visibleReportsForUser}
+                  tasks={state.tasks}
+                  medicalCases={state.medicalCases || []}
+                  supervisorDailyReports={state.supervisorDailyReports || []}
+                  shiftAttendances={state.shiftAttendances || []}
+                  floors={state.floors}
+                  users={operationalUsers}
+                  onPrintKpi={handlePrintKpi}
+                  onShareKpi={(summary) => setSharingKpi(summary)}
+                  onEmailKpi={handleOpenEmailForKpi}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                />
+              )}
+
+              {effectiveRoute === 'medical_cases' && (
+                <MedicalCasesView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  floors={state.floors}
+                  medicalCases={state.medicalCases || []}
+                  onCreateMedicalCase={handleCreateMedicalCase}
+                  onSignMedicalCase={handleSignMedicalCase}
+                  onPrintMedicalCase={handlePrintMedicalCase}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditMedicalCase={(mc) =>
+                    openAdminEdit({ kind: 'medical_case', record: mc })
+                  }
+                  onAdminDeleteMedicalCase={(mc) =>
+                    openAdminDelete({ kind: 'medical_case', record: mc })
+                  }
+                  highlightedCaseId={highlightedMedicalCaseId}
+                  onConsumeHighlightedCase={() =>
+                    setHighlightedMedicalCaseId(null)
+                  }
+                  medicalCaseTypesConfig={
+                    dropdownOptionsConfig.medicalCaseTypesConfig
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'incident_investigation' &&
+                canAccessIncidentInvestigation(activeUser) && (
+                  <IncidentInvestigationView
+                    lang={state.lang}
+                    currentUser={activeUser}
+                    reports={state.reports}
+                    floors={state.floors}
+                    facilityAreaOptions={dropdownOptionsConfig.facilityAreaTypes}
+                    responsibleDepartmentOptions={
+                      dropdownOptionsConfig.responsibleDepartments
+                    }
+                    onSubmitInvestigation={handleSubmitIncidentInvestigation}
+                    onManagerApproveReport={handleManagerApproveReport}
+                    onPrintReport={handlePrintReport}
+                    onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  />
+                )}
+
+              {effectiveRoute === 'inspections' && (
+                <InspectionsView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  floors={state.floors}
+                  hotelAreas={state.hotelAreas}
+                  inspectionTemplatesConfig={inspectionTemplatesConfig}
+                  canManageHotelAreas={canManageHotelAreas(activeUser)}
+                  onOpenManageHotelAreas={() => setHotelAreasModalOpen(true)}
+                  inspections={
+                    activeUser.role === 'officer'
+                      ? visibleReportsForUser.filter(
+                          (r) =>
+                            r.category === 'inspection' &&
+                            !r.workflowTrack &&
+                            r.createdById === activeUser.id
+                        )
+                      : visibleReportsForUser.filter(
+                          (r) =>
+                            r.category === 'inspection' && !r.workflowTrack
+                        )
+                  }
+                  preselectedFloor={preselectedFloor}
+                  issuerName={
+                    getLocalizedUserName(activeUser, 'ar') || activeUser.name
+                  }
+                  issuerRoleAr={
+                    isSupportAccount(activeUser)
+                      ? 'الدعم الفني'
+                      : getRoleLabel('ar', activeUser.role)
+                  }
+                  onSubmitInspection={handleSubmitInspection}
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                  onShareWhatsApp={handleOpenWhatsAppShare}
+                  onViewAutomatedDispatch={(r) => setDispatchedReport(r)}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  canBatchApprove={canStampOfficialManagerApproval}
+                  onBatchApproveReports={handleBatchManagerApprove}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditReport={(r) =>
+                    openAdminEdit({ kind: 'report', record: r })
+                  }
+                  onAdminDeleteReport={(r) =>
+                    openAdminDelete({ kind: 'report', record: r })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'tasks' && (
+                <TasksView
+                  lang={state.lang}
+                  user={activeUser}
+                  users={operationalUsers}
+                  floors={state.floors}
+                  hotelAreas={state.hotelAreas}
+                  canManageHotelAreas={canManageHotelAreas(activeUser)}
+                  onOpenManageHotelAreas={() => setHotelAreasModalOpen(true)}
+                  tasks={state.tasks}
+                  reports={visibleReportsForUser}
+                  shiftAttendances={state.shiftAttendances || []}
+                  autoTaskConfig={autoTaskConfig}
+                  onSaveAutoTaskConfig={handleSaveAutoTaskConfig}
+                  onAutoDistributeTasks={handleAutoDistributeShiftTasks}
+                  prefilledDirective={prefilledDirective}
+                  onClearPrefilledDirective={() => setPrefilledDirective(null)}
+                  initialStatusFilter={pendingTasksFilter}
+                  onConsumeInitialStatusFilter={() => setPendingTasksFilter(null)}
+                  onCreateTask={handleCreateTask}
+                  onUpdateTask={handleUpdateTask}
+                  onStartTask={handleStartTask}
+                  onCompleteTask={handleCompleteTask}
+                  onApproveTask={handleConfirmTask}
+                  onReturnTask={handleReturnTask}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditTask={(tk) =>
+                    openAdminEdit({ kind: 'task', record: tk })
+                  }
+                  onAdminDeleteTask={(tk) =>
+                    openAdminDelete({ kind: 'task', record: tk })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'reports' && (
+                <FieldReportsView
+                  lang={state.lang}
+                  user={activeUser}
+                  floors={state.floors}
+                  reports={visibleReportsForUser}
+                  hotelAreas={state.hotelAreas}
+                  reportBuilderConfig={reportBuilderConfig}
+                  onSubmitReport={handleSubmitReport}
+                  onPrintReport={handlePrintReport}
+                  onNavigateToArchive={() => setActiveRoute('reports_archive')}
+                />
+              )}
+
+              {effectiveRoute === 'reports_archive' && (
+                <ReportsArchiveView
+                  lang={state.lang}
+                  user={activeUser}
+                  reports={visibleReportsForUser.filter(
+                    (r) =>
+                      r.category !== 'inspection' || Boolean(r.workflowTrack)
+                  )}
+                  onResubmitReport={handleResubmitReport}
+                  onCloseMaintenanceReport={handleCloseMaintenanceReport}
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                  onPrintReport={handlePrintReport}
+                  onShareWhatsApp={handleOpenWhatsAppShare}
+                  onViewAutomatedDispatch={(r) => setDispatchedReport(r)}
+                  onNavigateToSubmitFieldReport={() => setActiveRoute('reports')}
+                  onAdminEditReport={(r) =>
+                    openAdminEdit({ kind: 'report', record: r })
+                  }
+                  onAdminDeleteReport={(r) =>
+                    openAdminDelete({ kind: 'report', record: r })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'shift_attendance' && (
+                <ShiftAttendanceView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={operationalUsers}
+                  shiftAttendances={state.shiftAttendances || []}
+                  onSubmitShiftAttendance={handleSubmitShiftAttendance}
+                  onDeleteOfficerFromRoster={handleDeleteOfficerFromShiftRoster}
+                  onTransferOfficerShift={handleTransferOfficerShift}
+                  onApproveAndLockAttendance={handleApproveAndLockShiftAttendance}
+                  onUnlockAttendance={handleUnlockShiftAttendance}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditAttendance={(rec) =>
+                    openAdminEdit({ kind: 'shift_attendance', record: rec })
+                  }
+                  onAdminDeleteAttendance={(rec) =>
+                    openAdminDelete({ kind: 'shift_attendance', record: rec })
+                  }
+                  onPrintAttendance={handlePrintShiftAttendance}
+                />
+              )}
+
+              {effectiveRoute === 'employee_performance' && (
+                <EmployeePerformanceView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={operationalUsers}
+                  reports={state.reports}
+                  tasks={state.tasks}
+                  shiftAttendances={state.shiftAttendances || []}
+                  shiftHandovers={state.shiftHandovers || []}
+                  supervisorDailyReports={state.supervisorDailyReports || []}
+                  performanceAlerts={state.performanceAlerts || []}
+                  onOpenIssueAlertModal={(opts) =>
+                    setPerformanceAlertModalState({
+                      open: true,
+                      targetUserId: opts?.targetUserId,
+                      evaluationMonth: opts?.evaluationMonth,
+                      autoCandidate: opts?.autoCandidate || null,
+                    })
+                  }
+                  onAcknowledgeAlert={handleAcknowledgePerformanceAlert}
+                  onDeleteAlert={handleDeletePerformanceAlert}
+                  onPrintEvaluation={handlePrintEmployeeEvaluation}
+                />
+              )}
+
+              {effectiveRoute === 'shift_handover' && (
+                <ShiftHandoverView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={operationalUsers}
+                  handovers={state.shiftHandovers || []}
+                  shiftAttendances={state.shiftAttendances || []}
+                  medicalCases={state.medicalCases || []}
+                  reports={state.reports}
+                  onCreateHandover={handleCreateShiftHandover}
+                  onConfirmHandover={handleConfirmShiftHandover}
+                  onPrintHandover={handlePrintShiftHandover}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditHandover={(rec) =>
+                    openAdminEdit({ kind: 'shift_handover', record: rec })
+                  }
+                  onAdminDeleteHandover={(rec) =>
+                    openAdminDelete({ kind: 'shift_handover', record: rec })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'supervisor_daily_report' && (
+                <DailyReportsView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  reports={state.supervisorDailyReports || []}
+                  fieldReports={state.reports}
+                  shiftAttendances={state.shiftAttendances || []}
+                  inspectionAxes={effectiveDailyInspectionAxes}
+                  onManageAxes={
+                    canManageDailyAxes(activeUser)
+                      ? () => setDailyAxesModalOpen(true)
+                      : undefined
+                  }
+                  onEnsureDailyReportForDate={ensureDailyReportForDate}
+                  onSubmitReport={handleSubmitSupervisorDailyReport}
+                  onSupervisorConfirmDailyReport={handleSupervisorConfirmDailyReport}
+                  onSupervisorReturnDailyReport={handleSupervisorReturnDailyReport}
+                  onApproveDailyReport={handleApproveDailyReport}
+                  onUnlockDailyReport={handleUnlockDailyReport}
+                  onPrintDailyReport={handlePrintDailyReport}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditDailyReport={(dr) =>
+                    openAdminEdit({ kind: 'daily_report', record: dr })
+                  }
+                  onAdminDeleteDailyReport={(dr) =>
+                    openAdminDelete({ kind: 'daily_report', record: dr })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'supervisor_review' && (
+                <SupervisorReviewView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={state.users}
+                  reports={state.reports}
+                  tasks={state.tasks}
+                  dailyReports={state.supervisorDailyReports || []}
+                  inspectionAxes={effectiveDailyInspectionAxes}
+                  onConfirmReport={handleConfirmReport}
+                  onReturnReport={handleReturnReport}
+                  onConfirmTask={handleConfirmTask}
+                  onReturnTask={handleReturnTask}
+                  onConfirmDailyReport={handleSupervisorConfirmDailyReport}
+                  onReturnDailyReport={handleSupervisorReturnDailyReport}
+                  onPrintDailyReport={handlePrintDailyReport}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditReport={(r) =>
+                    openAdminEdit({ kind: 'report', record: r })
+                  }
+                  onAdminDeleteReport={(r) =>
+                    openAdminDelete({ kind: 'report', record: r })
+                  }
+                  onAdminEditTask={(tk) =>
+                    openAdminEdit({ kind: 'task', record: tk })
+                  }
+                  onAdminDeleteTask={(tk) =>
+                    openAdminDelete({ kind: 'task', record: tk })
+                  }
+                  onAdminEditDailyReport={(dr) =>
+                    openAdminEdit({ kind: 'daily_report', record: dr })
+                  }
+                  onAdminDeleteDailyReport={(dr) =>
+                    openAdminDelete({ kind: 'daily_report', record: dr })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'final_reports' && (
+                <FinalReportsView
+                  lang={state.lang}
+                  userRole={activeUser.role}
+                  currentUser={activeUser}
+                  reports={state.reports}
+                  dailyReports={state.supervisorDailyReports || []}
+                  inspectionAxes={effectiveDailyInspectionAxes}
+                  initialApprovalFilter={pendingFinalReportsFilter}
+                  onConsumeInitialApprovalFilter={() =>
+                    setPendingFinalReportsFilter(null)
+                  }
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                  onPrintReport={handlePrintReport}
+                  onSaveReportFile={handleSaveReportFile}
+                  onShareWhatsApp={handleOpenWhatsAppShare}
+                  onManagerApproveReport={handleManagerApproveReport}
+                  onManagerReturnToSupervisor={handleManagerReturnToSupervisor}
+                  onManagerApproveDailyReport={handleApproveDailyReport}
+                  onManagerReturnDailyReport={handleSupervisorReturnDailyReport}
+                  onUnlockReport={handleUnlockReport}
+                  onUnlockDailyReport={handleUnlockDailyReport}
+                  onPrintDailyReport={handlePrintDailyReport}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  canBatchApprove={canStampOfficialManagerApproval}
+                  onBatchApproveReports={handleBatchManagerApprove}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditReport={(r) =>
+                    openAdminEdit({ kind: 'report', record: r })
+                  }
+                  onAdminDeleteReport={(r) =>
+                    openAdminDelete({ kind: 'report', record: r })
+                  }
+                  onAdminEditDailyReport={(dr) =>
+                    openAdminEdit({ kind: 'daily_report', record: dr })
+                  }
+                  onAdminDeleteDailyReport={(dr) =>
+                    openAdminDelete({ kind: 'daily_report', record: dr })
+                  }
+                  canAccessMonthlyArchive={canAccessMonthlyArchive}
+                  medicalCases={state.medicalCases || []}
+                  shiftAttendances={state.shiftAttendances || []}
+                  users={state.users}
+                  onExecuteMonthlySafePurge={handleExecuteMonthlySafePurge}
+                />
+              )}
+
+              {effectiveRoute === 'oversight' && (
+                <OversightView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  reports={state.reports}
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                  onPrintReport={handlePrintReport}
+                  onSaveReportFile={handleSaveReportFile}
+                  onShareWhatsApp={handleOpenWhatsAppShare}
+                  onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                  onManagerApproveReport={handleManagerApproveReport}
+                  canBatchApprove={canStampOfficialManagerApproval}
+                  onBatchApproveReports={handleBatchManagerApprove}
+                  onIssueDirectiveFromReport={(rpt) => {
+                    setPrefilledDirective({
+                      floor: rpt.floor,
+                      area: rpt.area,
+                      priority: rpt.severity,
+                      title:
+                        state.lang === 'ar'
+                          ? `متابعة: ${rpt.title}`
+                          : `Follow-up: ${rpt.title}`,
+                      instructions: rpt.notes.slice(0, 140),
+                    });
+                    setActiveRoute('tasks');
+                  }}
+                  canManageRecords={canManageAllRecords}
+                  onAdminEditReport={(r) =>
+                    openAdminEdit({ kind: 'report', record: r })
+                  }
+                  onAdminDeleteReport={(r) =>
+                    openAdminDelete({ kind: 'report', record: r })
+                  }
+                />
+              )}
+
+              {effectiveRoute === 'floors' && (
+                <FloorsDirectoryView
+                  lang={state.lang}
+                  userRole={activeUser.role}
+                  currentUser={activeUser}
+                  users={operationalUsers}
+                  floors={state.floors}
+                  reports={visibleReportsForUser}
+                  tasks={state.tasks}
+                  onStartInspectionOnFloor={(fl) => {
+                    setPreselectedFloor(fl);
+                    setActiveRoute('inspections');
+                  }}
+                  onAssignDirectiveOnFloor={(fl) => {
+                    setPrefilledDirective({
+                      floor: fl,
+                      title:
+                        state.lang === 'ar'
+                          ? `توجيه فحص ومتابعة — الطابق ${fl}`
+                          : `Inspection Directive — Floor ${fl}`,
+                    });
+                    setActiveRoute('tasks');
+                  }}
+                  onInspectReport={(id) => setInspectedReportId(id)}
+                />
+              )}
+
+              {effectiveRoute === 'users' && (
+                <UsersManagementView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={visibleUsers}
+                  onCreateUser={handleCreateUser}
+                  onUpdateUser={handleUpdateUser}
+                  onResetUserPassword={handleResetUserPassword}
+                  onSendRecoveryEmail={handleSendRecoveryEmail}
+                  onDeleteUser={handleDeleteUser}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
+                  cloudSyncStatus={cloudSyncStatus}
+                  isSyncingCloud={isSyncingCloud}
+                  onTriggerCloudSync={() => void handleTriggerCloudSync(true)}
+                  onFactoryResetAllData={handleFactoryResetAllData}
+                  dropdownOptionsConfig={dropdownOptionsConfig}
+                  onSaveDropdownOptionsConfig={
+                    isSupportAccount(activeUser)
+                      ? async (nextConfig) => {
+                          const sanitized =
+                            sanitizeDropdownOptionsConfig(nextConfig);
+                          saveCachedDropdownOptionsConfig(sanitized);
+                          setDropdownOptionsConfig(sanitized);
+                          const res = await saveDropdownOptionsConfigToFirestore(
+                            sanitized,
+                            activeUser.id
+                          );
+                          if (!res.ok) {
+                            const errMsg =
+                              res.error ||
+                              'تعذر حفظ تعديلات القوائم المنسدلة في السحابة، تم حفظها محلياً.';
+                            pushToast(errMsg, 'danger');
+                            return errMsg;
+                          }
+                          pushToast(
+                            'تم حفظ خيارات القوائم المنسدلة بنجاح في السحابة.',
+                            'success'
+                          );
+                          return null;
+                        }
+                      : undefined
+                  }
+                />
+              )}
+            </main>
+          </div>
+        </div>
+      )}
+
+      <ReportDetailModal
+        lang={state.lang}
+        report={inspectedReport}
+        canUnlock={canUnlockApprovedRecord(activeUser)}
+        onUnlockReport={handleUnlockReport}
+        onClose={() => setInspectedReportId(null)}
+        onPrint={handlePrintReport}
+        onSaveReportFile={handleSaveReportFile}
+        onShareWhatsApp={handleOpenWhatsAppShare}
+        onEmailReport={handleOpenEmailForReport}
+        onPreviewPhoto={(src) => setLightboxPhoto(src)}
+      />
+
+      <AutomatedDispatchModal
+        lang={state.lang}
+        report={dispatchedReport}
+        onClose={() => setDispatchedReport(null)}
+        onEmailReport={handleOpenEmailForReport}
+      />
+
+      <WhatsAppShareModal
+        lang={state.lang}
+        report={whatsappReport}
+        onClose={() => setWhatsappReport(null)}
+        onToast={(msg, variant) => pushToast(msg, variant)}
+      />
+
+      <KpiShareModal
+        lang={state.lang}
+        summary={sharingKpi}
+        onClose={() => setSharingKpi(null)}
+        onToast={(msg, variant) => pushToast(msg, variant)}
+      />
+
+      <NotificationsModal
+        open={notificationsOpen}
+        lang={state.lang}
+        notifications={userNotifications.filter(
+          (n) => !getDeletedNotificationIds().has(n.id)
+        )}
+        performanceAlerts={state.performanceAlerts || []}
+        shiftAttendances={state.shiftAttendances || []}
+        currentUser={activeUser}
+        totalNotificationsCount={state.notifications.length}
+        unreadCount={unreadCount}
+        isClearingNotifications={isClearingNotifications}
+        deletingNotificationId={deletingNotificationId}
+        onAcknowledgeAlert={handleAcknowledgePerformanceAlert}
+        onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+        onDeleteNotification={(id) => void handleDeleteNotification(id)}
+        onClearAllNotifications={() => void handleClearAllNotifications()}
+        onClose={handleCloseNotifications}
+        onNavigateRoute={(route, notif) => {
+          if (
+            activeUser &&
+            isSystemAdmin(activeUser) &&
+            route === 'supervisor_review'
+          ) {
+            if (notif?.reportId) {
+              const matchedDaily = (state.supervisorDailyReports || []).find(
+                (dr) =>
+                  dr.id === notif.reportId ||
+                  dr.reportNumber === notif.reportId
+              );
+              if (matchedDaily) {
+                const stage = getDailyReportEffectiveStage(matchedDaily);
+                if (stage === 'pending_manager') {
+                  setPendingFinalReportsFilter('awaiting_manager');
+                  setActiveRoute('final_reports');
+                } else {
+                  setActiveRoute('oversight');
+                }
+              } else {
+                setActiveRoute('oversight');
+                setInspectedReportId(notif.reportId);
+              }
+              return;
+            }
+            setActiveRoute('oversight');
+            return;
+          }
+          setActiveRoute(route);
+        }}
+        onInspectReport={(id) => {
+          const matchedDaily = (state.supervisorDailyReports || []).find(
+            (dr) => dr.id === id || dr.reportNumber === id
+          );
+          if (matchedDaily) {
+            const stage = getDailyReportEffectiveStage(matchedDaily);
+            if (stage === 'pending_manager' && activeUser && isSystemAdmin(activeUser)) {
+              setPendingFinalReportsFilter('awaiting_manager');
+              setActiveRoute('final_reports');
+            } else if (
+              stage === 'pending_supervisor' &&
+              activeUser &&
+              isSupervisorTier(activeUser.role) &&
+              !isSystemAdmin(activeUser)
+            ) {
+              setActiveRoute('supervisor_review');
+            } else {
+              setActiveRoute('supervisor_daily_report');
+            }
+            return;
+          }
+          setInspectedReportId(id);
+        }}
+        onPrintReport={(id) => {
+          const matchedDaily = (state.supervisorDailyReports || []).find(
+            (dr) => dr.id === id || dr.reportNumber === id
+          );
+          if (matchedDaily) {
+            handlePrintDailyReport(matchedDaily);
+            return;
+          }
+          handlePrintReport(id);
+        }}
+        onEmailNotification={handleOpenEmailForNotification}
+        onViewMedicalCase={(mcId) => {
+          setHighlightedMedicalCaseId(mcId);
+          setActiveRoute('medical_cases');
+        }}
+      />
+
+      {activeUser && (
+        <EmailAccountModal
+          open={emailAccountOpen}
+          lang={state.lang}
+          activeUser={activeUser}
+          googleSession={googleSession}
+          hasActiveToken={hasActiveGmailToken}
+          connecting={emailConnecting}
+          errorMsg={emailAccountError}
+          onClose={() => setEmailAccountOpen(false)}
+          onSavePersonalEmail={handleSavePersonalEmail}
+          onConnectAndLink={handleConnectAndLinkGmail}
+          onDisconnectSession={handleDisconnectGmail}
+          onOpenCompose={handleOpenComposeBlank}
+        />
+      )}
+
+      <EmailSendConfirmModal
+        open={Boolean(emailDraft)}
+        lang={state.lang}
+        activeUser={activeUser}
+        initialDraft={emailDraft}
+        users={operationalUsers}
+        googleSession={googleSession}
+        hasActiveToken={hasActiveGmailToken}
+        connecting={emailConnecting}
+        sending={emailSending}
+        errorMsg={emailSendError}
+        onClose={() => {
+          setEmailDraft(null);
+          setEmailSendError(null);
+        }}
+        onConnectGmail={handleConnectGmailForSend}
+        onConfirmSend={handleConfirmSendEmail}
+      />
+
+      <PhotoLightboxModal
+        src={lightboxPhoto}
+        onClose={() => setLightboxPhoto(null)}
+      />
+
+      {canManageAllRecords && (
+        <>
+          <SuperAdminEditModal
+            target={adminEditTarget}
+            lang={state.lang}
+            floors={state.floors}
+            isBusy={adminActionBusy}
+            errorMsg={adminActionError}
+            onCancel={() => {
+              if (!adminActionBusy) {
+                setAdminEditTarget(null);
+                setAdminActionError(null);
+              }
+            }}
+            onSave={handleAdminSaveEdit}
+          />
+
+          <SuperAdminDeleteConfirmModal
+            target={adminDeleteTarget}
+            lang={state.lang}
+            isBusy={adminActionBusy}
+            errorMsg={adminActionError}
+            onCancel={() => {
+              if (!adminActionBusy) {
+                setAdminDeleteTarget(null);
+                setAdminActionError(null);
+              }
+            }}
+            onConfirm={handleAdminConfirmDelete}
+          />
+        </>
+      )}
+
+      {activeUser && canManageHotelAreas(activeUser) && (
+        <HotelAreasManagerModal
+          open={hotelAreasModalOpen}
+          lang={state.lang}
+          areas={state.hotelAreas || []}
+          onClose={() => setHotelAreasModalOpen(false)}
+          onSave={handleSaveHotelAreas}
+        />
+      )}
+
+      {activeUser && canManageDailyAxes(activeUser) && (
+        <DailyInspectionAxesModal
+          open={dailyAxesModalOpen}
+          lang={state.lang}
+          axes={effectiveDailyInspectionAxes}
+          saving={savingDailyAxes}
+          onClose={() => setDailyAxesModalOpen(false)}
+          onSave={handleSaveDailyInspectionAxes}
+        />
+      )}
+
+      {activeUser && canManagePerformanceAlerts(activeUser) && (
+        <PerformanceAlertsModal
+          open={performanceAlertModalState.open}
+          lang={state.lang}
+          currentUser={activeUser}
+          users={operationalUsers}
+          initialTargetUserId={performanceAlertModalState.targetUserId}
+          initialEvaluationMonth={performanceAlertModalState.evaluationMonth}
+          autoCandidate={performanceAlertModalState.autoCandidate}
+          onClose={() => setPerformanceAlertModalState({ open: false })}
+          onSubmitAlert={handleIssuePerformanceAlert}
+          onOpenEmailDraft={(draft) => {
+            setEmailSendError(null);
+            setEmailDraft(draft);
+          }}
+          onToast={(msg, variant) => pushToast(msg, variant)}
+        />
+      )}
+
+      {activeUser && (
+        <EmployeeProfileModal
+          open={profileModalOpen}
+          lang={state.lang}
+          currentUser={activeUser}
+          users={state.users}
+          onClose={() => setProfileModalOpen(false)}
+          onHydrateUserFromCloud={handleHydrateUserFromCloud}
+          onSaveSchedule={handleUpdateEmployeeSchedule}
+        />
+      )}
+
+      {activeUser &&
+        previewRole === null &&
+        !isPreviewMode &&
+        canAutoCheckInUser(activeUser, isPreviewMode) && (
+          <DailyAttendancePromptModal
+            open={dailyAttendancePromptOpen}
+            lang={state.lang}
+            user={activeUser}
+            submitting={submittingDailyCheckIn}
+            isRestDayToday={
+              isEmployeeOnWeeklyRestDay(activeUser, getLocalTodayIsoDate()) ||
+              (state.shiftAttendances || []).some(
+                (rec) =>
+                  rec.date === getLocalTodayIsoDate() &&
+                  (rec.entries || []).some(
+                    (e) =>
+                      matchesAttendanceEntryUser(e, activeUser) &&
+                      e.status === 'day_off'
+                  )
+              )
+            }
+            onConfirmCheckIn={handleConfirmDailyCheckIn}
+            onSkip={handleSkipDailyCheckIn}
+          />
+        )}
+
+      <OfflineIndicator lang={state.lang} />
+    </>
+  );
+}

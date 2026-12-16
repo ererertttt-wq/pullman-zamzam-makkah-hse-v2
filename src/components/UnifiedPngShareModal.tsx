@@ -1,0 +1,393 @@
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Image as ImageIcon,
+  MessageCircle,
+  Share2,
+  X,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import type { Language } from '../types';
+import { triggerBlobDownload } from '../utils/reportExport';
+
+interface UnifiedPngShareModalProps {
+  open: boolean;
+  lang: Language;
+  refId: string;
+  titleAr: string;
+  titleEn: string;
+  subtitleAr?: string;
+  subtitleEn?: string;
+  filenamePrefix?: string;
+  initialText: string;
+  generateCardBlob: () => Promise<Blob>;
+  onClose: () => void;
+  onToast?: (message: string, variant: 'success' | 'info' | 'warning') => void;
+}
+
+export function UnifiedPngShareModal({
+  open,
+  lang,
+  refId,
+  titleAr,
+  titleEn,
+  subtitleAr,
+  subtitleEn,
+  filenamePrefix = 'pullman-hse',
+  initialText,
+  generateCardBlob,
+  onClose,
+  onToast,
+}: UnifiedPngShareModalProps) {
+  const isAr = lang === 'ar';
+  const [messageText, setMessageText] = useState(initialText);
+  const [cardPreviewUrl, setCardPreviewUrl] = useState<string | null>(null);
+  const [cardBlob, setCardBlob] = useState<Blob | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [copiedText, setCopiedText] = useState(false);
+  const [copiedImg, setCopiedImg] = useState(false);
+  const [sharingNative, setSharingNative] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setCardPreviewUrl(null);
+      setCardBlob(null);
+      return;
+    }
+
+    setMessageText(initialText);
+    setCopiedText(false);
+    setCopiedImg(false);
+    setGenerating(true);
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+
+    generateCardBlob()
+      .then((blob) => {
+        if (cancelled) return;
+        setCardBlob(blob);
+        objectUrl = URL.createObjectURL(blob);
+        setCardPreviewUrl(objectUrl);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCardBlob(null);
+          setCardPreviewUrl(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setGenerating(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [open, refId, initialText, generateCardBlob]);
+
+  if (!open) return null;
+
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
+  const fileName = `${filenamePrefix}-${refId}.png`;
+
+  const handleCopyText = async () => {
+    try {
+      await navigator.clipboard.writeText(messageText);
+      setCopiedText(true);
+      onToast?.(
+        isAr
+          ? 'تم نسخ نص الرسالة المنسق للواتساب.'
+          : 'Formatted WhatsApp message copied.',
+        'success'
+      );
+      setTimeout(() => setCopiedText(false), 2200);
+    } catch {
+      onToast?.(
+        isAr
+          ? 'تعذر النسخ التلقائي، يمكنك النسخ يدوياً من مربع النص.'
+          : 'Auto-copy unavailable; copy manually from the text box.',
+        'warning'
+      );
+    }
+  };
+
+  const handleCopyCardImage = async () => {
+    if (!cardBlob) return;
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({ 'image/png': cardBlob }),
+        ]);
+        setCopiedImg(true);
+        onToast?.(
+          isAr
+            ? 'تم نسخ بطاقة التقرير المصورة! الصقها مباشرة في واتساب (Ctrl+V).'
+            : 'PNG card copied! Paste directly into WhatsApp chat (Ctrl+V).',
+          'success'
+        );
+        setTimeout(() => setCopiedImg(false), 2500);
+        return;
+      }
+    } catch {
+      // Fallback to download below
+    }
+    triggerBlobDownload(cardBlob, fileName);
+    onToast?.(
+      isAr
+        ? 'تم حفظ بطاقة التقرير PNG لإرفاقها في واتساب.'
+        : 'Downloaded PNG card to attach in WhatsApp.',
+      'info'
+    );
+  };
+
+  const handleNativeShareCard = async () => {
+    setSharingNative(true);
+    try {
+      const files: File[] = [];
+      if (cardBlob) {
+        files.push(new File([cardBlob], fileName, { type: 'image/png' }));
+      }
+      if (
+        typeof navigator.share === 'function' &&
+        files.length > 0 &&
+        (!navigator.canShare || navigator.canShare({ files }))
+      ) {
+        await navigator.share({
+          title: `${refId} — Pullman Zamzam Makkah HSE`,
+          text: messageText,
+          files,
+        });
+        onToast?.(
+          isAr
+            ? 'تم فتح نافذة المشاركة مع البطاقة المصورة.'
+            : 'Share sheet opened with official PNG card.',
+          'success'
+        );
+        return;
+      }
+
+      await handleCopyText();
+      if (cardBlob) {
+        await handleCopyCardImage();
+      }
+    } catch (err: unknown) {
+      const name =
+        err && typeof err === 'object' && 'name' in err
+          ? String((err as { name?: unknown }).name)
+          : '';
+      if (name !== 'AbortError') {
+        await handleCopyText();
+      }
+    } finally {
+      setSharingNative(false);
+    }
+  };
+
+  return (
+    <div className="no-print fixed inset-0 z-50 bg-[#1B241D]/70 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl border border-[#D5DDD6] shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+        {/* Pullman Olive-Charcoal Header */}
+        <div className="flex items-center justify-between px-6 py-4 border-b-2 border-[#4ADE80] bg-[#3B443B] text-white">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#4ADE80] flex items-center justify-center shrink-0">
+              <MessageCircle className="w-5 h-5 text-[#1B241D]" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-extrabold text-white truncate">
+                {isAr ? titleAr : titleEn} ({refId})
+              </h3>
+              <p className="text-[11px] text-[#DCE5DD] truncate">
+                {isAr
+                  ? subtitleAr ||
+                    'بطاقة بولمان الرسمية المصورة (PNG) + رسالة واتساب مختصرة وموحدة'
+                  : subtitleEn ||
+                    'Official Pullman HSE PNG Card + Concise Standardized WhatsApp Summary'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close modal"
+            className="p-2 rounded-xl text-[#DCE5DD] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-5 bg-[#F4F6F4]">
+          {/* Visual PNG Card Preview */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-extrabold text-[#242B25] inline-flex items-center gap-1.5">
+                <ImageIcon className="w-4 h-4 text-[#2D6A42]" />
+                <span>
+                  {isAr
+                    ? 'معاينة البطاقة الرسمية المصورة (PNG)'
+                    : 'Official PNG Card Preview'}
+                </span>
+              </span>
+              {cardBlob && (
+                <button
+                  type="button"
+                  onClick={() => triggerBlobDownload(cardBlob, fileName)}
+                  className="text-xs font-bold text-[#2D6A42] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isAr ? 'حفظ الصورة PNG' : 'Save PNG'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-[#D5DDD6] bg-white p-2.5 min-h-48 flex items-center justify-center overflow-hidden shadow-xs">
+              {generating ? (
+                <p className="text-xs font-bold text-[#5A665C] py-10">
+                  {isAr
+                    ? 'جاري تصميم بطاقة بولمان الرسمية المصورة...'
+                    : 'Rendering official Pullman PNG card...'}
+                </p>
+              ) : cardPreviewUrl ? (
+                <img
+                  src={cardPreviewUrl}
+                  alt={`Pullman HSE Card ${refId}`}
+                  className="w-full max-h-80 object-contain rounded-lg"
+                />
+              ) : (
+                <p className="text-xs text-[#5A665C]">
+                  {isAr ? 'تعذر عرض المعاينة' : 'Preview unavailable'}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (cardBlob) {
+                    triggerBlobDownload(cardBlob, fileName);
+                    onToast?.(
+                      isAr
+                        ? 'تم حفظ بطاقة بولمان المصورة بنجاح (PNG).'
+                        : 'Official Pullman PNG card downloaded.',
+                      'success'
+                    );
+                  }
+                }}
+                disabled={!cardBlob}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {isAr ? 'حفظ كصورة للواتساب (PNG)' : 'Save WhatsApp PNG'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleCopyCardImage()}
+                disabled={!cardBlob}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#D5DDD6] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {copiedImg ? (
+                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-[#2D6A42]" />
+                )}
+                <span>
+                  {copiedImg
+                    ? isAr
+                      ? 'تم نسخ الصورة!'
+                      : 'Image Copied!'
+                    : isAr
+                      ? 'نسخ صورة البطاقة'
+                      : 'Copy Card Image'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Editable WhatsApp Message + Share Controls */}
+          <div className="space-y-3 flex flex-col">
+            <div className="flex items-center justify-between">
+              <label
+                htmlFor="unified-wa-message"
+                className="text-xs font-extrabold text-[#242B25]"
+              >
+                {isAr
+                  ? 'رسالة الواتساب المنسقة (قابلة للتعديل)'
+                  : 'Formatted WhatsApp Message (Editable)'}
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleCopyText()}
+                className="inline-flex items-center gap-1 text-xs font-bold text-[#2D6A42] hover:underline cursor-pointer"
+              >
+                {copiedText ? (
+                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {copiedText
+                    ? isAr
+                      ? 'تم النسخ'
+                      : 'Copied'
+                    : isAr
+                      ? 'نسخ النص'
+                      : 'Copy Text'}
+                </span>
+              </button>
+            </div>
+
+            <textarea
+              id="unified-wa-message"
+              rows={11}
+              value={messageText}
+              onChange={(e) => setMessageText(e.target.value)}
+              className="flex-1 w-full p-3.5 rounded-xl border border-[#D5DDD6] bg-white text-xs sm:text-sm text-[#242B25] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+            />
+
+            <div className="p-3 rounded-xl bg-[#EEFBF2] border border-[#4ADE80]/60 text-[11px] text-[#1B241D] leading-relaxed font-medium">
+              {isAr
+                ? 'للمشاركة الاحترافية: اضغط "مشاركة البطاقة المصورة" على الجوال، أو اضغط "نسخ صورة البطاقة" ثم "فتح واتساب الآن" والصق البطاقة مباشرة في المحادثة.'
+                : 'Tip: Tap "Share PNG Card" on mobile/supported browsers, or click "Copy Card Image" + "Open WhatsApp" and paste the PNG card directly into chat.'}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={sharingNative || generating}
+                onClick={() => void handleNativeShareCard()}
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1B241D] text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>
+                  {sharingNative
+                    ? isAr
+                      ? 'جاري التجهيز...'
+                      : 'Preparing...'
+                    : isAr
+                      ? 'مشاركة البطاقة المصورة'
+                      : 'Share PNG Card'}
+                </span>
+              </button>
+
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl navy-surface hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-sm whitespace-nowrap"
+              >
+                <ExternalLink className="w-4 h-4 text-[#4ADE80]" />
+                <span>{isAr ? 'فتح واتساب الآن' : 'Open WhatsApp'}</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

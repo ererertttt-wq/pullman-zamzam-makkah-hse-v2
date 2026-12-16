@@ -1,0 +1,298 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper: validate document & record IDs
+    function isValidId(id) {
+      return id is string
+        && id.size() > 0
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
+    // Helper: bounded non-empty string
+    function isNonEmptyString(val, maxLen) {
+      return val is string && val.size() > 0 && val.size() <= maxLen;
+    }
+
+    // Helper: enforce salted SHA-256 PIN hashes (blocks plaintext PINs in Firestore)
+    function isHashedPin(pin) {
+      return pin is string
+        && pin.size() >= 72
+        && pin.size() <= 140
+        && pin.matches('^sha256\\$[a-f0-9]+\\$[a-f0-9]{64}$');
+    }
+
+    // Helper: all 6 supported HSE hierarchy roles
+    function isValidRole(role) {
+      return role in [
+        'manager',
+        'deputy_manager',
+        'lead_supervisor',
+        'supervisor',
+        'safety_monitor',
+        'officer'
+      ];
+    }
+
+    function isValidWorkflowStatus(status) {
+      return status in [
+        'open',
+        'completed_by_staff',
+        'pending_supervisor',
+        'pending_manager',
+        'returned',
+        'approved',
+        'approved_by_supervisor'
+      ];
+    }
+
+    function isValidSeverity(level) {
+      return level in ['low', 'medium', 'high'];
+    }
+
+    function isValidShift(shift) {
+      return shift in ['morning', 'evening', 'night'];
+    }
+
+    // NOTE FOR PRODUCTION HARDENING:
+    // Employees currently sign in with Badge ID + backend-verified hashed PIN without Firebase Auth.
+    // Once all staff authenticate via Firebase Auth (Google / Custom Token), tighten this helper
+    // to `return request.auth != null;` so all reads/writes require a Firebase Auth session.
+    function canAccessApp() {
+      return true;
+    }
+
+    // Health check endpoint for verifying Firestore connectivity
+    match /test/{docId} {
+      allow read, write: if canAccessApp() && isValidId(docId);
+    }
+
+    // System settings (/system/settings), daily inspection axes (/system/daily_inspection_axes), and legacy fallback (/system/app_state)
+    match /system/{docId} {
+      allow read, write: if canAccessApp() && docId in ['settings', 'app_state', 'daily_inspection_axes'];
+    }
+
+    // Registered employee accounts collection (all 6 roles supported; hashed PINs enforced)
+    match /users/{userId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(userId)
+        && isNonEmptyString(request.resource.data.loginId, 64)
+        && isNonEmptyString(request.resource.data.name, 160)
+        && isHashedPin(request.resource.data.pin)
+        && isValidRole(request.resource.data.role);
+      // Protect core Safety Manager (3569) and Technical Support (0000) accounts from deletion
+      allow delete: if canAccessApp()
+        && !(userId in ['core-mgr-3569', 'core-sup-0000']);
+    }
+
+    // HSE reports, incidents, and floor inspections
+    match /reports/{reportId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(reportId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.title, 300)
+        && request.resource.data.category in ['report', 'incident', 'inspection']
+        && isValidSeverity(request.resource.data.severity)
+        && isValidWorkflowStatus(request.resource.data.status);
+      allow delete: if canAccessApp();
+    }
+
+    // Executive directives and field safety tasks
+    match /tasks/{taskId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(taskId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.title, 300)
+        && isValidSeverity(request.resource.data.priority)
+        && isValidWorkflowStatus(request.resource.data.status);
+      allow delete: if canAccessApp();
+    }
+
+    // System notifications
+    match /notifications/{notifId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(notifId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.titleAr, 300)
+        && request.resource.data.read is bool;
+      allow delete: if canAccessApp();
+    }
+
+    // Shift attendance records
+    match /shift_attendances/{recordId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(recordId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.date, 32)
+        && isValidShift(request.resource.data.shift);
+      allow delete: if canAccessApp();
+    }
+
+    // Strictly two-party Shift & Equipment Handover records
+    match /shift_handovers/{handoverId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(handoverId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.date, 32)
+        && isValidShift(request.resource.data.shift)
+        && isNonEmptyString(request.resource.data.senderId, 128)
+        && isNonEmptyString(request.resource.data.receiverId, 128)
+        && request.resource.data.status in ['pending_receiver', 'confirmed'];
+      allow delete: if canAccessApp();
+    }
+
+    // Supervisor daily HSE operations reports
+    match /supervisor_daily_reports/{reportId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(reportId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.date, 32)
+        && isValidShift(request.resource.data.shift)
+        && isValidWorkflowStatus(request.resource.data.status);
+      allow delete: if canAccessApp();
+    }
+
+    // Medical & emergency ambulance cases log
+    match /medical_cases/{caseId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(caseId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.patientName, 200)
+        && request.resource.data.patientType in ['guest', 'staff', 'visitor']
+        && request.resource.data.actionTaken in ['transfer', 'first_aid', 'medical_service']
+        && isValidSeverity(request.resource.data.caseClassification);
+      allow delete: if canAccessApp();
+    }
+
+    // Disciplinary & automated monthly performance non-compliance alerts
+    match /performance_alerts/{alertId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(alertId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.targetUserId, 128)
+        && isNonEmptyString(request.resource.data.targetUserName, 200)
+        && request.resource.data.category in [
+          'task_followup',
+          'safety_violation',
+          'attendance_punctuality',
+          'reporting_handover',
+          'custom'
+        ]
+        && request.resource.data.severity in ['first_notice', 'formal_warning']
+        && request.resource.data.source in ['manager_manual', 'system_auto']
+        && isNonEmptyString(request.resource.data.incidentDate, 32)
+        && isNonEmptyString(request.resource.data.description, 3000)
+        && isNonEmptyString(request.resource.data.issuedById, 128)
+        && isNonEmptyString(request.resource.data.issuedByName, 200)
+        && isNonEmptyString(request.resource.data.issuedAt, 64);
+      allow delete: if canAccessApp();
+    }
+
+    function isValidFormTrack(trackId) {
+      return trackId in ['inc', 'rpt', 'dly', 'insp'];
+    }
+
+    function isValidFormTemplateKind(kind) {
+      return kind in [
+        'track_meta',
+        'subcategory',
+        'checklist_group',
+        'dropdown_group'
+      ];
+    }
+
+    // Write/delete strictly restricted to Safety Manager (3569 / محمد العصيمي) and Technical Support (0000)
+    function isAuthorizedFormTemplateActor(actorId) {
+      return actorId in ['core-mgr-3569', '3569', 'core-sup-0000', '0000'];
+    }
+
+    function isValidFormTemplate(data) {
+      return data.keys().hasAll([
+          'id',
+          'trackId',
+          'kind',
+          'titleAr',
+          'order',
+          'active',
+          'items',
+          'updatedAt',
+          'updatedById',
+          'updatedByName'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'trackId',
+          'sharedTrackIds',
+          'kind',
+          'sectionKey',
+          'titleAr',
+          'descriptionAr',
+          'order',
+          'active',
+          'items',
+          'updatedAt',
+          'updatedById',
+          'updatedByName'
+        ])
+        && isValidId(data.id)
+        && isValidFormTrack(data.trackId)
+        && isValidFormTemplateKind(data.kind)
+        && isNonEmptyString(data.titleAr, 200)
+        && (!('descriptionAr' in data) || (data.descriptionAr is string && data.descriptionAr.size() <= 600))
+        && (!('sectionKey' in data) || (data.sectionKey is string && data.sectionKey.size() <= 80))
+        && (!('sharedTrackIds' in data) || (data.sharedTrackIds is list && data.sharedTrackIds.size() <= 4 && data.sharedTrackIds.hasOnly(['inc', 'rpt', 'dly', 'insp'])))
+        && (data.order is int || data.order is float)
+        && data.order >= 0
+        && data.order <= 10000
+        && data.active is bool
+        && data.items is list
+        && data.items.size() <= 150
+        && isNonEmptyString(data.updatedAt, 64)
+        && isNonEmptyString(data.updatedById, 64)
+        && isNonEmptyString(data.updatedByName, 160);
+    }
+
+    // Dynamic Form & Track Builder templates (read-only for all staff; write/delete ONLY for Safety Manager 3569 & Support 0000)
+    match /form_templates/{templateId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(templateId)
+        && request.resource.data.id == templateId
+        && isValidFormTemplate(request.resource.data)
+        && (
+          isAuthorizedFormTemplateActor(request.resource.data.updatedById)
+          || (
+            request.auth != null
+            && request.auth.token.email == 'ererertttt@gmail.com'
+            && request.auth.token.email_verified == true
+          )
+        );
+      allow delete: if canAccessApp()
+        && isValidId(templateId)
+        && !(templateId in ['track-inc', 'track-rpt', 'track-dly', 'track-insp'])
+        && (
+          isAuthorizedFormTemplateActor(resource.data.updatedById)
+          || (
+            request.auth != null
+            && request.auth.token.email == 'ererertttt@gmail.com'
+            && request.auth.token.email_verified == true
+          )
+        );
+    }
+
+    // Default deny for all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

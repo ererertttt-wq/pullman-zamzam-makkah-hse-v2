@@ -1,0 +1,3209 @@
+import {
+  Building2,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  Clock,
+  Edit3,
+  Eye,
+  ListTodo,
+  Lock,
+  MessageCircle,
+  Play,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  Users,
+  Wand2,
+  X,
+} from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { SeverityIndicator, StatusIndicator } from '../components/StatusIndicator';
+import { SuperAdminRecordActions } from '../components/SuperAdminRecordActions';
+import { TaskAssigneeConfirmationsPanel } from '../components/TaskAssigneeConfirmationsPanel';
+import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
+import {
+  FLOOR_ZONES,
+  HOTEL_AREAS,
+  TASK_INSPECTION_FREQUENCIES,
+  getInspectionFrequencyLabel,
+  inferTaskInspectionFrequency,
+} from '../constants';
+import { getRoleLabel, getShiftLabel, localizeAreaLabel, localizeZoneLabel } from '../i18n';
+import {
+  isTaskAssignedToUser,
+  normalizeInput,
+  resolveTaskAssigneeUserIds,
+} from '../storage';
+import {
+  type HotelAreaOption,
+  type HseReport,
+  type HseTask,
+  type InspectionFrequencyKey,
+  type Language,
+  type NoteDeliveryChannel,
+  type SeverityLevel,
+  type ShiftAttendanceRecord,
+  type ShiftType,
+  type UserAccount,
+  isSupervisorTier,
+} from '../types';
+import { isPresentEntry } from '../utils/attendanceHelpers';
+import {
+  type AutoDistributionAssignment,
+  type AutoTaskConfig,
+  buildShiftAutoDistributionPreview,
+  getDefaultAutoTaskConfig,
+  PREVENTIVE_AUTO_TASK_TEMPLATES,
+} from '../utils/autoTaskDistributor';
+import {
+  detectActiveShift,
+  getOperationalDateForShift,
+} from '../utils/makkahTime';
+import {
+  pickRotatingTaskCompletionAppreciation,
+  TASK_COMPLETION_QUICK_NOTES,
+} from '../utils/motivationalMessages';
+import {
+  canUnlockApprovedRecord,
+  getOperationalStaffUsers,
+  isQaTestAccount,
+  isSafetyManagerAccount,
+  isSupportAccount,
+  isSystemAdmin,
+  isTechSupport,
+} from '../utils/permissions';
+import { generateTaskCardBlob } from '../utils/pullmanCardEngine';
+import {
+  getTaskConfirmationProgress,
+  hasUserConfirmedTask,
+  isTaskOpenForUser,
+} from '../utils/taskConfirmations';
+import { buildTaskWhatsAppText } from '../utils/whatsappTemplates';
+
+export type TaskStatusFilter =
+  | 'all'
+  | 'open_pending'
+  | 'open'
+  | 'completed_by_staff'
+  | 'pending_supervisor'
+  | 'approved_by_supervisor';
+
+export interface PrefilledDirective {
+  floor: string;
+  area?: string;
+  title?: string;
+  priority?: SeverityLevel;
+  instructions?: string;
+}
+
+export interface TaskUpsertPayload {
+  title: string;
+  inspectionFrequency?: InspectionFrequencyKey;
+  floors: string[];
+  locationZone: string;
+  area: string;
+  priority: SeverityLevel;
+  shift: ShiftType;
+  assignedToIds: string[];
+  dueDate: string;
+  instructions: string;
+  deliveryChannel?: NoteDeliveryChannel;
+}
+
+interface TasksViewProps {
+  lang: Language;
+  user: UserAccount;
+  users: UserAccount[];
+  floors: string[];
+  hotelAreas?: HotelAreaOption[];
+  canManageHotelAreas?: boolean;
+  onOpenManageHotelAreas?: () => void;
+  tasks: HseTask[];
+  reports?: HseReport[];
+  shiftAttendances?: ShiftAttendanceRecord[];
+  autoTaskConfig?: AutoTaskConfig;
+  onSaveAutoTaskConfig?: (config: AutoTaskConfig) => void | Promise<void>;
+  onAutoDistributeTasks?: (
+    assignments: AutoDistributionAssignment[]
+  ) => Promise<{ createdCount: number }> | void;
+  prefilledDirective?: PrefilledDirective | null;
+  onClearPrefilledDirective?: () => void;
+  initialStatusFilter?: TaskStatusFilter | null;
+  onConsumeInitialStatusFilter?: () => void;
+  onCreateTask: (payload: TaskUpsertPayload) => void | Promise<void>;
+  onUpdateTask: (taskId: string, payload: TaskUpsertPayload) => void | Promise<void>;
+  onStartTask?: (taskId: string) => void | Promise<void>;
+  onCompleteTask: (
+    taskId: string,
+    completionNotes: string,
+    photos: string[]
+  ) => void | Promise<void>;
+  onApproveTask?: (taskId: string, note: string) => void | Promise<void>;
+  onReturnTask?: (taskId: string, note: string) => void | Promise<void>;
+  onPreviewPhoto?: (src: string) => void;
+  onToast?: (msg: string, variant: 'success' | 'info' | 'warning') => void;
+  canManageRecords?: boolean;
+  onAdminEditTask?: (task: HseTask) => void;
+  onAdminDeleteTask?: (task: HseTask) => void;
+}
+
+const SHIFT_OPTIONS: Array<{
+  id: ShiftType;
+  ar: string;
+  en: string;
+  hours: string;
+}> = [
+  { id: 'morning', ar: 'الوردية الصباحية', en: 'Morning Shift', hours: '08:00 - 17:00' },
+  { id: 'evening', ar: 'الوردية المسائية', en: 'Evening Shift', hours: '15:00 - 00:00' },
+  { id: 'night', ar: 'الوردية الليلية', en: 'Night Shift', hours: '23:00 - 08:00' },
+];
+
+type TaskRequestTypeKey =
+  | ''
+  | 'inspection'
+  | 'observation_followup'
+  | 'site_securing'
+  | 'preventive_tour'
+  | 'corrective_action'
+  | 'handover_audit';
+
+interface TaskRequestTemplate {
+  key: Exclude<TaskRequestTypeKey, ''>;
+  labelAr: string;
+  labelEn: string;
+  instructionAr: string;
+  instructionEn: string;
+}
+
+const TASK_REQUEST_TEMPLATES: TaskRequestTemplate[] = [
+  {
+    key: 'inspection',
+    labelAr: 'فحص',
+    labelEn: 'Inspection',
+    instructionAr:
+      'يرجى التوجه للموقع المحدد وتنفيذ بنود الفحص المعتمدة ورفع التقرير فور الانتهاء.',
+    instructionEn:
+      'Please proceed to the designated location, complete the approved inspection checklist items, and submit the report immediately upon completion.',
+  },
+  {
+    key: 'observation_followup',
+    labelAr: 'متابعة ملاحظة',
+    labelEn: 'Observation Follow-up',
+    instructionAr:
+      'يرجى متابعة الملاحظة المرصودة في الموقع والتأكد من معالجتها بالكامل وإغلاقها مع توثيق الوضع بالصور.',
+    instructionEn:
+      'Please follow up on the logged observation at the location, verify complete resolution and closure, and document the status with photos.',
+  },
+  {
+    key: 'site_securing',
+    labelAr: 'تأمين موقع',
+    labelEn: 'Site Securing',
+    instructionAr:
+      'يرجى التواجد في الموقع المحدد وتطبيق اشتراطات السلامة وتأمين المسارات واللوحات الإرشادية طوال فترة العمل.',
+    instructionEn:
+      'Please remain on-site at the specified location, enforce safety requirements, and secure pathways and warning signage throughout the work period.',
+  },
+  {
+    key: 'preventive_tour',
+    labelAr: 'جولة وقائية',
+    labelEn: 'Preventive Tour',
+    instructionAr:
+      'يرجى تنفيذ جولة ميدانية في الطوابق والمناطق المحددة ورصد أي عوائق أو مخالفات سلامة ومعالجتها فوراً.',
+    instructionEn:
+      'Please carry out a preventive field tour across the assigned floors and zones, identify any obstructions or safety violations, and address them immediately.',
+  },
+  {
+    key: 'corrective_action',
+    labelAr: 'إجراء تصحيحي',
+    labelEn: 'Corrective Action',
+    instructionAr:
+      'يرجى تنفيذ الإجراء التصحيحي المطلوب وفق معايير السلامة المعتمدة وإشعار الإدارة فور الإنجاز.',
+    instructionEn:
+      'Please execute the required corrective action in accordance with approved HSE standards and notify management upon completion.',
+  },
+  {
+    key: 'handover_audit',
+    labelAr: 'استلام وتدقيق',
+    labelEn: 'Handover & Audit',
+    instructionAr:
+      'يرجى مراجعة وتدقيق العهدة والسجلات في الموقع المحدد والتأكد من اكتمال الجاهزية التشغيلية.',
+    instructionEn:
+      'Please review and audit equipment custody and logs at the specified location and verify full operational readiness.',
+  },
+];
+
+type AssigneeQuickFilterMode = 'all' | 'staff' | 'shift' | 'supervisor';
+
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function parseTaskFloors(tk: HseTask): string[] {
+  if (Array.isArray(tk.floors) && tk.floors.length > 0) return tk.floors;
+  const split = String(tk.floor || '')
+    .split(/[،,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return split.length > 0 ? split : ['01'];
+}
+
+/**
+ * Assignable task recipients strictly include Safety Supervisors (`مشرف سلامة` / `أول مشرف سلامة`)
+ * and Safety Officers / Control Room (`موظف سلامة` / `غرفة التحكم`) only.
+ * Always excludes Technical Support (`0000`) and Safety Manager / System Admin accounts
+ * (`محمد العصيمي` / `Mohammad Al-Osaimi` / `3569` / `isSystemAdmin(user)` / `مدير السلامة`).
+ */
+function isAssignableTaskStaff(u: UserAccount): boolean {
+  if (
+    isTechSupport(u) ||
+    isSupportAccount(u) ||
+    isQaTestAccount(u) ||
+    isSafetyManagerAccount(u) ||
+    isSystemAdmin(u)
+  ) {
+    return false;
+  }
+  const normalizedId = normalizeInput(u.id).toLowerCase();
+  const normalizedLogin = normalizeInput(u.loginId).toLowerCase();
+  if (
+    normalizedId === '3569' ||
+    normalizedId === 'core-mgr-3569' ||
+    normalizedLogin === '3569' ||
+    normalizedId === '0000' ||
+    normalizedId === 'core-sup-0000' ||
+    normalizedLogin === '0000'
+  ) {
+    return false;
+  }
+  const combinedName = `${u.name || ''} ${u.nameAr || ''} ${u.nameEn || ''}`.toLowerCase();
+  if (
+    combinedName.includes('محمد العصيمي') ||
+    combinedName.includes('mohammad al-osaimi') ||
+    combinedName.includes('mohammed al-osaimi')
+  ) {
+    return false;
+  }
+  const roles = [u.role, ...(Array.isArray(u.roles) ? u.roles : [])]
+    .map((r) => String(r || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    roles.some(
+      (r) =>
+        r === 'manager' ||
+        r === 'safety_manager' ||
+        r === 'deputy_manager' ||
+        r === 'مدير السلامة' ||
+        r === 'نائب مدير السلامة'
+    )
+  ) {
+    return false;
+  }
+  return roles.some(
+    (r) =>
+      r === 'supervisor' ||
+      r === 'lead_supervisor' ||
+      r === 'officer' ||
+      r === 'safety_monitor'
+  );
+}
+
+export function TasksView({
+  lang,
+  user,
+  users,
+  floors,
+  hotelAreas,
+  canManageHotelAreas = false,
+  onOpenManageHotelAreas,
+  tasks,
+  reports = [],
+  shiftAttendances = [],
+  autoTaskConfig,
+  onSaveAutoTaskConfig,
+  onAutoDistributeTasks,
+  prefilledDirective,
+  onClearPrefilledDirective,
+  initialStatusFilter,
+  onConsumeInitialStatusFilter,
+  onCreateTask,
+  onUpdateTask,
+  onStartTask,
+  onCompleteTask,
+  onApproveTask,
+  onReturnTask,
+  onToast,
+  canManageRecords = false,
+  onAdminEditTask,
+  onAdminDeleteTask,
+}: TasksViewProps) {
+  const isManager = isSystemAdmin(user);
+  const isSupervisor = isSupervisorTier(user.role);
+  const isQaTester = isQaTestAccount(user);
+  const canAssign = isManager || isSupervisor || user.role === 'safety_monitor';
+  const canEditAutoTaskConfig = isManager || isTechSupport(user);
+  const effectiveAutoTaskConfig = useMemo(
+    () => autoTaskConfig || getDefaultAutoTaskConfig(),
+    [autoTaskConfig]
+  );
+  const areasList =
+    hotelAreas && hotelAreas.length > 0 ? hotelAreas : HOTEL_AREAS;
+
+  // Assignable field staff ONLY (Safety Supervisors & Safety Officers — strictly excludes Support 0000, QA 9999, & Safety Manager / System Admins).
+  // Account 9999 can see/assign itself ONLY when logged in directly as 9999 for QA testing.
+  const assignees = useMemo(() => {
+    const eligible = getOperationalStaffUsers(users).filter(isAssignableTaskStaff);
+    const others = eligible.filter((u) => u.id !== user.id);
+    const baseList = others.length > 0 ? others : eligible;
+    if (isQaTester) {
+      const qaSelf: UserAccount = {
+        ...user,
+        role: 'supervisor',
+        roles: ['supervisor', 'officer'],
+      };
+      return [qaSelf, ...baseList.filter((u) => u.id !== qaSelf.id)];
+    }
+    return baseList;
+  }, [isQaTester, user, users]);
+
+  const [showAutoDistributor, setShowAutoDistributor] = useState(false);
+  const [autoShift, setAutoShift] = useState<ShiftType>(() => detectActiveShift());
+  const [isAutoDistributing, setIsAutoDistributing] = useState(false);
+  const [capDraft, setCapDraft] = useState<string>(
+    String(effectiveAutoTaskConfig.monthlyAutoTaskCap)
+  );
+  const [isSavingCap, setIsSavingCap] = useState(false);
+
+  useEffect(() => {
+    setCapDraft(String(effectiveAutoTaskConfig.monthlyAutoTaskCap));
+  }, [effectiveAutoTaskConfig.monthlyAutoTaskCap]);
+
+  const autoOperationalDate = useMemo(
+    () => getOperationalDateForShift(autoShift),
+    [autoShift]
+  );
+
+  const autoDistributionPreview = useMemo(
+    () =>
+      buildShiftAutoDistributionPreview({
+        date: autoOperationalDate,
+        shift: autoShift,
+        users,
+        shiftAttendances,
+        tasks,
+        reports,
+        floors,
+        config: effectiveAutoTaskConfig,
+      }),
+    [
+      autoOperationalDate,
+      autoShift,
+      users,
+      shiftAttendances,
+      tasks,
+      reports,
+      floors,
+      effectiveAutoTaskConfig,
+    ]
+  );
+
+  const handleConfirmAutoDistribution = async () => {
+    if (!onAutoDistributeTasks || isAutoDistributing) return;
+    if (autoDistributionPreview.assignments.length === 0) return;
+    setIsAutoDistributing(true);
+    try {
+      await onAutoDistributeTasks(autoDistributionPreview.assignments);
+    } finally {
+      setIsAutoDistributing(false);
+    }
+  };
+
+  const handleSaveMonthlyCap = async () => {
+    if (!onSaveAutoTaskConfig || !canEditAutoTaskConfig || isSavingCap) return;
+    const parsed = Number.parseInt(capDraft, 10);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 60) {
+      onToast?.(
+        'يرجى إدخال حد شهري صحيح بين 1 و 60 مهمة لكل موظف.',
+        'warning'
+      );
+      return;
+    }
+    setIsSavingCap(true);
+    try {
+      await onSaveAutoTaskConfig({
+        ...effectiveAutoTaskConfig,
+        monthlyAutoTaskCap: parsed,
+      });
+    } finally {
+      setIsSavingCap(false);
+    }
+  };
+
+  const [activeTab, setActiveTab] = useState<'my' | 'all'>(
+    !isManager && (user.role === 'officer' || user.role === 'safety_monitor')
+      ? 'my'
+      : 'all'
+  );
+
+  const [title, setTitle] = useState('');
+  const [taskRequestType, setTaskRequestType] = useState<TaskRequestTypeKey>('');
+  const [inspectionFrequency, setInspectionFrequency] = useState<
+    InspectionFrequencyKey | ''
+  >('');
+  const [selectedFloors, setSelectedFloors] = useState<string[]>(['01']);
+  const [floorPickerOpen, setFloorPickerOpen] = useState(false);
+  const [floorToAdd, setFloorToAdd] = useState('01');
+  const [locationZone, setLocationZone] = useState(FLOOR_ZONES[0].value);
+  const [area, setArea] = useState(
+    lang === 'ar' ? HOTEL_AREAS[0].ar : HOTEL_AREAS[0].en
+  );
+  const [priority, setPriority] = useState<SeverityLevel>('medium');
+  const [shift, setShift] = useState<ShiftType>('morning');
+  const [assigneeFilterMode, setAssigneeFilterMode] =
+    useState<AssigneeQuickFilterMode>('all');
+  const [assignQuickNotice, setAssignQuickNotice] = useState<{
+    tone: 'success' | 'warning' | 'info';
+    text: string;
+  } | null>(null);
+  const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>(
+    assignees[0]?.id ? [assignees[0].id] : []
+  );
+  const [dueDate, setDueDate] = useState(getLocalTodayIso);
+  const [instructions, setInstructions] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmittingTask, setIsSubmittingTask] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(Boolean(prefilledDirective));
+
+  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>(
+    initialStatusFilter || 'all'
+  );
+  const [shiftFilter, setShiftFilter] = useState<'all' | ShiftType>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Complete task modal state
+  const [viewingTask, setViewingTask] = useState<HseTask | null>(null);
+  const [completingTask, setCompletingTask] = useState<HseTask | null>(null);
+  const [sharingTask, setSharingTask] = useState<HseTask | null>(null);
+  const [completionNotes, setCompletionNotes] = useState('');
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [appreciationBanner, setAppreciationBanner] = useState<{
+    taskId: string;
+    taskTitle: string;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!appreciationBanner) return;
+    const timer = window.setTimeout(() => {
+      setAppreciationBanner(null);
+    }, 9000);
+    return () => window.clearTimeout(timer);
+  }, [appreciationBanner]);
+
+  const generateTaskCard = useCallback(() => {
+    if (!sharingTask) return Promise.reject(new Error('No task selected'));
+    return generateTaskCardBlob(sharingTask, lang);
+  }, [sharingTask, lang]);
+
+  // Edit task modal state
+  const [editingTask, setEditingTask] = useState<HseTask | null>(null);
+
+  // Sync active tab when QA account 9999 switches between Supervisor mode and Officer mode
+  useEffect(() => {
+    if (!isQaTester) return;
+    if (user.role === 'officer') {
+      setActiveTab('my');
+      setShowCreateForm(false);
+      setEditingTask(null);
+    } else if (user.role === 'supervisor') {
+      setActiveTab('all');
+    }
+  }, [isQaTester, user.role]);
+  const [editTitle, setEditTitle] = useState('');
+  const [editInspectionFrequency, setEditInspectionFrequency] = useState<
+    InspectionFrequencyKey | ''
+  >('');
+  const [editFloors, setEditFloors] = useState<string[]>(['01']);
+  const [editFloorToAdd, setEditFloorToAdd] = useState('01');
+  const [editLocationZone, setEditLocationZone] = useState(FLOOR_ZONES[0].value);
+  const [editArea, setEditArea] = useState('');
+  const [editPriority, setEditPriority] = useState<SeverityLevel>('medium');
+  const [editShift, setEditShift] = useState<ShiftType>('morning');
+  const [editAssigneeIds, setEditAssigneeIds] = useState<string[]>([]);
+  const [editDueDate, setEditDueDate] = useState('');
+  const [editInstructions, setEditInstructions] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (prefilledDirective) {
+      setSelectedFloors(
+        prefilledDirective.floor ? [prefilledDirective.floor] : ['01']
+      );
+      if (prefilledDirective.area) {
+        setArea(localizeAreaLabel(lang, prefilledDirective.area));
+      }
+      if (prefilledDirective.title) setTitle(prefilledDirective.title);
+      if (prefilledDirective.priority) setPriority(prefilledDirective.priority);
+      if (prefilledDirective.instructions)
+        setInstructions(prefilledDirective.instructions);
+      setShowCreateForm(true);
+      onClearPrefilledDirective?.();
+    }
+  }, [prefilledDirective, onClearPrefilledDirective, lang]);
+
+  useEffect(() => {
+    if (initialStatusFilter) {
+      setStatusFilter(initialStatusFilter);
+      if (isManager || isSupervisor) {
+        setActiveTab('all');
+      }
+      setShiftFilter('all');
+      setSearchQuery('');
+      onConsumeInitialStatusFilter?.();
+    }
+  }, [initialStatusFilter, isManager, isSupervisor, onConsumeInitialStatusFilter]);
+
+  useEffect(() => {
+    const allowedIds = new Set(assignees.map((a) => a.id));
+    setSelectedAssigneeIds((prev) => prev.filter((id) => allowedIds.has(id)));
+  }, [assignees]);
+
+  // Role-segmented assignee lists & today's shift attendance lookup
+  const staffAssignees = useMemo(
+    () =>
+      assignees.filter(
+        (u) => u.role === 'officer' || u.role === 'safety_monitor'
+      ),
+    [assignees]
+  );
+
+  const supervisorAssignees = useMemo(
+    () =>
+      assignees.filter(
+        (u) => u.role === 'supervisor' || u.role === 'lead_supervisor'
+      ),
+    [assignees]
+  );
+
+  const activeShiftAttendance = useMemo(() => {
+    const todayIso = getLocalTodayIso();
+    const candidates = shiftAttendances.filter(
+      (rec) =>
+        rec.shift === shift && (rec.date === todayIso || rec.date === dueDate)
+    );
+    if (candidates.length === 0) return null;
+    // Prefer today's attendance record, then most recently updated
+    return [...candidates].sort((a, b) => {
+      const aToday = a.date === todayIso ? 1 : 0;
+      const bToday = b.date === todayIso ? 1 : 0;
+      if (aToday !== bToday) return bToday - aToday;
+      return (b.updatedAt || b.submittedAt || '').localeCompare(
+        a.updatedAt || a.submittedAt || ''
+      );
+    })[0];
+  }, [shiftAttendances, shift, dueDate]);
+
+  const presentShiftUserIds = useMemo(() => {
+    if (!activeShiftAttendance) return [] as string[];
+    const presentEntries = (activeShiftAttendance.entries || []).filter((e) =>
+      isPresentEntry(e)
+    );
+    const matchedIds: string[] = [];
+    for (const entry of presentEntries) {
+      const entryLogin = normalizeInput(entry.loginId).toLowerCase();
+      const matched = assignees.find(
+        (u) =>
+          u.id === entry.userId ||
+          (entryLogin && normalizeInput(u.loginId).toLowerCase() === entryLogin)
+      );
+      if (matched && !matchedIds.includes(matched.id)) {
+        matchedIds.push(matched.id);
+      }
+    }
+    return matchedIds;
+  }, [activeShiftAttendance, assignees]);
+
+  const activeShiftSupervisor = useMemo(() => {
+    if (activeShiftAttendance) {
+      const bySupId = supervisorAssignees.find(
+        (u) => u.id === activeShiftAttendance.supervisorId
+      );
+      if (bySupId) return bySupId;
+      const presentSup = supervisorAssignees.find((u) =>
+        presentShiftUserIds.includes(u.id)
+      );
+      if (presentSup) return presentSup;
+    }
+    return supervisorAssignees[0] || null;
+  }, [activeShiftAttendance, supervisorAssignees, presentShiftUserIds]);
+
+  const displayedAssignees = useMemo(() => {
+    if (assigneeFilterMode === 'staff') {
+      return staffAssignees.length > 0 ? staffAssignees : assignees;
+    }
+    if (assigneeFilterMode === 'supervisor') {
+      return supervisorAssignees.length > 0 ? supervisorAssignees : assignees;
+    }
+    if (assigneeFilterMode === 'shift' && presentShiftUserIds.length > 0) {
+      const presentSet = new Set(presentShiftUserIds);
+      return assignees.filter((u) => presentSet.has(u.id));
+    }
+    return assignees;
+  }, [
+    assigneeFilterMode,
+    staffAssignees,
+    supervisorAssignees,
+    presentShiftUserIds,
+    assignees,
+  ]);
+
+  const handleQuickAssignStaff = () => {
+    setAssignQuickNotice(null);
+    if (assigneeFilterMode === 'staff') {
+      setAssigneeFilterMode('all');
+      return;
+    }
+    setAssigneeFilterMode('staff');
+    setAssignQuickNotice({
+      tone: 'info',
+      text:
+        lang === 'ar'
+          ? `تم تصفية القائمة لعرض موظفي السلامة الميدانيين (${staffAssignees.length}) — اختر موظفاً أو أكثر.`
+          : `Filtered to operational safety staff (${staffAssignees.length}) — pick one or more staff members.`,
+    });
+  };
+
+  const handleQuickAssignShift = () => {
+    const shiftLabel = getShiftLabel(lang, shift);
+    if (presentShiftUserIds.length > 0) {
+      setAssigneeFilterMode('shift');
+      setSelectedAssigneeIds(presentShiftUserIds);
+      setAssignQuickNotice({
+        tone: 'success',
+        text:
+          lang === 'ar'
+            ? `تم تحديد ${presentShiftUserIds.length} موظف حاضر في ${shiftLabel} تلقائياً من كشف التحضير.`
+            : `Auto-selected ${presentShiftUserIds.length} present staff for ${shiftLabel} from today's attendance.`,
+      });
+    } else {
+      setAssigneeFilterMode('all');
+      setAssignQuickNotice({
+        tone: 'warning',
+        text:
+          lang === 'ar'
+            ? `لم يُسجّل تحضير لـ ${shiftLabel} اليوم بعد — يمكنك اختيار موظفي الشفت يدوياً من القائمة أدناه.`
+            : `No attendance is recorded yet for ${shiftLabel} today — select shift staff manually below.`,
+      });
+    }
+  };
+
+  const handleQuickAssignSupervisor = () => {
+    if (assigneeFilterMode === 'supervisor') {
+      setAssigneeFilterMode('all');
+      setAssignQuickNotice(null);
+      return;
+    }
+    setAssigneeFilterMode('supervisor');
+    if (activeShiftSupervisor) {
+      setSelectedAssigneeIds((prev) =>
+        prev.includes(activeShiftSupervisor.id)
+          ? prev
+          : [activeShiftSupervisor.id]
+      );
+      setAssignQuickNotice({
+        tone: 'success',
+        text:
+          lang === 'ar'
+            ? `تم تصفية القائمة للمشرفين (${supervisorAssignees.length}) وتحديد المشرف المناوب: ${activeShiftSupervisor.name}.`
+            : `Filtered to supervisors (${supervisorAssignees.length}) and selected active supervisor: ${activeShiftSupervisor.name}.`,
+      });
+    } else {
+      setAssignQuickNotice({
+        tone: 'warning',
+        text:
+          lang === 'ar'
+            ? 'لا يوجد حسابات مشرفي سلامة مسجلة حالياً ضمن القائمة.'
+            : 'No supervisor accounts are currently listed.',
+      });
+    }
+  };
+
+  const handleSelectInspectionFrequency = (nextFreq: InspectionFrequencyKey) => {
+    setTaskRequestType('inspection');
+    setInspectionFrequency(nextFreq);
+    setFormError(null);
+    const freqOpt = TASK_INSPECTION_FREQUENCIES.find((f) => f.key === nextFreq);
+    if (!freqOpt) return;
+    setInstructions(freqOpt.checklistText);
+
+    const trimmedTitle = title.trim();
+    const allFreqLabels = TASK_INSPECTION_FREQUENCIES.map((f) => f.labelAr);
+    const isAutoOrEmpty =
+      !trimmedTitle ||
+      TASK_REQUEST_TEMPLATES.some(
+        (tItem) => tItem.labelAr === trimmedTitle || tItem.labelEn === trimmedTitle
+      ) ||
+      allFreqLabels.includes(trimmedTitle);
+
+    if (isAutoOrEmpty) {
+      setTitle(freqOpt.labelAr);
+      return;
+    }
+
+    const matchedPrefix = allFreqLabels.find((lbl) =>
+      trimmedTitle.startsWith(lbl)
+    );
+    if (matchedPrefix) {
+      setTitle(
+        `${freqOpt.labelAr}${trimmedTitle.slice(matchedPrefix.length)}`
+      );
+    } else {
+      setTitle(`${freqOpt.labelAr} — ${trimmedTitle}`);
+    }
+  };
+
+  const handleSelectTaskRequestType = (nextKey: TaskRequestTypeKey) => {
+    setTaskRequestType(nextKey);
+    setFormError(null);
+    if (!nextKey) {
+      setInspectionFrequency('');
+      return;
+    }
+    if (nextKey === 'inspection') {
+      if (inspectionFrequency) {
+        const freqOpt = TASK_INSPECTION_FREQUENCIES.find(
+          (f) => f.key === inspectionFrequency
+        );
+        if (freqOpt) {
+          setInstructions(freqOpt.checklistText);
+        }
+      }
+      return;
+    }
+
+    setInspectionFrequency('');
+    const tpl = TASK_REQUEST_TEMPLATES.find((tItem) => tItem.key === nextKey);
+    if (!tpl) return;
+    setInstructions(lang === 'ar' ? tpl.instructionAr : tpl.instructionEn);
+    // Only auto-populate title if empty or matches another template/frequency label
+    const trimmedTitle = title.trim();
+    const isAutoTitle =
+      !trimmedTitle ||
+      TASK_REQUEST_TEMPLATES.some(
+        (tItem) => tItem.labelAr === trimmedTitle || tItem.labelEn === trimmedTitle
+      ) ||
+      TASK_INSPECTION_FREQUENCIES.some((f) => f.labelAr === trimmedTitle);
+    if (isAutoTitle) {
+      setTitle(lang === 'ar' ? tpl.labelAr : tpl.labelEn);
+    }
+  };
+
+  const toggleFloorSelection = (
+    fl: string,
+    currentList: string[],
+    setter: (next: string[]) => void
+  ) => {
+    if (currentList.includes(fl)) {
+      if (currentList.length === 1) return; // keep at least 1 floor
+      setter(currentList.filter((item) => item !== fl));
+    } else {
+      setter([...currentList, fl]);
+    }
+  };
+
+  const toggleAssigneeSelection = (
+    empId: string,
+    currentList: string[],
+    setter: (next: string[]) => void
+  ) => {
+    if (currentList.includes(empId)) {
+      setter(currentList.filter((id) => id !== empId));
+    } else {
+      setter([...currentList, empId]);
+    }
+  };
+
+  const handleAssignSubmit = async (ev: FormEvent) => {
+    ev.preventDefault();
+    if (isSubmittingTask) return;
+    setFormError(null);
+    const cleanTitle = normalizeInput(title);
+    const cleanArea = normalizeInput(area);
+
+    if (taskRequestType === 'inspection' && !inspectionFrequency) {
+      setFormError(
+        'يرجى تحديد نوع / دورية الفحص (فحص يومي أو فحص أسبوعي أو فحص شهري) قبل إصدار المهمة.'
+      );
+      return;
+    }
+    if (!cleanTitle) {
+      setFormError(
+        lang === 'ar' ? 'يرجى إدخال عنوان المهمة.' : 'Please enter a task title.'
+      );
+      return;
+    }
+    if (!cleanArea) {
+      setFormError(
+        lang === 'ar'
+          ? 'يرجى إدخال أو تعديل اسم المنطقة.'
+          : 'Please enter or edit the area name.'
+      );
+      return;
+    }
+    if (selectedFloors.length === 0) {
+      setFormError(
+        lang === 'ar'
+          ? 'يرجى اختيار طابق واحد على الأقل.'
+          : 'Please select at least one floor.'
+      );
+      return;
+    }
+    if (selectedAssigneeIds.length === 0) {
+      setFormError(
+        lang === 'ar'
+          ? 'يرجى تكليف موظف واحد على الأقل بهذه المهمة.'
+          : 'Please assign at least one employee to this task.'
+      );
+      return;
+    }
+    setIsSubmittingTask(true);
+    try {
+      await onCreateTask({
+        title: cleanTitle,
+        inspectionFrequency: inspectionFrequency || undefined,
+        floors: selectedFloors,
+        locationZone,
+        area: cleanArea,
+        priority,
+        shift,
+        assignedToIds: selectedAssigneeIds,
+        dueDate,
+        instructions: normalizeInput(instructions) || cleanTitle,
+        deliveryChannel: 'not_sent',
+      });
+      setTitle('');
+      setTaskRequestType('');
+      setInspectionFrequency('');
+      setInstructions('');
+      setAssigneeFilterMode('all');
+      setAssignQuickNotice(null);
+      setShowCreateForm(false);
+    } finally {
+      setIsSubmittingTask(false);
+    }
+  };
+
+  const handleOpenEditTask = (tk: HseTask) => {
+    setEditingTask(tk);
+    setEditTitle(tk.title);
+    setEditInspectionFrequency(inferTaskInspectionFrequency(tk) || '');
+    setEditFloors(parseTaskFloors(tk));
+    setEditFloorToAdd(floors[0] || '01');
+    setEditLocationZone(tk.locationZone || FLOOR_ZONES[0].value);
+    setEditArea(localizeAreaLabel(lang, tk.area));
+    setEditPriority(tk.priority);
+    setEditShift(tk.shift || 'morning');
+    const allowedAssigneeIds = new Set(assignees.map((u) => u.id));
+    setEditAssigneeIds(
+      resolveTaskAssigneeUserIds(tk, users).filter((id) =>
+        allowedAssigneeIds.has(id)
+      )
+    );
+    setEditDueDate(tk.dueDate);
+    setEditInstructions(tk.instructions);
+    setEditError(null);
+  };
+
+  const handleSaveEditTask = (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!editingTask) return;
+    setEditError(null);
+
+    const cleanTitle = normalizeInput(editTitle);
+    const cleanArea = normalizeInput(editArea);
+
+    if (!cleanTitle || !cleanArea) {
+      setEditError(
+        lang === 'ar'
+          ? 'عنوان المهمة واسم المنطقة مطلوبان.'
+          : 'Task title and area name are required.'
+      );
+      return;
+    }
+    if (editFloors.length === 0) {
+      setEditError(
+        lang === 'ar'
+          ? 'يرجى اختيار طابق واحد على الأقل.'
+          : 'Select at least one floor.'
+      );
+      return;
+    }
+    if (editAssigneeIds.length === 0) {
+      setEditError(
+        lang === 'ar'
+          ? 'يرجى تكليف موظف واحد على الأقل.'
+          : 'Assign at least one employee.'
+      );
+      return;
+    }
+
+    onUpdateTask(editingTask.id, {
+      title: cleanTitle,
+      inspectionFrequency: editInspectionFrequency || undefined,
+      floors: editFloors,
+      locationZone: editLocationZone,
+      area: cleanArea,
+      priority: editPriority,
+      shift: editShift,
+      assignedToIds: editAssigneeIds,
+      dueDate: editDueDate,
+      instructions: normalizeInput(editInstructions) || cleanTitle,
+      deliveryChannel: editingTask.deliveryChannel || 'not_sent',
+    });
+    setEditingTask(null);
+  };
+
+  const triggerMotivationalAppreciation = (tk: HseTask) => {
+    const praise = pickRotatingTaskCompletionAppreciation(lang);
+    setAppreciationBanner({
+      taskId: tk.id,
+      taskTitle: tk.title,
+      message: praise,
+    });
+    onToast?.(praise, 'success');
+  };
+
+  const handleCompleteSubmit = (ev: FormEvent) => {
+    ev.preventDefault();
+    if (!completingTask) return;
+    setModalError(null);
+    const cleanNotes = normalizeInput(completionNotes);
+    if (!cleanNotes) {
+      setModalError(
+        lang === 'ar'
+          ? 'يرجى كتابة ملاحظات إنجاز المهمة أو اختيار إحدى العبارات الجاهزة.'
+          : 'Please enter task completion notes or tap a quick-fill note.'
+      );
+      return;
+    }
+    const completedTarget = completingTask;
+    void onCompleteTask(completedTarget.id, cleanNotes, []);
+    setCompletingTask(null);
+    setCompletionNotes('');
+    triggerMotivationalAppreciation(completedTarget);
+  };
+
+  // Filter based on activeTab (My Tasks vs All Tasks)
+  const isAssigned = (tk: HseTask) => isTaskAssignedToUser(tk, user);
+
+  const myTasksCount = tasks.filter(isAssigned).length;
+  const roleScopedTasks = activeTab === 'my' ? tasks.filter(isAssigned) : tasks;
+
+  const filtered = roleScopedTasks.filter((tk) => {
+    if (statusFilter === 'open_pending') {
+      if (
+        tk.status !== 'open' &&
+        tk.status !== 'completed_by_staff' &&
+        tk.status !== 'pending_supervisor'
+      ) {
+        return false;
+      }
+    } else if (statusFilter === 'open') {
+      if (activeTab === 'my') {
+        if (!isTaskOpenForUser(tk, user, users)) {
+          return false;
+        }
+      } else if (tk.status !== 'open') {
+        return false;
+      }
+    } else if (statusFilter === 'pending_supervisor') {
+      if (
+        tk.status !== 'pending_supervisor' &&
+        tk.status !== 'completed_by_staff'
+      ) {
+        return false;
+      }
+    } else if (statusFilter !== 'all' && tk.status !== statusFilter) {
+      return false;
+    }
+    const tkShift = tk.shift || 'morning';
+    if (shiftFilter !== 'all' && tkShift !== shiftFilter) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      tk.title.toLowerCase().includes(q) ||
+      tk.id.toLowerCase().includes(q) ||
+      tk.floor.toLowerCase().includes(q) ||
+      tk.area.toLowerCase().includes(q) ||
+      tk.assignedToName.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <div className="space-y-6">
+      {/* Unified Dark Executive Hero Banner */}
+      <div className="bg-[#3B443B] rounded-2xl p-5 sm:p-6 text-white border border-[#2E362E] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1.5">
+          <p className="text-xs font-extrabold tracking-wide text-[#4ADE80]">
+            {lang === 'ar'
+              ? 'القيادة الميدانية والمتابعة التشغيلية'
+              : 'FIELD COMMAND & OPERATIONAL DIRECTIVES'}
+          </p>
+          <h2 className="text-xl sm:text-2xl font-extrabold text-white flex items-center gap-2.5">
+            <ListTodo className="w-6 h-6 text-[#4ADE80] shrink-0" />
+            <span>
+              {lang === 'ar'
+                ? 'التوجيهات والمهام القيادية'
+                : 'Leadership Directives & Field Tasks'}
+            </span>
+          </h2>
+          <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed max-w-2xl">
+            {lang === 'ar'
+              ? 'استعرض مهامك المسندة وسجل مهام الفريق، أو أصدر توجيهاً قيادياً / مهمة ميدانية جديدة.'
+              : 'Track assigned tasks and team directives, or issue a new multi-floor directive.'}
+          </p>
+        </div>
+
+        {canAssign && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onAutoDistributeTasks && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAutoDistributor((prev) => !prev);
+                  setShowCreateForm(false);
+                }}
+                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
+                  showAutoDistributor
+                    ? 'border-[#4ADE80] bg-[#4ADE80]/20 text-[#4ADE80]'
+                    : 'border-[#4ADE80]/70 bg-white/10 hover:bg-white/20 text-[#4ADE80]'
+                }`}
+              >
+                <Wand2 className="w-4 h-4 shrink-0" />
+                <span>توزيع مهام الوردية التلقائي</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreateForm((prev) => !prev);
+                setShowAutoDistributor(false);
+                setFormError(null);
+              }}
+              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-extrabold transition cursor-pointer shrink-0 ${
+                showCreateForm
+                  ? 'border border-white/25 bg-white/15 hover:bg-white/20 text-white'
+                  : 'bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]'
+              }`}
+            >
+              {showCreateForm ? (
+                <>
+                  <X className="w-4 h-4" />
+                  <span>{lang === 'ar' ? 'إغلاق نموذج التوجيه' : 'Close Form'}</span>
+                </>
+              ) : (
+                <>
+                  <Plus className="w-4 h-4 text-[#1A241A]" />
+                  <span>
+                    {lang === 'ar'
+                      ? '+ إصدار توجيه / مهمة جديدة'
+                      : '+ Issue New Directive / Task'}
+                  </span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Attendance-Driven Fair Shift Task Auto-Distributor Panel */}
+      {canAssign && showAutoDistributor && onAutoDistributeTasks && (
+        <section className="bg-white rounded-2xl border-2 border-[#3B443B] shadow-sm overflow-hidden">
+          <div className="bg-[#3B443B] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#4ADE80]">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Wand2 className="w-5 h-5 text-[#4ADE80] shrink-0" />
+                <h3 className="text-sm sm:text-base font-black text-white">
+                  الموزع العادل التلقائي لمهام الوردية (مرتبط بسجل الحضور الفعلي)
+                </h3>
+              </div>
+              <p className="text-xs text-[#DCE5DD]">
+                يوزّع مهمة وقائية واحدة لكل موظف سلامة حاضر أو متأخر في الوردية مع تدوير الطوابق الأقل فحصاً (P11–P13، M1–M2، 01–33) وبسقف شهري عادل.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAutoDistributor(false)}
+              className="p-1.5 rounded-lg text-[#DCE5DD] hover:bg-white/10 transition cursor-pointer"
+              aria-label="إغلاق لوحة التوزيع التلقائي"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-5 space-y-4">
+            {/* Shift selector + Operational Date + Configurable Monthly Ceiling */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-[#E4E9E4]">
+              <div className="flex flex-wrap items-center gap-2">
+                {SHIFT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAutoShift(opt.id)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer border ${
+                      autoShift === opt.id
+                        ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                        : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:bg-[#E6ECE7]'
+                    }`}
+                  >
+                    {opt.ar} ({opt.hours})
+                  </button>
+                ))}
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EEF2EE] text-[#3B443B] text-xs font-extrabold font-mono-tabular">
+                  <CalendarClock className="w-3.5 h-3.5 text-[#3B443B]" />
+                  <span>التاريخ التشغيلي (مكة): {autoOperationalDate}</span>
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-extrabold text-[#3B443B]">
+                  السقف الشهري للمهام التلقائية:
+                </span>
+                {canEditAutoTaskConfig && onSaveAutoTaskConfig ? (
+                  <div className="inline-flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={capDraft}
+                      onChange={(e) => setCapDraft(e.target.value)}
+                      className="w-16 px-2.5 py-1.5 rounded-lg border border-[#D8DFD8] text-center text-xs font-mono-tabular font-black text-[#3B443B] focus:outline-none focus:border-[#3B443B]"
+                    />
+                    <span className="text-[11px] font-bold text-[#4B5563]">
+                      مهمة / شهر
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isSavingCap}
+                      onClick={() => void handleSaveMonthlyCap()}
+                      className="px-3 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isSavingCap ? 'جاري الحفظ...' : 'حفظ الحد'}
+                    </button>
+                  </div>
+                ) : (
+                  <span className="px-2.5 py-1 rounded-lg bg-[#DCFCE7] text-[#166534] border border-[#86EFAC] text-xs font-black font-mono-tabular">
+                    {effectiveAutoTaskConfig.monthlyAutoTaskCap} مهمة / شهر لكل موظف
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Separation banner: Scheduled Preventive Tasks vs Ad-hoc Field/Medical Reports */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3.5 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] space-y-1.5">
+                <p className="font-black text-[#3B443B]">
+                  المهام المجدولة المشمولة في التوزيع التلقائي (5 مهام وقائية):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {PREVENTIVE_AUTO_TASK_TEMPLATES.map((tpl) => (
+                    <span
+                      key={tpl.id}
+                      className="px-2 py-0.5 rounded-md bg-white border border-[#D8DFD8] text-[11px] font-bold text-[#3B443B]"
+                    >
+                      {tpl.titleAr}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#EEFBF2] border border-[#86EFAC] space-y-1">
+                <p className="font-black text-[#166534]">
+                  فصل البلاغات الميدانية والإسعافية عن الحصة الشهرية:
+                </p>
+                <p className="text-[11px] font-semibold text-[#1F4D2F] leading-relaxed">
+                  البلاغات الميدانية والحالات الإسعافية خارج حصة التوزيع التلقائي؛ يرفعها الموظف فور وقوع الحادث وتُحتسب كنشاط ميداني إيجابي في تقييم الأداء دون استهلاك سقف الـ {effectiveAutoTaskConfig.monthlyAutoTaskCap} مهمة شهرياً.
+                </p>
+              </div>
+            </div>
+
+            {/* Live Attendance-Driven Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#D8DFD8]">
+                <div className="text-[11px] font-bold text-[#4B5563]">
+                  موظفو السلامة الحاضرون
+                </div>
+                <div className="text-xl font-black font-mono-tabular text-[#3B443B] mt-0.5">
+                  {autoDistributionPreview.presentOfficersCount}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#DCFCE7] border border-[#86EFAC]">
+                <div className="text-[11px] font-bold text-[#166534]">
+                  مهام جاهزة للتوزيع الآن
+                </div>
+                <div className="text-xl font-black font-mono-tabular text-[#166534] mt-0.5">
+                  {autoDistributionPreview.assignments.length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#D8DFD8]">
+                <div className="text-[11px] font-bold text-[#4B5563]">
+                  مستثنون (موزّع مسبقاً / اكتمل السقف)
+                </div>
+                <div className="text-xl font-black font-mono-tabular text-[#3B443B] mt-0.5">
+                  {autoDistributionPreview.skipped.length}
+                </div>
+              </div>
+              <div className="p-3 rounded-xl bg-[#3B443B] text-white">
+                <div className="text-[11px] font-bold text-[#DCE5DD]">
+                  الحصة لكل وردية حضور
+                </div>
+                <div className="text-xl font-black font-mono-tabular text-[#4ADE80] mt-0.5">
+                  1 مهمة / وردية
+                </div>
+              </div>
+            </div>
+
+            {/* Planned Assignments Table or Clear Empty State */}
+            {autoDistributionPreview.presentOfficersCount === 0 ? (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold leading-relaxed">
+                لا يوجد موظفو سلامة مؤكد حضورهم (حاضر / متأخر) في سجل تحضير{' '}
+                <strong>{getShiftLabel('ar', autoShift)}</strong> لتاريخ{' '}
+                <strong className="font-mono-tabular">{autoOperationalDate}</strong>.
+                يرجى التأكد من تسجيل حضور موظفي الوردية أولاً في قسم «تحضير الشفت والورديات» (يُستثنى تلقائياً الغائبون، الإجازات، والراحة الأسبوعية).
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {autoDistributionPreview.assignments.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-[#D8DFD8]">
+                    <table className="w-full text-start border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[#3B443B] text-white">
+                          <th className="py-2.5 px-3 text-start font-extrabold">
+                            موظف السلامة (حاضر)
+                          </th>
+                          <th className="py-2.5 px-3 text-start font-extrabold">
+                            المهمة الوقائية المقترحة
+                          </th>
+                          <th className="py-2.5 px-3 text-center font-extrabold">
+                            الطابق (الأقل فحصاً)
+                          </th>
+                          <th className="py-2.5 px-3 text-center font-extrabold">
+                            الرصيد الشهري بعد التوزيع
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4E9E4]">
+                        {autoDistributionPreview.assignments.map((item) => (
+                          <tr key={item.autoDistributionKey} className="bg-white">
+                            <td className="py-2.5 px-3 font-extrabold text-[#3B443B]">
+                              {item.officer.name}{' '}
+                              <span className="text-[11px] font-mono-tabular text-[#4B5563]">
+                                (#{item.officer.loginId})
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-bold text-[#3B443B]">
+                              {item.template.titleAr}
+                            </td>
+                            <td className="py-2.5 px-3 text-center">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular font-black">
+                                <Building2 className="w-3 h-3" />
+                                <span>الطابق {item.floor}</span>
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center font-mono-tabular font-extrabold text-[#166534]">
+                              {item.monthlyUsedBefore + 1} / {item.monthlyCap}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {autoDistributionPreview.skipped.length > 0 && (
+                  <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#D8DFD8] space-y-1.5">
+                    <p className="text-xs font-black text-[#3B443B]">
+                      موظفون حاضرون تم تخطيهم لمنع التكرار أو لاكتمال الحد الشهري:
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {autoDistributionPreview.skipped.map((sk) => (
+                        <span
+                          key={sk.officer.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#D8DFD8] text-[11px] font-bold text-[#3B443B]"
+                        >
+                          <span>{sk.officer.name}</span>
+                          <span className="text-[#4B5563]">•</span>
+                          <span
+                            className={
+                              sk.reason === 'monthly_cap_reached'
+                                ? 'text-amber-700 font-extrabold'
+                                : 'text-[#166534] font-extrabold'
+                            }
+                          >
+                            {sk.reason === 'monthly_cap_reached'
+                              ? `اكتمل السقف الشهري (${sk.monthlyUsed}/${sk.monthlyCap})`
+                              : `تم التوزيع له في هذه الوردية (${sk.monthlyUsed}/${sk.monthlyCap})`}
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <p className="text-xs text-[#4B5563] font-semibold">
+                    سيتم إنشاء المهام فوراً في Cloud Firestore وإرسال «إشعار مهمة جديدة» لكل موظف مكلّف.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={
+                      isAutoDistributing ||
+                      autoDistributionPreview.assignments.length === 0
+                    }
+                    onClick={() => void handleConfirmAutoDistribution()}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] disabled:bg-slate-200 disabled:text-slate-500 text-[#1A241A] text-xs sm:text-sm font-black shadow-sm transition cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <Wand2 className="w-4 h-4" />
+                    <span>
+                      {isAutoDistributing
+                        ? 'جارٍ توزيع المهام وإرسال الإشعارات...'
+                        : `تأكيد وتوزيع (${autoDistributionPreview.assignments.length}) مهمة الآن`}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* Instant Motivational Appreciation Banner after Task Completion / Closure */}
+      {appreciationBanner && (
+        <div
+          role="status"
+          className="rounded-2xl border-2 border-[#4ADE80] bg-[#DCFCE7] p-4 sm:p-5 shadow-sm flex items-start justify-between gap-3 animate-pullman-card-rise"
+        >
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#3B443B] text-[#4ADE80] flex items-center justify-center shrink-0 shadow-xs">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'تقدير إدارة السلامة — تم إنجاز المهمة بنجاح'
+                      : 'Safety Department Appreciation — Task Completed'}
+                  </span>
+                </span>
+                <span className="text-[11px] font-mono-tabular font-extrabold text-[#166534]">
+                  {appreciationBanner.taskId}
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm font-black text-[#1B241D] leading-relaxed">
+                {appreciationBanner.message}
+              </p>
+              <p className="text-[11px] font-bold text-[#3B443B] truncate">
+                {appreciationBanner.taskTitle}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAppreciationBanner(null)}
+            aria-label={lang === 'ar' ? 'إغلاق الرسالة' : 'Dismiss message'}
+            className="p-1.5 rounded-lg text-[#166534] hover:bg-[#4ADE80]/30 transition cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {canAssign && showCreateForm && (
+        <form
+          onSubmit={handleAssignSubmit}
+          className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-5"
+        >
+          <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+            <div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                {isManager
+                  ? lang === 'ar'
+                    ? 'إصدار توجيه قيادي أو مهمة سلامة متعددة الطوابق والموظفين'
+                    : 'Issue Multi-Floor / Multi-Officer Directive or Task'
+                  : lang === 'ar'
+                    ? 'إسناد مهمة ميدانية لموظفي السلامة'
+                    : 'Assign Field Task to Safety Officers'}
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                {lang === 'ar'
+                  ? 'يمكنك تعديل اسم المنطقة بحرية، اختيار أكثر من طابق، تكليف أكثر من موظف، وتحديد الشفت (صباحي / مسائي / ليلي).'
+                  : 'Customize the area name, pick multiple floors, assign multiple officers, and select the shift (Morning / Evening / Night).'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCreateForm(false)}
+              aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {formError && (
+            <p className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+              {formError}
+            </p>
+          )}
+
+          {/* Section 1: 1 - دورية وبنود الفحص */}
+          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-[#F8FAF8] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4EAE4] pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+                  1 - دورية وبنود الفحص
+                </h4>
+              </div>
+              <span className="text-[11px] font-bold text-[#5A655A]">
+                حدد نوع الطلب ودورية الفحص لتعبئة العنوان وبنود الفحص المعتمدة تلقائياً
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1">
+                  <ClipboardCheck className="w-3.5 h-3.5 text-[#2D6A42]" />
+                  <span>نوع المهمة / الطلب</span>
+                </label>
+                <select
+                  value={taskRequestType}
+                  onChange={(e) =>
+                    handleSelectTaskRequestType(
+                      e.target.value as TaskRequestTypeKey
+                    )
+                  }
+                  className="w-full px-3 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                >
+                  <option value="">اختر نوع الطلب...</option>
+                  {TASK_REQUEST_TEMPLATES.map((tpl) => (
+                    <option key={tpl.key} value={tpl.key}>
+                      {tpl.labelAr}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  عنوان المهمة / التوجيه *
+                </label>
+                <input
+                  type="text"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  placeholder="مثال: فحص يومي — لوحات إنذار الحريق ومخارج الطوارئ"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  الأولوية
+                </label>
+                <select
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value as SeverityLevel)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold"
+                >
+                  <option value="low">منخفض</option>
+                  <option value="medium">متوسط</option>
+                  <option value="high">عاجل</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  تاريخ التنفيذ
+                </label>
+                <input
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-mono-tabular"
+                />
+              </div>
+            </div>
+
+            {/* Inspection Frequency Selector & Auto Checklist (shown when نوع المهمة = فحص or not yet picked) */}
+            {(taskRequestType === 'inspection' || taskRequestType === '') && (
+              <div className="space-y-3 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
+                    <CalendarClock className="w-4 h-4 text-[#16A34A] shrink-0" />
+                    <span>
+                      نوع / دورية الفحص{taskRequestType === 'inspection' ? ' *' : ''}
+                    </span>
+                  </label>
+                  <span className="text-[11px] font-bold text-[#5A655A]">
+                    فحص يومي · فحص أسبوعي · فحص شهري
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {TASK_INSPECTION_FREQUENCIES.map((freqOpt) => {
+                    const isSelected =
+                      taskRequestType === 'inspection' &&
+                      inspectionFrequency === freqOpt.key;
+                    return (
+                      <button
+                        key={freqOpt.key}
+                        type="button"
+                        onClick={() => handleSelectInspectionFrequency(freqOpt.key)}
+                        className={`text-start p-3 rounded-xl border-2 transition cursor-pointer flex items-start justify-between gap-2 ${
+                          isSelected
+                            ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:bg-[#EEFBF2] hover:border-[#3B443B]'
+                        }`}
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-xs sm:text-sm font-extrabold">
+                            {freqOpt.labelAr}
+                          </div>
+                          <p
+                            className={`text-[11px] leading-snug ${
+                              isSelected ? 'text-[#DCE5DD]' : 'text-[#5A655A]'
+                            }`}
+                          >
+                            {freqOpt.subtitleAr}
+                          </p>
+                        </div>
+                        {isSelected && (
+                          <CheckCircle2 className="w-4 h-4 text-[#4ADE80] shrink-0 mt-0.5" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {taskRequestType === 'inspection' &&
+                  (inspectionFrequency ? (
+                    <div className="p-3 rounded-xl bg-white border border-[#DCE3DC] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
+                          <ClipboardCheck className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span>
+                            بنود الفحص المطلوبة ({getInspectionFrequencyLabel(inspectionFrequency)}):
+                          </span>
+                        </span>
+                        <span className="text-[11px] font-bold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2 py-0.5 rounded-md">
+                          أُدرجت تلقائياً في التعليمات
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {(
+                          TASK_INSPECTION_FREQUENCIES.find(
+                            (f) => f.key === inspectionFrequency
+                          )?.items || []
+                        ).map((item, idx) => (
+                          <div
+                            key={item}
+                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAF8] border border-[#E6ECE7] text-xs font-bold text-[#1E251E]"
+                          >
+                            <span className="w-5 h-5 rounded-md bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
+                              {idx + 1}
+                            </span>
+                            <span className="leading-snug">{item}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                      يرجى اختيار دورية الفحص (فحص يومي / فحص أسبوعي / فحص شهري) لإظهار بنود الفحص المعتمدة.
+                    </p>
+                  ))}
+              </div>
+            )}
+          </section>
+
+          {/* Section 2: 2 - الموقع والمنطقة والطوابق */}
+          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-slate-50/70 space-y-3.5">
+            <div className="flex items-center gap-2 border-b border-slate-200 pb-2.5">
+              <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                2
+              </span>
+              <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+                2 - الموقع والمنطقة والطوابق
+              </h4>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Editable Area Name + Location Zone */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-extrabold text-slate-800">
+                    اسم المنطقة (قابل للتعديل أو الكتابة المخصصة) *
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label="اختيار سريع للمنطقة"
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setArea(localizeAreaLabel(lang, e.target.value));
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
+                    >
+                      <option value="">اختيار سريع للمنطقة...</option>
+                      {areasList.map((a) => (
+                        <option key={a.value} value={a.value}>
+                          {a.ar}
+                        </option>
+                      ))}
+                    </select>
+                    {canManageHotelAreas && onOpenManageHotelAreas && (
+                      <button
+                        type="button"
+                        onClick={onOpenManageHotelAreas}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#2D3A33] text-white text-[11px] font-bold hover:bg-[#1f2924] cursor-pointer"
+                        title="إدارة قائمة المناطق"
+                      >
+                        <Settings2 className="w-3 h-3 text-[#4ADE80]" />
+                        <span>إدارة المناطق</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="sm:col-span-2">
+                    <input
+                      type="text"
+                      value={area}
+                      onChange={(e) => setArea(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                      placeholder="اكتب أو عدّل اسم المنطقة بدقة..."
+                    />
+                  </div>
+                  <div>
+                    <select
+                      aria-label="الموقع Zone 1 / 2"
+                      value={locationZone}
+                      onChange={(e) => setLocationZone(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                    >
+                      {FLOOR_ZONES.map((z) => (
+                        <option key={z.value} value={z.value}>
+                          {z.ar}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* Multi-Floor Picker */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                    <Building2 className="w-4 h-4 text-[#3B443B]" />
+                    <span>{`الطوابق المختارة (${selectedFloors.length})`}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFloorPickerOpen((prev) => !prev)}
+                    className="text-xs font-bold text-[#3B443B] hover:underline cursor-pointer"
+                  >
+                    {floorPickerOpen
+                      ? 'إخفاء شبكة الطوابق'
+                      : 'اختيار متعدد من شبكة الطوابق'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedFloors.map((fl) => (
+                    <span
+                      key={fl}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg navy-surface text-white text-xs font-bold font-mono-tabular"
+                    >
+                      <span>{`طابق ${fl}`}</span>
+                      {selectedFloors.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleFloorSelection(
+                              fl,
+                              selectedFloors,
+                              setSelectedFloors
+                            )
+                          }
+                          aria-label={`إزالة الطابق ${fl}`}
+                          className="text-[#4ADE80] hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={floorToAdd}
+                    onChange={(e) => setFloorToAdd(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                  >
+                    {floors.map((fl) => (
+                      <option key={fl} value={fl}>
+                        {`الطابق ${fl}`}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!selectedFloors.includes(floorToAdd)) {
+                        setSelectedFloors([...selectedFloors, floorToAdd]);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>إضافة طابق</span>
+                  </button>
+                </div>
+
+                {floorPickerOpen && (
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFloors([...floors])}
+                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        تحديد جميع الطوابق
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedFloors(
+                            floors.filter(
+                              (f) => f.startsWith('P') || f.startsWith('M')
+                            )
+                          )
+                        }
+                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        الخدمات والميزانين P & M
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFloors(['01'])}
+                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        إعادة ضبط
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-6 sm:grid-cols-8 gap-1.5 max-h-40 overflow-y-auto p-1">
+                      {floors.map((fl) => {
+                        const active = selectedFloors.includes(fl);
+                        return (
+                          <button
+                            key={fl}
+                            type="button"
+                            onClick={() =>
+                              toggleFloorSelection(
+                                fl,
+                                selectedFloors,
+                                setSelectedFloors
+                              )
+                            }
+                            className={`py-1.5 rounded-lg text-[11px] font-bold font-mono-tabular border transition cursor-pointer ${
+                              active
+                                ? 'navy-surface text-[#4ADE80] border-[#3B443B]'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            {fl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Section 3: 3 - الشفت / الوردية */}
+          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-slate-50/70 space-y-3">
+            <div className="flex items-center gap-2 border-b border-slate-200 pb-2.5">
+              <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                3
+              </span>
+              <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+                3 - الشفت / الوردية
+              </h4>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {SHIFT_OPTIONS.map((opt) => {
+                const active = shift === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setShift(opt.id);
+                      setAssignQuickNotice(null);
+                      if (assigneeFilterMode === 'shift') {
+                        setAssigneeFilterMode('all');
+                      }
+                    }}
+                    className={`px-3.5 py-2.5 rounded-xl border text-start transition cursor-pointer ${
+                      active
+                        ? 'navy-surface text-white border-[#3B443B] shadow-xs'
+                        : 'bg-white hover:bg-slate-100 text-slate-800 border-slate-300'
+                    }`}
+                  >
+                    <p className="text-xs sm:text-sm font-extrabold">{opt.ar}</p>
+                    <p
+                      className={`text-[11px] font-mono-tabular mt-0.5 ${
+                        active ? 'text-[#4ADE80]' : 'text-slate-500'
+                      }`}
+                    >
+                      {opt.hours}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Section 4: 4 - الموظفون المكلفون + Static Instructions + Submit */}
+          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-slate-50/70 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                  4
+                </span>
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B] inline-flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-[#3B443B]" />
+                  <span>{`4 - الموظفون المكلفون (${selectedAssigneeIds.length})`}</span>
+                </h4>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssigneeFilterMode('all');
+                    setAssignQuickNotice(null);
+                    setSelectedAssigneeIds(assignees.map((u) => u.id));
+                  }}
+                  className="text-xs font-extrabold text-[#3B443B] hover:underline cursor-pointer"
+                >
+                  تكليف الجميع
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedAssigneeIds([]);
+                    setAssignQuickNotice(null);
+                  }}
+                  className="text-xs font-bold text-slate-500 hover:underline cursor-pointer"
+                >
+                  تفريغ
+                </button>
+              </div>
+            </div>
+
+            {/* 3 Quick Role & Shift Assignment Buttons */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleQuickAssignStaff}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                  assigneeFilterMode === 'staff'
+                    ? 'navy-surface text-white border-slate-900 shadow-xs'
+                    : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>إسناد موظف</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono-tabular ${
+                    assigneeFilterMode === 'staff'
+                      ? 'bg-white/15 text-[#4ADE80]'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {staffAssignees.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleQuickAssignShift}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                  assigneeFilterMode === 'shift'
+                    ? 'bg-emerald-700 text-white border-emerald-800 shadow-xs'
+                    : 'bg-emerald-50 text-emerald-950 border-emerald-300 hover:bg-emerald-100'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>إسناد شفت</span>
+                {presentShiftUserIds.length > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono-tabular ${
+                      assigneeFilterMode === 'shift'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-200/80 text-emerald-950'
+                    }`}
+                  >
+                    {presentShiftUserIds.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleQuickAssignSupervisor}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                  assigneeFilterMode === 'supervisor'
+                    ? 'bg-[#3B443B] text-white border-[#3B443B] shadow-xs'
+                    : 'bg-[#EEF2EE] text-[#3B443B] border-[#D8DFD8] hover:bg-[#E2E8E2]'
+                }`}
+              >
+                <ShieldCheck
+                  className={`w-3.5 h-3.5 ${
+                    assigneeFilterMode === 'supervisor'
+                      ? 'text-[#4ADE80]'
+                      : 'text-[#3B443B]'
+                  }`}
+                />
+                <span>إسناد مشرف</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono-tabular ${
+                    assigneeFilterMode === 'supervisor'
+                      ? 'bg-white/15 text-[#4ADE80]'
+                      : 'bg-white text-[#3B443B]'
+                  }`}
+                >
+                  {supervisorAssignees.length}
+                </span>
+              </button>
+
+              {assigneeFilterMode !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssigneeFilterMode('all');
+                    setAssignQuickNotice(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-600 bg-white border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  <span>عرض الكل</span>
+                </button>
+              )}
+            </div>
+
+            {assignQuickNotice && (
+              <div
+                className={`px-3 py-2 rounded-lg border text-[11px] font-bold ${
+                  assignQuickNotice.tone === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : assignQuickNotice.tone === 'warning'
+                      ? 'bg-[#EEF2EE] border-[#D8DFD8] text-[#3B443B]'
+                      : 'bg-[#F4F6F4] border-[#D8DFD8] text-[#3B443B]'
+                }`}
+              >
+                {assignQuickNotice.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto">
+              {displayedAssignees.map((u) => {
+                const checked = selectedAssigneeIds.includes(u.id);
+                const isPresentOnShift = presentShiftUserIds.includes(u.id);
+                return (
+                  <label
+                    key={u.id}
+                    className={`flex items-center gap-2.5 p-2.5 rounded-xl border cursor-pointer transition ${
+                      checked
+                        ? 'bg-[#EEF2EE] border-[#3B443B] text-[#1A241A]'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        toggleAssigneeSelection(
+                          u.id,
+                          selectedAssigneeIds,
+                          setSelectedAssigneeIds
+                        )
+                      }
+                      className="w-4 h-4 accent-[#3B443B] rounded cursor-pointer shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="text-xs font-extrabold truncate">
+                          {u.name}
+                        </p>
+                        {isPresentOnShift && (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold shrink-0">
+                            حاضر
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500 truncate">
+                        {getRoleLabel('ar', u.role)} · {u.loginId}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            {/* Static Pre-Formatted Checklist Instructions (Editable) & Submit */}
+            <div className="pt-3 border-t border-slate-200 grid grid-cols-1 lg:grid-cols-4 gap-4 items-end">
+              <div className="lg:col-span-3 space-y-1.5">
+                <label className="block text-xs font-extrabold text-[#3B443B]">
+                  تعليمات تنفيذ المهمة (نص ثابت ومحدد) *
+                </label>
+                <textarea
+                  rows={4}
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  placeholder="تُعبّأ بنود الفحص المعتمدة تلقائياً عند اختيار دورية الفحص (فحص يومي / فحص أسبوعي / فحص شهري)، ويمكنك تعديلها يدوياً..."
+                />
+              </div>
+
+              <div className="flex flex-col sm:flex-row lg:flex-col gap-2">
+                <button
+                  type="submit"
+                  disabled={isSubmittingTask}
+                  className="w-full px-5 py-2.5 rounded-xl navy-surface text-white font-extrabold text-sm cursor-pointer shadow disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isSubmittingTask
+                    ? 'جاري الحفظ في السحابة...'
+                    : '+ إسناد المهمة للفريق'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(false)}
+                  className="w-full px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  إلغاء
+                </button>
+              </div>
+            </div>
+          </section>
+        </form>
+      )}
+
+      <section className="space-y-4">
+        {/* View Tabs: My Tasks vs All Tasks */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('my')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                activeTab === 'my'
+                  ? 'navy-surface text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <UserCheck className="w-4 h-4 text-[#4ADE80]" />
+              <span>{lang === 'ar' ? 'مهامي المسندة' : 'My Tasks'}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular ${
+                  activeTab === 'my'
+                    ? 'bg-[#4ADE80] text-[#1B241D] font-bold'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {myTasksCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('all')}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer ${
+                activeTab === 'all'
+                  ? 'navy-surface text-white shadow-xs'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <ListTodo className="w-4 h-4 text-[#4ADE80]" />
+              <span>{lang === 'ar' ? 'سجل جميع المهام والتوجيهات' : 'All Tasks & Directives'}</span>
+              <span
+                className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular ${
+                  activeTab === 'all'
+                    ? 'bg-[#4ADE80] text-[#1B241D] font-bold'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {tasks.length}
+              </span>
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-500 font-semibold">
+            {lang === 'ar' ? `المعروض حالياً: ${filtered.length} مهمة` : `Showing: ${filtered.length} tasks`}
+          </p>
+        </div>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h3 className="text-base font-extrabold text-slate-900">
+            {activeTab === 'my'
+              ? lang === 'ar'
+                ? `مهامي الميدانية المباشرة (${filtered.length})`
+                : `My Field Tasks (${filtered.length})`
+              : lang === 'ar'
+                ? `جميع المهام والتوجيهات للفريق (${filtered.length})`
+                : `All Team Tasks & Directives (${filtered.length})`}
+          </h3>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={lang === 'ar' ? 'بحث في المهام...' : 'Search tasks...'}
+                className="ps-9 pe-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+              />
+            </div>
+
+            <select
+              value={shiftFilter}
+              onChange={(e) =>
+                setShiftFilter(e.target.value as 'all' | ShiftType)
+              }
+              className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B]"
+            >
+              <option value="all">
+                {lang === 'ar' ? 'جميع الشفتات' : 'All Shifts'}
+              </option>
+              <option value="morning">
+                {lang === 'ar' ? 'شفت صباحي' : 'Morning Shift'}
+              </option>
+              <option value="evening">
+                {lang === 'ar' ? 'شفت مسائي' : 'Evening Shift'}
+              </option>
+              <option value="night">
+                {lang === 'ar' ? 'شفت ليلي' : 'Night Shift'}
+              </option>
+            </select>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  'all',
+                  'open_pending',
+                  'open',
+                  'pending_supervisor',
+                  'approved_by_supervisor',
+                ] as const
+              ).map((stKey) => (
+                <button
+                  key={stKey}
+                  type="button"
+                  onClick={() => setStatusFilter(stKey)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                    statusFilter === stKey
+                      ? 'bg-[#3B443B] text-white border-[#3B443B]'
+                      : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:bg-[#F4F6F4]'
+                  }`}
+                >
+                  {stKey === 'all'
+                    ? lang === 'ar'
+                      ? 'الكل'
+                      : 'All'
+                    : stKey === 'open_pending'
+                      ? lang === 'ar'
+                        ? `متأخرة / مفتوحة (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor').length})`
+                        : `Open & Pending (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor').length})`
+                      : stKey === 'open'
+                        ? lang === 'ar'
+                          ? 'مفتوحة'
+                          : 'Open'
+                        : stKey === 'pending_supervisor'
+                          ? lang === 'ar'
+                            ? 'بانتظار الاعتماد'
+                            : 'Awaiting Approval'
+                          : lang === 'ar'
+                            ? 'مؤكدة'
+                            : 'Confirmed'}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-sm text-slate-500">
+            {lang === 'ar' ? 'لا توجد مهام مطابقة.' : 'No matching tasks found.'}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {filtered.map((tk) => {
+              const isTaskLocked =
+                tk.status === 'approved' ||
+                tk.status === 'approved_by_supervisor';
+              const isAssignedToUser = isTaskAssignedToUser(tk, user);
+              const userConfirmed = hasUserConfirmedTask(tk, user, users);
+              const confirmationProgress = getTaskConfirmationProgress(tk, users);
+
+              const isQaSupervisorView = isQaTester && user.role === 'supervisor';
+              const hasStartedExecution =
+                Boolean(tk.startedAt) ||
+                (Array.isArray(tk.startedByIds) &&
+                  (tk.startedByIds.includes(user.id) ||
+                    tk.startedByIds.includes(user.loginId)));
+
+              const canAssigneeSubmitExecution =
+                !isTaskLocked &&
+                isAssignedToUser &&
+                !userConfirmed &&
+                !isQaSupervisorView;
+              const isAwaitingOthersAfterMyConfirmation =
+                !isTaskLocked && isAssignedToUser && userConfirmed;
+              const isAwaitingAssigneeExecution =
+                tk.status === 'open' &&
+                (!isAssignedToUser || isQaSupervisorView) &&
+                (isManager || isSupervisor) &&
+                !confirmationProgress.allConfirmed;
+              const canReviewerApproveAnytime =
+                !isTaskLocked && (isManager || isSupervisor);
+              const canReviewerReturn =
+                !isTaskLocked &&
+                (isManager || isSupervisor) &&
+                (tk.status === 'completed_by_staff' ||
+                  tk.status === 'pending_supervisor' ||
+                  confirmationProgress.hasAnyConfirmed);
+
+              const canEditThisTask =
+                canAssign && (!isTaskLocked || canUnlockApprovedRecord(user));
+              const taskFreq = inferTaskInspectionFrequency(tk);
+              const taskFreqLabel = getInspectionFrequencyLabel(taskFreq);
+
+              return (
+                <article
+                  key={tk.id}
+                  className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular font-extrabold text-slate-900">
+                        {tk.id}
+                      </span>
+                      {taskFreqLabel && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold whitespace-nowrap">
+                          <ClipboardCheck className="w-3 h-3 shrink-0" />
+                          <span>{taskFreqLabel}</span>
+                        </span>
+                      )}
+                      {tk.isAutoDistributed && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#DCFCE7] text-[#166534] border border-[#86EFAC] text-[11px] font-extrabold whitespace-nowrap">
+                          <Wand2 className="w-3 h-3 shrink-0" />
+                          <span>توزيع تلقائي</span>
+                        </span>
+                      )}
+                      {isTaskLocked && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-[11px] font-extrabold">
+                          <Lock className="w-3 h-3 shrink-0" />
+                          <span>
+                            {lang === 'ar'
+                              ? 'معتمد ومقفل'
+                              : 'Approved & Locked'}
+                          </span>
+                        </span>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span className="font-bold text-slate-800">
+                        {lang === 'ar' ? `الطوابق: ${tk.floor}` : `Floors: ${tk.floor}`}
+                      </span>
+                      {tk.locationZone && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-bold text-[#3B443B]">
+                            {localizeZoneLabel(lang, tk.locationZone)}
+                          </span>
+                        </>
+                      )}
+                      {tk.area && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{localizeAreaLabel(lang, tk.area)}</span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEF2EE] text-[#3B443B] font-bold">
+                        <Clock className="w-3 h-3 text-[#3B443B]" />
+                        <span>{getShiftLabel(lang, tk.shift)}</span>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <SeverityIndicator level={tk.priority} lang={lang} />
+                      <span aria-hidden="true">·</span>
+                      <StatusIndicator status={tk.status} lang={lang} />
+                    </div>
+                    <span className="font-mono-tabular">
+                      {lang === 'ar' ? 'الاستحقاق: ' : 'Due: '}
+                      {tk.dueDate}
+                    </span>
+                  </div>
+
+                  <h4 className="font-extrabold text-slate-900 text-base">
+                    {tk.title}
+                  </h4>
+                  <p className="text-xs sm:text-sm text-slate-600 whitespace-pre-line leading-relaxed">
+                    {tk.instructions}
+                  </p>
+
+                  {/* Per-Assignee Confirmation & Individual Execution Notes Breakdown */}
+                  <TaskAssigneeConfirmationsPanel
+                    task={tk}
+                    users={users}
+                    currentUser={user}
+                    lang={lang}
+                  />
+
+                  {confirmationProgress.entries.length === 0 && tk.completionNotes && (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800">
+                      <strong>
+                        {lang === 'ar' ? 'ملاحظات التنفيذ: ' : 'Completion Notes: '}
+                      </strong>
+                      {tk.completionNotes}
+                    </div>
+                  )}
+
+                  {tk.supervisorNotes && (
+                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950">
+                      <strong>
+                        {lang === 'ar' ? 'ملاحظة المشرف: ' : 'Supervisor Note: '}
+                      </strong>
+                      {tk.supervisorNotes}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <span className="text-xs text-slate-500">
+                      {lang === 'ar' ? 'المكلفون: ' : 'Assigned To: '}
+                      <strong className="text-slate-800">
+                        {Array.isArray(tk.assignedToNames) &&
+                        tk.assignedToNames.length > 0
+                          ? tk.assignedToNames.join('، ')
+                          : tk.assignedToName}
+                      </strong>
+                    </span>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setViewingTask(tk)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] hover:bg-[#3B443B] text-[#3B443B] hover:text-[#4ADE80] font-extrabold text-xs transition cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>التفاصيل</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSharingTask(tk)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs cursor-pointer"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        <span>{lang === 'ar' ? 'مشاركة واتساب' : 'WhatsApp'}</span>
+                      </button>
+
+                      {canEditThisTask && (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditTask(tk)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#F4F6F4] text-[#3B443B] font-bold text-xs cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#3B443B]" />
+                          <span>
+                            {lang === 'ar' ? 'تعديل بيانات المهمة' : 'Edit Task'}
+                          </span>
+                        </button>
+                      )}
+
+                      {isAwaitingAssigneeExecution && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#EEF2EE] border border-[#D8DFD8] text-[#3B443B] font-extrabold text-xs">
+                          <Clock className="w-3.5 h-3.5 text-[#3B443B]" />
+                          <span>
+                            {lang === 'ar'
+                              ? `بانتظار بقية المكلفين (${confirmationProgress.confirmedCount}/${confirmationProgress.total})`
+                              : `Awaiting Assignees (${confirmationProgress.confirmedCount}/${confirmationProgress.total})`}
+                          </span>
+                        </span>
+                      )}
+
+                      {isAwaitingOthersAfterMyConfirmation && (
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#DCFCE7] border border-[#86EFAC] text-[#14532D] font-extrabold text-xs">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
+                          <span>
+                            {confirmationProgress.allConfirmed
+                              ? lang === 'ar'
+                                ? 'تم تأكيدك — بانتظار الاعتماد'
+                                : 'Confirmed — Awaiting Approval'
+                              : lang === 'ar'
+                                ? `تم تسجيل تأكيدك (${confirmationProgress.confirmedCount}/${confirmationProgress.total})`
+                                : `Your Confirmation Saved (${confirmationProgress.confirmedCount}/${confirmationProgress.total})`}
+                          </span>
+                        </span>
+                      )}
+
+                      {canAssigneeSubmitExecution && (
+                        <>
+                          {hasStartedExecution ? (
+                            <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#EEF2EE] border border-[#3B443B]/30 text-[#3B443B] font-extrabold text-xs">
+                              <Play className="w-3.5 h-3.5 text-[#16A34A] fill-current" />
+                              <span>قيد التنفيذ</span>
+                            </span>
+                          ) : (
+                            onStartTask && (
+                              <button
+                                type="button"
+                                onClick={() => void onStartTask(tk.id)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white font-extrabold text-xs shadow-xs cursor-pointer"
+                              >
+                                <Play className="w-3.5 h-3.5 text-[#4ADE80] fill-current" />
+                                <span>بَدْء التنفيذ</span>
+                              </button>
+                            )
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCompletingTask(tk);
+                              setCompletionNotes('');
+                              setModalError(null);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] font-extrabold text-xs shadow-xs cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>إنجاز المهمة</span>
+                          </button>
+                        </>
+                      )}
+
+                      {canReviewerReturn && onReturnTask && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onReturnTask(
+                              tk.id,
+                              lang === 'ar'
+                                ? 'أعيدت المهمة للمُكلَّف لاستكمال التنفيذ والملاحظات.'
+                                : 'Returned to assignee for follow-up.'
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-extrabold text-xs cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>
+                            {lang === 'ar'
+                              ? 'إعادة للمُكلَّف'
+                              : 'Return to Assignee'}
+                          </span>
+                        </button>
+                      )}
+
+                      {canReviewerApproveAnytime && onApproveTask && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onApproveTask(
+                              tk.id,
+                              lang === 'ar'
+                                ? 'تم التحقق واعتماد إغلاق المهمة رسمياً.'
+                                : 'Verified and officially approved.'
+                            );
+                            triggerMotivationalAppreciation(tk);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white font-extrabold text-xs shadow-xs cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
+                          <span>
+                            {lang === 'ar'
+                              ? 'اعتماد وإغلاق المهمة'
+                              : 'Approve & Close Task'}
+                          </span>
+                        </button>
+                      )}
+
+                      <SuperAdminRecordActions
+                        lang={lang}
+                        canManage={canManageRecords}
+                        onEdit={() => onAdminEditTask?.(tk)}
+                        onDelete={() => onAdminDeleteTask?.(tk)}
+                        compact
+                      />
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Edit Task Modal */}
+      {editingTask && canAssign && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveEditTask}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50">
+              <h3 className="text-base font-extrabold text-slate-900">
+                {lang === 'ar'
+                  ? `تعديل بيانات المهمة (${editingTask.id})`
+                  : `Edit Task Details (${editingTask.id})`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              {editError && (
+                <p className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold">
+                  {editError}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {lang === 'ar' ? 'عنوان المهمة *' : 'Task Title *'}
+                  </label>
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    دورية الفحص (لمهام الفحص)
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setEditInspectionFrequency('')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
+                        editInspectionFrequency === ''
+                          ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                          : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:bg-[#F4F6F4]'
+                      }`}
+                    >
+                      بدون دورية
+                    </button>
+                    {TASK_INSPECTION_FREQUENCIES.map((freqOpt) => {
+                      const active = editInspectionFrequency === freqOpt.key;
+                      return (
+                        <button
+                          key={freqOpt.key}
+                          type="button"
+                          onClick={() => {
+                            setEditInspectionFrequency(freqOpt.key);
+                            setEditInstructions(freqOpt.checklistText);
+                          }}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition cursor-pointer ${
+                            active
+                              ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                              : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:bg-[#EEFBF2]'
+                          }`}
+                        >
+                          {freqOpt.labelAr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700">
+                      {lang === 'ar' ? 'اسم المنطقة (قابل للتعديل) *' : 'Area Name *'}
+                    </label>
+                    <select
+                      aria-label="Edit area presets"
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          setEditArea(localizeAreaLabel(lang, e.target.value));
+                        }
+                      }}
+                      className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
+                    >
+                      <option value="">
+                        {lang === 'ar' ? 'اختيار سريع...' : 'Preset...'}
+                      </option>
+                      {areasList.map((a) => (
+                        <option key={a.value} value={a.value}>
+                          {lang === 'ar' ? a.ar : a.en}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={editArea}
+                      onChange={(e) => setEditArea(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold"
+                    />
+                    <select
+                      aria-label={lang === 'ar' ? 'الموقع Zone 1 / 2' : 'Location Zone'}
+                      value={editLocationZone}
+                      onChange={(e) => setEditLocationZone(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                    >
+                      {FLOOR_ZONES.map((z) => (
+                        <option key={z.value} value={z.value}>
+                          {lang === 'ar' ? z.ar : z.en}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {lang === 'ar' ? 'الشفت' : 'Shift'}
+                  </label>
+                  <select
+                    value={editShift}
+                    onChange={(e) => setEditShift(e.target.value as ShiftType)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                  >
+                    {SHIFT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {lang === 'ar' ? `${opt.ar} (${opt.hours})` : `${opt.en} (${opt.hours})`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {lang === 'ar' ? 'الأولوية' : 'Priority'}
+                  </label>
+                  <select
+                    value={editPriority}
+                    onChange={(e) =>
+                      setEditPriority(e.target.value as SeverityLevel)
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-bold"
+                  >
+                    <option value="low">{lang === 'ar' ? 'منخفض' : 'Low'}</option>
+                    <option value="medium">{lang === 'ar' ? 'متوسط' : 'Medium'}</option>
+                    <option value="high">{lang === 'ar' ? 'عاجل' : 'High / Urgent'}</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    {lang === 'ar' ? 'تاريخ الاستحقاق' : 'Due Date'}
+                  </label>
+                  <input
+                    type="date"
+                    value={editDueDate}
+                    onChange={(e) => setEditDueDate(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tabular"
+                  />
+                </div>
+              </div>
+
+              {/* Edit Multi-Floors */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-extrabold text-slate-800">
+                    {lang === 'ar'
+                      ? `الطوابق (${editFloors.length})`
+                      : `Floors (${editFloors.length})`}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEditFloors([...floors])}
+                      className="text-[11px] font-bold text-[#3B443B] hover:underline cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'جميع الطوابق' : 'All'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditFloors([floors[0] || '01'])}
+                      className="text-[11px] font-bold text-slate-500 hover:underline cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'طابق واحد' : 'Reset'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {editFloors.map((fl) => (
+                    <span
+                      key={fl}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg navy-surface text-white text-xs font-bold font-mono-tabular"
+                    >
+                      <span>{fl}</span>
+                      {editFloors.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toggleFloorSelection(fl, editFloors, setEditFloors)
+                          }
+                          className="text-[#4ADE80] hover:text-white cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={editFloorToAdd}
+                    onChange={(e) => setEditFloorToAdd(e.target.value)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                  >
+                    {floors.map((fl) => (
+                      <option key={fl} value={fl}>
+                        {lang === 'ar' ? `الطابق ${fl}` : `Floor ${fl}`}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!editFloors.includes(editFloorToAdd)) {
+                        setEditFloors([...editFloors, editFloorToAdd]);
+                      }
+                    }}
+                    className="px-3 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer"
+                  >
+                    {lang === 'ar' ? '+ إضافة طابق' : '+ Add Floor'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Edit Multi-Employees */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-extrabold text-slate-800">
+                    {lang === 'ar'
+                      ? `الموظفون المكلفون (${editAssigneeIds.length})`
+                      : `Assigned Employees (${editAssigneeIds.length})`}
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditAssigneeIds(assignees.map((u) => u.id))
+                      }
+                      className="text-[11px] font-bold text-[#3B443B] hover:underline cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'تكليف الجميع' : 'Select All'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditAssigneeIds([])}
+                      className="text-[11px] font-bold text-slate-500 hover:underline cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'تفريغ' : 'Clear'}
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-36 overflow-y-auto">
+                  {assignees.map((u) => {
+                    const checked = editAssigneeIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className={`flex items-center gap-2 p-2 rounded-xl border cursor-pointer text-xs ${
+                          checked
+                            ? 'bg-[#EEF2EE] border-[#3B443B] font-bold text-[#1A241A]'
+                            : 'bg-white border-slate-200'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            toggleAssigneeSelection(
+                              u.id,
+                              editAssigneeIds,
+                              setEditAssigneeIds
+                            )
+                          }
+                          className="w-4 h-4 accent-[#3B443B]"
+                        />
+                        <span className="truncate">{u.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  {lang === 'ar' ? 'التعليمات' : 'Instructions'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={editInstructions}
+                  onChange={(e) => setEditInstructions(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setEditingTask(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 rounded-xl navy-surface text-white text-xs font-extrabold cursor-pointer"
+              >
+                {lang === 'ar' ? 'حفظ التعديلات' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Complete Task Modal */}
+      {completingTask && (
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleCompleteSubmit}
+            className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl w-full max-w-lg overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-[#2E362E] bg-[#3B443B] text-white">
+              <div className="min-w-0">
+                <p className="text-[11px] font-extrabold text-[#4ADE80]">
+                  {lang === 'ar'
+                    ? 'إدارة السلامة — فندق بولمان زمزم مكة'
+                    : 'Pullman Zamzam Makkah — Safety Department'}
+                </p>
+                <h3 className="text-base font-extrabold text-white mt-0.5">
+                  {lang === 'ar'
+                    ? `إنجاز المهمة | Complete Task (${completingTask.id})`
+                    : `Complete Task | إنجاز المهمة (${completingTask.id})`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletingTask(null)}
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-xs font-extrabold text-[#3B443B]">
+                    {completingTask.title}
+                  </p>
+                  {getInspectionFrequencyLabel(
+                    inferTaskInspectionFrequency(completingTask)
+                  ) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#3B443B] text-[#4ADE80] text-[10px] font-extrabold">
+                      <ClipboardCheck className="w-3 h-3 shrink-0" />
+                      <span>
+                        {getInspectionFrequencyLabel(
+                          inferTaskInspectionFrequency(completingTask)
+                        )}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] font-semibold text-[#5C675E]">
+                  {lang === 'ar'
+                    ? `الطوابق: ${completingTask.floor} · ${localizeAreaLabel(lang, completingTask.area)}`
+                    : `Floors: ${completingTask.floor} · ${localizeAreaLabel(lang, completingTask.area)}`}
+                </p>
+                {completingTask.instructions &&
+                  completingTask.instructions !== completingTask.title && (
+                    <p className="text-[11px] font-semibold text-[#3B443B] whitespace-pre-line leading-relaxed pt-1.5 border-t border-[#DCE3DC]">
+                      {completingTask.instructions}
+                    </p>
+                  )}
+                {getTaskConfirmationProgress(completingTask, users).total > 1 && (
+                  <p className="mt-2 pt-2 border-t border-[#DCE3DC] text-[11px] font-bold text-[#14532D]">
+                    {lang === 'ar'
+                      ? `سيُحفظ تأكيدك وملاحظاتك باسم (${user.name}) بشكل مستقل، وتبقى المهمة مفتوحة لبقية المكلفين حتى يؤكد الجميع إنجازها.`
+                      : `Your confirmation and note will be saved independently under (${user.name}); the task stays open for remaining co-assignees.`}
+                  </p>
+                )}
+              </div>
+
+              {modalError && (
+                <p className="p-3 rounded-xl bg-[#FEE2E2] border border-[#FCA5A5] text-[#991B1B] text-xs font-bold">
+                  {modalError}
+                </p>
+              )}
+
+              {/* Quick-Fill Execution Note Chips */}
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#3B443B]">
+                  <Sparkles className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'إدراج سريع لملاحظة تنفيذ جاهزة (يمكنك التعديل بعدها):'
+                      : 'Quick-Fill Execution Notes (editable after insert):'}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  {TASK_COMPLETION_QUICK_NOTES.map((chip) => {
+                    const chipText = lang === 'ar' ? chip.ar : chip.en;
+                    const isSelected = completionNotes.trim() === chipText.trim();
+                    return (
+                      <button
+                        key={chip.id}
+                        type="button"
+                        onClick={() => {
+                          setCompletionNotes(chipText);
+                          setModalError(null);
+                        }}
+                        className={`w-full text-start px-3.5 py-2.5 rounded-xl border text-xs font-bold leading-relaxed transition cursor-pointer flex items-start gap-2 ${
+                          isSelected
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                            : 'bg-[#F4F6F4] hover:bg-[#DCFCE7] text-[#3B443B] border-[#D8DFD8] hover:border-[#4ADE80]'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            isSelected ? 'text-[#4ADE80]' : 'text-[#16A34A]'
+                          }`}
+                        />
+                        <span>{chipText}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                  {lang === 'ar' ? 'ملاحظات التنفيذ *' : 'Execution / Completion Notes *'}
+                </label>
+                <textarea
+                  rows={3}
+                  value={completionNotes}
+                  onChange={(e) => {
+                    setCompletionNotes(e.target.value);
+                    if (modalError) setModalError(null);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  placeholder={
+                    lang === 'ar'
+                      ? 'صف ما تم تنفيذه ميدانياً أو اختر إحدى العبارات الجاهزة أعلاه...'
+                      : 'Describe the completed actions in the field or pick a quick-fill note above...'
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-[#E4E9E4] bg-[#F4F6F4] flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCompletingTask(null)}
+                className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+              >
+                {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>
+                  {lang === 'ar'
+                    ? 'تأكيد تنفيذي وحفظ الملاحظة'
+                    : 'Confirm My Execution & Save Note'}
+                </span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+      {/* Task Details Modal */}
+      {viewingTask && (
+        <div
+          dir="rtl"
+          className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="bg-white rounded-2xl border border-[#DCE3DC] shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-5 py-4 bg-[#3B443B] text-white">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono-tabular text-xs font-extrabold text-[#4ADE80]">
+                    {viewingTask.id}
+                  </span>
+                  {getInspectionFrequencyLabel(
+                    inferTaskInspectionFrequency(viewingTask)
+                  ) && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-[#4ADE80] text-[#1A241A] text-[11px] font-extrabold">
+                      <ClipboardCheck className="w-3 h-3 shrink-0" />
+                      <span>
+                        {getInspectionFrequencyLabel(
+                          inferTaskInspectionFrequency(viewingTask)
+                        )}
+                      </span>
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
+                  {viewingTask.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingTask(null)}
+                aria-label="إغلاق"
+                className="p-2 rounded-xl text-white/80 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
+                  <p className="text-[10px] font-bold text-[#5A655A]">الطوابق</p>
+                  <p className="text-xs font-extrabold text-[#1E251E] mt-0.5 font-mono-tabular">
+                    {viewingTask.floor}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
+                  <p className="text-[10px] font-bold text-[#5A655A]">المنطقة</p>
+                  <p className="text-xs font-extrabold text-[#1E251E] mt-0.5 truncate">
+                    {localizeAreaLabel(lang, viewingTask.area)}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
+                  <p className="text-[10px] font-bold text-[#5A655A]">الشفت</p>
+                  <p className="text-xs font-extrabold text-[#1E251E] mt-0.5">
+                    {getShiftLabel(lang, viewingTask.shift)}
+                  </p>
+                </div>
+                <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
+                  <p className="text-[10px] font-bold text-[#5A655A]">الاستحقاق</p>
+                  <p className="text-xs font-extrabold text-[#1E251E] mt-0.5 font-mono-tabular">
+                    {viewingTask.dueDate}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <SeverityIndicator level={viewingTask.priority} lang={lang} />
+                <StatusIndicator status={viewingTask.status} lang={lang} />
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1.5">
+                <h4 className="text-xs font-extrabold text-[#3B443B]">
+                  بنود الفحص وتعليمات التنفيذ
+                </h4>
+                <p className="text-xs sm:text-sm text-[#1E251E] whitespace-pre-line leading-relaxed">
+                  {viewingTask.instructions}
+                </p>
+              </div>
+
+              <TaskAssigneeConfirmationsPanel
+                task={viewingTask}
+                users={users}
+                currentUser={user}
+                lang={lang}
+              />
+
+              {viewingTask.supervisorNotes && (
+                <div className="p-3 rounded-xl bg-[#EEFBF2] border border-[#BBF7D0] text-xs text-[#14532D]">
+                  <strong>ملاحظة المشرف: </strong>
+                  {viewingTask.supervisorNotes}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#F4F6F4] border-t border-[#DCE3DC] flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = viewingTask;
+                  setViewingTask(null);
+                  setSharingTask(target);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-[#4ADE80] text-xs font-extrabold cursor-pointer"
+              >
+                <MessageCircle className="w-3.5 h-3.5" />
+                <span>مشاركة واتساب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewingTask(null)}
+                className="px-4 py-2 rounded-xl border border-[#CBD5CC] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Pullman Official PNG Card + WhatsApp Share Modal */}
+      {sharingTask && (
+        <UnifiedPngShareModal
+          open={Boolean(sharingTask)}
+          lang={lang}
+          refId={sharingTask.id}
+          titleAr="مشاركة التوجيه / المهمة الميدانية"
+          titleEn="Share Field Directive / Task"
+          filenamePrefix="pullman-task"
+          initialText={buildTaskWhatsAppText(sharingTask, lang)}
+          generateCardBlob={generateTaskCard}
+          onClose={() => setSharingTask(null)}
+          onToast={onToast}
+        />
+      )}
+    </div>
+  );
+}

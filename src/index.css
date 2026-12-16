@@ -1,0 +1,226 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    background-color: #f4f6f4;
+    color: #1f261f;
+  }
+
+  html[dir="rtl"] body {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  }
+
+  html[dir="ltr"] body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono-tabular {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pullman Official Deep Olive-Charcoal Green Surface (#3B443B) */
+.navy-surface {
+  background-color: #3b443b;
+}
+
+/* Pullman Official Vibrant Mint Green Accent (#4ADE80 / #5CE68C) */
+.gold-action {
+  background-color: #4ade80;
+  color: #1f261f;
+}
+
+.gold-action:hover {
+  background-color: #5ce68c;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f4f6f4;
+}
+::-webkit-scrollbar-thumb {
+  background: #c4cfc5;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8f9e91;
+}
+
+/* Luxury Pullman Zamzam Makkah 4-Second Splash & Split-Header Login Animations */
+@keyframes pullmanWordmarkReveal {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pullmanEmblemPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes pullmanEmblemGentlePulse {
+  0%,
+  100% {
+    transform: scale(1);
+    filter: drop-shadow(0 0 12px rgba(74, 222, 128, 0.22));
+  }
+  50% {
+    transform: scale(1.045);
+    filter: drop-shadow(0 0 22px rgba(74, 222, 128, 0.42));
+  }
+}
+
+@keyframes pullmanSlideUpFade {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pullmanDividerExpand {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+@keyframes pullmanCardRise {
+  0% {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pullman-splash-bg {
+  background-color: #3b443b;
+}
+
+.pullman-header-bg {
+  background-color: #3b443b;
+}
+
+/* 0.0s – 0.9s: Wordmark smooth fade-in & gentle scale */
+.animate-pullman-wordmark {
+  opacity: 0;
+  animation: pullmanWordmarkReveal 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0s
+    forwards;
+}
+
+/* 0.7s – 1.6s: Emblem smooth pop-in followed by gentle pulse */
+.animate-pullman-emblem {
+  opacity: 0;
+  animation:
+    pullmanEmblemPop 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.7s forwards,
+    pullmanEmblemGentlePulse 2.2s ease-in-out 1.65s infinite;
+}
+
+/* 1.3s – 2.2s: Clean slide-up reveal for Zamzam Makkah & HSE Management */
+.animate-pullman-divider {
+  opacity: 0;
+  transform-origin: center;
+  animation: pullmanDividerExpand 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1.25s
+    forwards;
+}
+
+.animate-pullman-dept {
+  opacity: 0;
+  animation: pullmanSlideUpFade 0.9s cubic-bezier(0.22, 1, 0.36, 1) 1.3s
+    forwards;
+}
+
+.animate-pullman-card-rise {
+  animation: pullmanCardRise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-pullman-emblem,
+  .animate-pullman-wordmark,
+  .animate-pullman-divider,
+  .animate-pullman-dept,
+  .animate-pullman-card-rise {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #242b25 !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  body.printing-log-table #root {
+    display: none !important;
+  }
+}
