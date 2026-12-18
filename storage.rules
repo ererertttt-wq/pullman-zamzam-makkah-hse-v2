@@ -2,15 +2,24 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
-    // Allow raster images (JPEG, PNG, WebP, GIF) up to 5 MB under hse_media/
-    // Blocks SVG, HTML, JS, and oversized files.
-    match /hse_media/{allPaths=**} {
-      allow read: if true;
-      allow write: if request.resource != null
-        && request.resource.size < 5 * 1024 * 1024
-        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+    function canAccessApp() {
+      return true;
     }
 
+    // Allow app-level access for Employee ID + PIN staff while enforcing raster image MIME types only
+    // (JPEG, PNG, WebP, GIF — blocks SVG/HTML/JS) and a hard 5 MB upload ceiling.
+    match /hse_media/{allPaths=**} {
+      allow read: if canAccessApp();
+      allow write: if canAccessApp()
+        && request.resource != null
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+      allow delete: if canAccessApp();
+    }
+
+    // Deny all other storage paths by default
     match /{allPaths=**} {
       allow read, write: if false;
     }

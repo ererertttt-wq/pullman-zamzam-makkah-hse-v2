@@ -37,6 +37,18 @@ export function PullmanSplashScreen({ onFinish }: PullmanSplashScreenProps) {
         exiting ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
     >
+      {/* الخلفية الهندسية: الدائرة والمعين الأخضر */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden animate-frame-last"
+      >
+        {/* الدائرة الخارجية */}
+        <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full border border-[#65d46e]/20 animate-pulse" />
+
+        {/* المعين الداخلي (مربع مائل 45 درجة) */}
+        <div className="absolute w-[240px] h-[240px] sm:w-[325px] sm:h-[325px] border border-[#65d46e]/25 rotate-45 transition-transform duration-1000" />
+      </div>
+
       {/* Centerpiece Sequential Reveal (4.0s pacing, clean centered layout without progress bar) */}
       <div className="relative z-10 flex flex-col items-center text-center max-w-xl">
         {/* 0.0s – 0.9s: Crisp white "pullman" wordmark + 0.7s – 1.6s: Vibrant Mint circular emblem */}

@@ -1,5 +1,12 @@
 import { getApp, getApps, initializeApp, type FirebaseOptions } from 'firebase/app';
-import { getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import defaultAppletConfig from '../../firebase-applet-config.json';
 
@@ -85,16 +92,56 @@ export const firestoreUpgradeUrl = activeFirebaseProjectId
 export const firebaseApp =
   getApps().length > 0 ? getApp() : initializeApp(resolvedConfig);
 
-// Connect directly to the project's active Firestore database using standard getFirestore
-export const firestoreDb: Firestore = isExternalCustomProject
+const resolvedDatabaseId = isExternalCustomProject
   ? activeFirestoreDatabaseId !== '(default)' &&
     activeFirestoreDatabaseId !== activeFirebaseProjectId
-    ? getFirestore(firebaseApp, activeFirestoreDatabaseId)
-    : getFirestore(firebaseApp)
-  : getFirestore(
-      firebaseApp,
-      'ai-studio-remixremixpullma-e7a989e9-66e8-4111-943c-769d31e461ef'
-    );
+    ? activeFirestoreDatabaseId
+    : undefined
+  : PROJECT_FIRESTORE_DATABASE_ID;
+
+const isEmbeddedIframe = (() => {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
+// Force HTTPS long-polling so proxies, mobile carriers, and preview iframes never hang
+// on WebChannel streaming handshakes ("Could not reach Cloud Firestore backend. Backend didn't respond within 10 seconds").
+// Inside embedded iframes, use memoryLocalCache to avoid IndexedDB multi-tab lease deadlocks.
+export const firestoreDb: Firestore = (() => {
+  try {
+    const settings = {
+      localCache: isEmbeddedIframe
+        ? memoryLocalCache()
+        : persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+      experimentalForceLongPolling: true,
+      ignoreUndefinedProperties: true,
+    };
+    return resolvedDatabaseId
+      ? initializeFirestore(firebaseApp, settings, resolvedDatabaseId)
+      : initializeFirestore(firebaseApp, settings);
+  } catch {
+    // Fallback if already initialized or IndexedDB unavailable (e.g. private browsing)
+    try {
+      const settings = {
+        localCache: memoryLocalCache(),
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+      };
+      return resolvedDatabaseId
+        ? initializeFirestore(firebaseApp, settings, resolvedDatabaseId)
+        : initializeFirestore(firebaseApp, settings);
+    } catch {
+      return resolvedDatabaseId
+        ? getFirestore(firebaseApp, resolvedDatabaseId)
+        : getFirestore(firebaseApp);
+    }
+  }
+})();
 
 export const firebaseStorage: FirebaseStorage | null = (() => {
   try {

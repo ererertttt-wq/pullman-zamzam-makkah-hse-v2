@@ -31,6 +31,7 @@ export const TRANSLATIONS = {
     navSupervisorTasks: 'إرسال مهام لموظفي السلامة',
     navManagerTasks: 'التوجيهات والمهام القيادية',
     navReports: 'كتابة التقارير والبلاغات',
+    navAdminMinutes: 'المحاضر الإدارية',
     navSupervisorReports: 'تقارير وبلاغات الموظفين',
     navMedicalCases: 'سجل الحالات الإسعافية والطبية',
     navShiftAttendance: 'تحضير الشفت والورديات',
@@ -50,6 +51,7 @@ export const TRANSLATIONS = {
     statusReturned: 'معاد للتعديل',
     statusApproved: 'معتمد نهائياً من مدير السلامة',
     statusApprovedSupervisor: 'معتمد من المشرف — بانتظار اعتماد المدير',
+    statusCancelled: 'سجل ملغى',
     severityLow: 'منخفض',
     severityMedium: 'متوسط',
     severityHigh: 'مرتفع / عاجل',
@@ -89,6 +91,7 @@ export const TRANSLATIONS = {
     navSupervisorTasks: 'Assign Tasks to Officers',
     navManagerTasks: 'Directives & Task Oversight',
     navReports: 'Write Reports & Incidents',
+    navAdminMinutes: 'Administrative Minutes',
     navSupervisorReports: 'Incoming Officer Reports',
     navMedicalCases: 'Medical & Emergency Cases',
     navShiftAttendance: 'Shift Roll-Call & Attendance',
@@ -108,6 +111,7 @@ export const TRANSLATIONS = {
     statusReturned: 'Returned for Edits',
     statusApproved: 'Approved by Safety Manager',
     statusApprovedSupervisor: 'Confirmed by Supervisor (Manager Notified)',
+    statusCancelled: 'Voided Record',
     severityLow: 'Low',
     severityMedium: 'Medium',
     severityHigh: 'High / Urgent',
@@ -156,6 +160,7 @@ export function getUserRoleLabel(
 }
 
 export function getStatusLabel(lang: Language, status: WorkflowStatus): string {
+  if (status === 'cancelled') return t(lang, 'statusCancelled');
   if (status === 'approved') return t(lang, 'statusApproved');
   if (status === 'approved_by_supervisor') return t(lang, 'statusApprovedSupervisor');
   if (status === 'pending_manager') return t(lang, 'statusPendingManager');

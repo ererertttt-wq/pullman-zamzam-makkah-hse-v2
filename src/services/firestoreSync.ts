@@ -18,6 +18,7 @@ import {
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
+import { OfflineQueueService, type QueueItem } from './OfflineQueueService';
 import { DEFAULT_DAILY_INSPECTION_AXES, getCoreSeedUsers } from '../constants';
 import {
   addLocalDeletedBadges,
@@ -30,6 +31,7 @@ import {
   normalizeInput,
   PRIMARY_CORE_MANAGER_ID,
   removeLocalDeletedBadges,
+  sanitizeAdminMinutes,
   sanitizeDailyInspectionAxes,
   sanitizeHotelAreas,
   sanitizeLoadedState,
@@ -85,6 +87,7 @@ import {
   saveCachedAutoTaskConfig,
 } from '../utils/autoTaskDistributor';
 import type {
+  AdminViolationMinute,
   DailyInspectionAxis,
   DropdownOptionsConfig,
   HotelAreaOption,
@@ -113,6 +116,7 @@ import {
   firebaseApp,
   firestoreDb,
 } from './firebaseApp';
+import { auth } from './googleAuth';
 import {
   deleteStorageMediaUrls,
   isStorageDownloadUrl,
@@ -122,6 +126,66 @@ import {
 } from './mediaStorage';
 
 export { firestoreDb };
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function buildFirestoreErrorInfo(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+}
+
+export function logFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreErrorInfo {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  return errInfo;
+}
 
 const SYSTEM_COLLECTION = 'system';
 const SETTINGS_DOC = 'settings';
@@ -137,16 +201,29 @@ const SHIFT_HANDOVERS_COLLECTION = 'shift_handovers';
 const SUPERVISOR_DAILY_REPORTS_COLLECTION = 'supervisor_daily_reports';
 const MEDICAL_CASES_COLLECTION = 'medical_cases';
 const PERFORMANCE_ALERTS_COLLECTION = 'performance_alerts';
+const ADMIN_MINUTES_COLLECTION = 'admin_minutes';
 
 const MAX_BATCH_OPS = 400;
-const MAX_COLLECTION_DOCS = 300;
-const MAX_NOTIFICATIONS_DOCS = 20;
+const MAX_COLLECTION_DOCS = 80;
+const MAX_REPORTS_DOCS = 80;
+const MAX_TASKS_DOCS = 60;
+const MAX_MEDICAL_CASES_DOCS = 60;
+const MAX_SHIFT_ATTENDANCES_DOCS = 45;
+const MAX_SHIFT_HANDOVERS_DOCS = 45;
+const MAX_DAILY_REPORTS_DOCS = 45;
+const MAX_PERFORMANCE_ALERTS_DOCS = 60;
+const MAX_ADMIN_MINUTES_DOCS = 80;
+const MAX_USERS_DOCS = 120;
+const MAX_NOTIFICATIONS_DOCS = 12;
+const MAX_EMERGENCY_NOTIFICATIONS_DOCS = 5;
+const MAX_ARCHIVE_SCAN_DOCS = 300;
 
 export interface FirestoreWriteResult {
   ok: boolean;
   mode: StorageSyncMode;
   error?: string;
   quotaExceeded?: boolean;
+  queuedOffline?: boolean;
 }
 
 export interface SyncResult {
@@ -206,6 +283,47 @@ export function markNotificationIdsDeleted(ids: string[]): void {
 
 const DELETED_RECORDS_STORAGE_KEY = 'pullman_hse_deleted_record_ids';
 const MAX_DELETED_RECORDS_CACHE = 500;
+const DETERMINISTIC_SHIFT_ATTENDANCE_ID_PATTERN =
+  /^ATT-\d{4}-?\d{2}-?\d{2}-(morning|evening|night)$/i;
+
+/**
+ * Shift attendance sheets use reusable deterministic document IDs (`ATT-YYYYMMDD-{shift}` /
+ * legacy `ATT-YYYY-MM-DD-{shift}`). If an admin deletes a shift sheet and a supervisor
+ * recreates/saves that same shift on the same day, the deterministic ID MUST NEVER stay
+ * permanently blacklisted by `deletedRecordIds` tombstones.
+ */
+function isDeterministicShiftAttendanceId(rawId: unknown): boolean {
+  const clean = normalizeInput(rawId);
+  return Boolean(clean && DETERMINISTIC_SHIFT_ATTENDANCE_ID_PATTERN.test(clean));
+}
+
+function getShiftAttendanceIdVariants(rawId: string): string[] {
+  const clean = normalizeInput(rawId);
+  if (!clean) return [];
+  const match = clean.match(/^ATT-(\d{4})-?(\d{2})-?(\d{2})-(morning|evening|night)$/i);
+  if (!match) return [clean];
+  const [, yyyy, mm, dd, shiftRaw] = match;
+  const shift = shiftRaw.toLowerCase();
+  const compact = `ATT-${yyyy}${mm}${dd}-${shift}`;
+  const hyphenated = `ATT-${yyyy}-${mm}-${dd}-${shift}`;
+  return Array.from(new Set([clean, compact, hyphenated]));
+}
+
+const staleRemoteShiftAttendanceTombstones = new Set<string>();
+
+function persistDeletedRecordIdsCache(): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const list = Array.from(deletedRecordIdsCache).slice(-MAX_DELETED_RECORDS_CACHE);
+      deletedRecordIdsCache.clear();
+      for (const id of list) deletedRecordIdsCache.add(id);
+      window.localStorage.setItem(DELETED_RECORDS_STORAGE_KEY, JSON.stringify(list));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 const deletedRecordIdsCache = new Set<string>(
   (() => {
     try {
@@ -213,9 +331,24 @@ const deletedRecordIdsCache = new Set<string>(
       const raw = window.localStorage.getItem(DELETED_RECORDS_STORAGE_KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed)
-        ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
-        : [];
+      if (!Array.isArray(parsed)) return [];
+      const valid = parsed.filter(
+        (id): id is string =>
+          typeof id === 'string' &&
+          id.length > 0 &&
+          !isDeterministicShiftAttendanceId(id)
+      );
+      if (valid.length !== parsed.length) {
+        try {
+          window.localStorage.setItem(
+            DELETED_RECORDS_STORAGE_KEY,
+            JSON.stringify(valid.slice(-MAX_DELETED_RECORDS_CACHE))
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return valid;
     } catch {
       return [];
     }
@@ -230,27 +363,74 @@ export function markRecordIdsDeleted(ids: string[]): void {
   let changed = false;
   for (const rawId of ids) {
     const clean = normalizeInput(rawId);
-    if (clean && !deletedRecordIdsCache.has(clean)) {
+    if (!clean) continue;
+    // Never blacklist reusable deterministic shift attendance doc IDs (`ATT-YYYYMMDD-{shift}`)
+    if (isDeterministicShiftAttendanceId(clean)) {
+      staleRemoteShiftAttendanceTombstones.add(clean);
+      if (deletedRecordIdsCache.delete(clean)) {
+        changed = true;
+      }
+      continue;
+    }
+    if (!deletedRecordIdsCache.has(clean)) {
       deletedRecordIdsCache.add(clean);
       changed = true;
     }
   }
   if (!changed) return;
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const list = Array.from(deletedRecordIdsCache).slice(-MAX_DELETED_RECORDS_CACHE);
-      deletedRecordIdsCache.clear();
-      for (const id of list) deletedRecordIdsCache.add(id);
-      window.localStorage.setItem(DELETED_RECORDS_STORAGE_KEY, JSON.stringify(list));
+  persistDeletedRecordIdsCache();
+}
+
+export function unmarkRecordIdsDeletedLocally(ids: string[]): void {
+  let changed = false;
+  for (const rawId of ids) {
+    const clean = normalizeInput(rawId);
+    if (clean && deletedRecordIdsCache.delete(clean)) {
+      changed = true;
     }
+  }
+  if (!changed) return;
+  persistDeletedRecordIdsCache();
+}
+
+async function clearStaleShiftAttendanceTombstonesInFirestore(
+  ids: string[]
+): Promise<void> {
+  const candidates = Array.from(
+    new Set(ids.flatMap((id) => getShiftAttendanceIdVariants(id)))
+  );
+  if (candidates.length === 0) return;
+  unmarkRecordIdsDeletedLocally(candidates);
+
+  const staleToScrub = candidates.filter((id) =>
+    staleRemoteShiftAttendanceTombstones.has(id)
+  );
+  if (staleToScrub.length === 0 || writeQuotaExhausted) return;
+
+  for (const id of staleToScrub) {
+    staleRemoteShiftAttendanceTombstones.delete(id);
+  }
+  try {
+    await withWriteTimeout(
+      setDoc(
+        doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC),
+        {
+          deletedRecordIds: arrayRemove(...staleToScrub),
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      )
+    );
+    syncedDocHashes.delete(docCacheKey(SYSTEM_COLLECTION, SETTINGS_DOC));
   } catch {
-    // Ignore storage quota errors
+    // Best-effort cleanup of historical stale ATT-* tombstones
   }
 }
 
 function isRecordDeleted(record: { id?: string; reportNumber?: string }): boolean {
   const id = normalizeInput(record.id);
   const reportNumber = normalizeInput(record.reportNumber);
+  if (id && isDeterministicShiftAttendanceId(id)) return false;
   if (id && deletedRecordIdsCache.has(id)) return true;
   if (reportNumber && deletedRecordIdsCache.has(reportNumber)) return true;
   return false;
@@ -583,7 +763,43 @@ async function withWriteTimeout<T>(
   }
 }
 
+class OfflineQueuedError extends Error {
+  constructor() {
+    super('Write queued locally in OfflineQueueService');
+    this.name = 'OfflineQueuedError';
+  }
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isTransientOfflineOrNetworkError(err: unknown): boolean {
+  if (isBrowserOffline()) return true;
+  if (!err || typeof err !== 'object') return false;
+  const code =
+    'code' in err ? String((err as { code?: unknown }).code || '').toLowerCase() : '';
+  const msg = toErrorMessage(err).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'cancelled' ||
+    code === 'failed-precondition' ||
+    msg.includes('client is offline') ||
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('انتهت مهلة الكتابة')
+  );
+}
+
 function handleWriteError(err: unknown): FirestoreWriteResult {
+  if (err instanceof OfflineQueuedError) {
+    return {
+      ok: true,
+      mode: 'offline',
+      queuedOffline: true,
+    };
+  }
   if (isQuotaExceededError(err)) {
     setWriteQuotaExhausted(true);
     return quotaBlockedResult();
@@ -883,9 +1099,26 @@ async function commitSingleSet(
     return;
   }
 
-  await withWriteTimeout(
-    setDoc(doc(firestoreDb, collectionName, docId), data, { merge: true })
-  );
+  if (isBrowserOffline()) {
+    OfflineQueueService.enqueue('create', collectionName, data, docId);
+    throw new OfflineQueuedError();
+  }
+
+  try {
+    await withWriteTimeout(
+      setDoc(doc(firestoreDb, collectionName, docId), data, { merge: true })
+    );
+  } catch (err) {
+    if (
+      !isQuotaExceededError(err) &&
+      !isPermissionDeniedError(err) &&
+      isTransientOfflineOrNetworkError(err)
+    ) {
+      OfflineQueueService.enqueue('create', collectionName, data, docId);
+      throw new OfflineQueuedError();
+    }
+    throw err;
+  }
 
   syncedDocHashes.set(key, nextHash);
   if (collectionName === NOTIFICATIONS_COLLECTION && data.read === true) {
@@ -898,6 +1131,11 @@ async function commitSingleUpdate(
   docId: string,
   data: Record<string, unknown>
 ): Promise<void> {
+  if (isBrowserOffline()) {
+    OfflineQueueService.enqueue('update', collectionName, data, docId);
+    throw new OfflineQueuedError();
+  }
+
   const docRef = doc(firestoreDb, collectionName, docId);
   try {
     await withWriteTimeout(updateDoc(docRef, data));
@@ -908,12 +1146,99 @@ async function commitSingleUpdate(
         : '';
     const msg = toErrorMessage(err).toLowerCase();
     if (code === 'not-found' || msg.includes('no document to update')) {
-      await withWriteTimeout(setDoc(docRef, data, { merge: true }));
+      try {
+        await withWriteTimeout(setDoc(docRef, data, { merge: true }));
+      } catch (fallbackErr) {
+        if (
+          !isQuotaExceededError(fallbackErr) &&
+          !isPermissionDeniedError(fallbackErr) &&
+          isTransientOfflineOrNetworkError(fallbackErr)
+        ) {
+          OfflineQueueService.enqueue('update', collectionName, data, docId);
+          throw new OfflineQueuedError();
+        }
+        throw fallbackErr;
+      }
+    } else if (
+      !isQuotaExceededError(err) &&
+      !isPermissionDeniedError(err) &&
+      isTransientOfflineOrNetworkError(err)
+    ) {
+      OfflineQueueService.enqueue('update', collectionName, data, docId);
+      throw new OfflineQueuedError();
     } else {
       throw err;
     }
   }
   syncedDocHashes.set(docCacheKey(collectionName, docId), fingerprintDoc(data));
+}
+
+/**
+ * Flushes all queued offline writes from `OfflineQueueService` into Cloud Firestore
+ * using atomic batched writes (`writeBatch`) upon reconnect.
+ */
+export async function flushOfflineWriteQueueToFirestore(): Promise<{
+  ok: boolean;
+  flushedCount: number;
+}> {
+  if (writeQuotaExhausted || isBrowserOffline()) {
+    return { ok: false, flushedCount: 0 };
+  }
+  const initialCount = OfflineQueueService.getPendingCount();
+  if (initialCount === 0) {
+    return { ok: true, flushedCount: 0 };
+  }
+
+  let committedCount = 0;
+  const ok = await OfflineQueueService.flushQueue(async (items: QueueItem[]) => {
+    // Coalesce items by collection/docId so only the latest merged payload is written
+    const deduped = new Map<
+      string,
+      { collectionName: string; docId: string; data: Record<string, unknown> }
+    >();
+    for (const item of items) {
+      const targetDocId =
+        (item.docId && item.docId.trim()) ||
+        (typeof item.data?.id === 'string' && item.data.id.trim()) ||
+        item.id;
+      const mapKey = docCacheKey(item.collection, targetDocId);
+      const prev = deduped.get(mapKey);
+      const mergedData =
+        prev && item.action === 'update'
+          ? { ...prev.data, ...item.data }
+          : { ...item.data };
+      deduped.set(mapKey, {
+        collectionName: item.collection,
+        docId: targetDocId,
+        data: mergedData,
+      });
+    }
+
+    const operations = Array.from(deduped.values());
+    if (operations.length === 0) return true;
+
+    for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
+      const chunk = operations.slice(i, i + MAX_BATCH_OPS);
+      const batch = writeBatch(firestoreDb);
+      for (const op of chunk) {
+        const cleanData = stripUndefinedDeep(op.data) as Record<string, unknown>;
+        batch.set(doc(firestoreDb, op.collectionName, op.docId), cleanData, {
+          merge: true,
+        });
+      }
+      await withWriteTimeout(batch.commit());
+      for (const op of chunk) {
+        const cleanData = stripUndefinedDeep(op.data) as Record<string, unknown>;
+        recordSyncedDoc(op.collectionName, op.docId, cleanData);
+      }
+      committedCount += chunk.length;
+    }
+
+    activeStorageMode = 'collections';
+    return true;
+  });
+
+  return { ok, flushedCount: ok ? committedCount : 0 };
 }
 
 const COLLECTION_TO_LEGACY_ARRAY_KEY: Record<string, string> = {
@@ -924,6 +1249,7 @@ const COLLECTION_TO_LEGACY_ARRAY_KEY: Record<string, string> = {
   [SHIFT_HANDOVERS_COLLECTION]: 'shiftHandovers',
   [SUPERVISOR_DAILY_REPORTS_COLLECTION]: 'supervisorDailyReports',
   [PERFORMANCE_ALERTS_COLLECTION]: 'performanceAlerts',
+  [ADMIN_MINUTES_COLLECTION]: 'adminMinutes',
 };
 
 async function scrubRecordFromLegacyAppState(
@@ -1054,24 +1380,32 @@ async function commitSingleDelete(
   }
 
   const allDeletedTokens = Array.from(matchTokens);
-  markRecordIdsDeleted(allDeletedTokens);
+  const nonReusableTombstoneTokens = allDeletedTokens.filter(
+    (tok) => !isDeterministicShiftAttendanceId(tok)
+  );
+  if (nonReusableTombstoneTokens.length > 0) {
+    markRecordIdsDeleted(nonReusableTombstoneTokens);
+  }
 
   // 4. Scrub legacy /system/app_state AND persist cloud deletion tombstones in /system/settings
+  //    (never permanently blacklist reusable deterministic ATT-* shift attendance IDs)
   await Promise.all([
     scrubRecordFromLegacyAppState(collectionName, matchTokens),
-    withWriteTimeout(
-      setDoc(
-        doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC),
-        {
-          deletedRecordIds: arrayUnion(...allDeletedTokens),
-          migratedFromLegacy: true,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      )
-    ).catch(() => {
-      // Best-effort tombstone persistence
-    }),
+    nonReusableTombstoneTokens.length > 0
+      ? withWriteTimeout(
+          setDoc(
+            doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC),
+            {
+              deletedRecordIds: arrayUnion(...nonReusableTombstoneTokens),
+              migratedFromLegacy: true,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          )
+        ).catch(() => {
+          // Best-effort tombstone persistence
+        })
+      : Promise.resolve(),
   ]);
 }
 
@@ -1413,6 +1747,45 @@ export function mergeStates(
     }
   }
 
+  // Merge administrative violation minutes by updatedAt / stage progression
+  const adminMinuteMap = new Map<string, AdminViolationMinute>(
+    (remoteState.adminMinutes || [])
+      .filter((m) => !isRecordDeleted(m))
+      .map((m) => [m.id, m])
+  );
+  for (const localMinute of localState.adminMinutes || []) {
+    if (isRecordDeleted(localMinute)) continue;
+    const existing = adminMinuteMap.get(localMinute.id);
+    if (!existing) {
+      if (!authoritativeRemote) {
+        adminMinuteMap.set(localMinute.id, localMinute);
+      }
+    } else {
+      const localTime = getTimestampMs(
+        localMinute.updatedAt ||
+          localMinute.cancelledAt ||
+          localMinute.managerApprovedAt ||
+          localMinute.supervisorReviewedAt ||
+          localMinute.employeeAcknowledgedAt ||
+          localMinute.createdAt
+      );
+      const remoteTime = getTimestampMs(
+        existing.updatedAt ||
+          existing.cancelledAt ||
+          existing.managerApprovedAt ||
+          existing.supervisorReviewedAt ||
+          existing.employeeAcknowledgedAt ||
+          existing.createdAt
+      );
+      if (localTime > remoteTime) {
+        adminMinuteMap.set(localMinute.id, {
+          ...existing,
+          ...localMinute,
+        });
+      }
+    }
+  }
+
   return sanitizeLoadedState({
     lang: localState.lang,
     users: mergedUsers,
@@ -1451,17 +1824,36 @@ export function mergeStates(
     performanceAlerts: Array.from(alertMap.values()).sort(
       (a, b) => getTimestampMs(b.issuedAt) - getTimestampMs(a.issuedAt)
     ),
+    adminMinutes: Array.from(adminMinuteMap.values()).sort(
+      (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+    ),
   });
 }
 
 /**
- * Health check endpoint for verifying Firestore connectivity
+ * Health check endpoint for verifying Firestore connectivity.
  */
 export async function testFirestoreConnection(): Promise<boolean> {
   try {
-    await getDocFromServer(doc(firestoreDb, 'test', 'connection'));
-    return true;
-  } catch {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timeout')), 8000);
+    });
+    try {
+      await Promise.race([
+        getDocFromServer(doc(firestoreDb, 'test', 'connection')),
+        timeout,
+      ]);
+      return true;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    } else if (isPermissionDeniedError(error)) {
+      logFirestoreError(error, OperationType.GET, 'test/connection');
+    }
     return false;
   }
 }
@@ -1890,28 +2282,84 @@ export async function loadStateFromFirestore(
       dailySnap,
       medicalSnap,
       alertsSnap,
+      adminMinutesSnap,
     ] = await Promise.all([
       getDoc(doc(firestoreDb, SYSTEM_COLLECTION, LEGACY_APP_STATE_DOC)).catch(() => null),
       getDoc(doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC)).catch(() => null),
       getDoc(doc(firestoreDb, SYSTEM_COLLECTION, DAILY_AXES_DOC)).catch(() => null),
-      getDocs(query(collection(firestoreDb, USERS_COLLECTION), limit(MAX_COLLECTION_DOCS))),
-      getDocs(query(collection(firestoreDb, REPORTS_COLLECTION), limit(MAX_COLLECTION_DOCS))),
-      getDocs(query(collection(firestoreDb, TASKS_COLLECTION), limit(MAX_COLLECTION_DOCS))),
+      getDocs(query(collection(firestoreDb, USERS_COLLECTION), limit(MAX_USERS_DOCS))),
+      getDocs(
+        query(
+          collection(firestoreDb, REPORTS_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_REPORTS_DOCS)
+        )
+      ).catch(() =>
+        getDocs(query(collection(firestoreDb, REPORTS_COLLECTION), limit(MAX_REPORTS_DOCS)))
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, TASKS_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_TASKS_DOCS)
+        )
+      ).catch(() =>
+        getDocs(query(collection(firestoreDb, TASKS_COLLECTION), limit(MAX_TASKS_DOCS)))
+      ),
       fetchTargetedNotificationsFromFirestore(recipientTokens),
-      getDocs(query(collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION), limit(MAX_COLLECTION_DOCS))),
-      getDocs(query(collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION), limit(MAX_COLLECTION_DOCS))).catch(() => null),
-      getDocs(query(collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION), limit(MAX_COLLECTION_DOCS))),
+      getDocs(
+        query(
+          collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
+          orderBy('date', 'desc'),
+          limit(MAX_SHIFT_ATTENDANCES_DOCS)
+        )
+      ).catch(() =>
+        getDocs(
+          query(
+            collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
+            limit(MAX_SHIFT_ATTENDANCES_DOCS)
+          )
+        )
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_SHIFT_HANDOVERS_DOCS)
+        )
+      ).catch(() =>
+        getDocs(
+          query(
+            collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
+            limit(MAX_SHIFT_HANDOVERS_DOCS)
+          )
+        ).catch(() => null)
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+          orderBy('date', 'desc'),
+          limit(MAX_DAILY_REPORTS_DOCS)
+        )
+      ).catch(() =>
+        getDocs(
+          query(
+            collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+            limit(MAX_DAILY_REPORTS_DOCS)
+          )
+        )
+      ),
       getDocs(
         query(
           collection(firestoreDb, MEDICAL_CASES_COLLECTION),
           orderBy('createdAt', 'desc'),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_MEDICAL_CASES_DOCS)
         )
       ).catch(() =>
         getDocs(
           query(
             collection(firestoreDb, MEDICAL_CASES_COLLECTION),
-            limit(MAX_COLLECTION_DOCS)
+            limit(MAX_MEDICAL_CASES_DOCS)
           )
         )
       ),
@@ -1919,13 +2367,27 @@ export async function loadStateFromFirestore(
         query(
           collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
           orderBy('issuedAt', 'desc'),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_PERFORMANCE_ALERTS_DOCS)
         )
       ).catch(() =>
         getDocs(
           query(
             collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-            limit(MAX_COLLECTION_DOCS)
+            limit(MAX_PERFORMANCE_ALERTS_DOCS)
+          )
+        ).catch(() => null)
+      ),
+      getDocs(
+        query(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_ADMIN_MINUTES_DOCS)
+        )
+      ).catch(() =>
+        getDocs(
+          query(
+            collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+            limit(MAX_ADMIN_MINUTES_DOCS)
           )
         ).catch(() => null)
       ),
@@ -2023,6 +2485,14 @@ export async function loadStateFromFirestore(
           }))
           .filter((al) => !isRecordDeleted(al))
       : [];
+    const adminMinutes: AdminViolationMinute[] = adminMinutesSnap
+      ? adminMinutesSnap.docs
+          .map((d) => ({
+            ...(d.data() as AdminViolationMinute),
+            id: d.id,
+          }))
+          .filter((m) => !isRecordDeleted(m))
+      : [];
 
     recordSyncedCollection(USERS_COLLECTION, users);
     recordSyncedCollection(REPORTS_COLLECTION, reports);
@@ -2036,6 +2506,7 @@ export async function loadStateFromFirestore(
     );
     recordSyncedCollection(MEDICAL_CASES_COLLECTION, medicalCases);
     recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, performanceAlerts);
+    recordSyncedCollection(ADMIN_MINUTES_COLLECTION, adminMinutes);
 
     const hasAnyCollectionData =
       Boolean(settingsData?.seeded) ||
@@ -2048,7 +2519,8 @@ export async function loadStateFromFirestore(
       shiftHandovers.length > 0 ||
       supervisorDailyReports.length > 0 ||
       medicalCases.length > 0 ||
-      performanceAlerts.length > 0;
+      performanceAlerts.length > 0 ||
+      adminMinutes.length > 0;
 
     if (!hasAnyCollectionData) {
       if (appStateData && typeof appStateData === 'object') {
@@ -2083,6 +2555,7 @@ export async function loadStateFromFirestore(
       supervisorDailyReports,
       medicalCases,
       performanceAlerts,
+      adminMinutes,
     });
 
     // If legacy system/app_state still holds operational history, merge non-deleted, non-user records ONLY —
@@ -2290,6 +2763,10 @@ export async function saveStateToFirestore(
           ...(sanitized.performanceAlerts || []).map((al) => ({
             path: [PERFORMANCE_ALERTS_COLLECTION, al.id] as [string, string],
             data: stripUndefinedDeep(al) as unknown as Record<string, unknown>,
+          })),
+          ...(sanitized.adminMinutes || []).map((m) => ({
+            path: [ADMIN_MINUTES_COLLECTION, m.id] as [string, string],
+            data: stripUndefinedDeep(m) as unknown as Record<string, unknown>,
           })),
         ];
 
@@ -2655,6 +3132,17 @@ export async function saveShiftAttendanceToFirestore(
     updatedAt: nowIso,
   });
   const docRef = doc(firestoreDb, SHIFT_ATTENDANCES_COLLECTION, cleanRecord.id);
+  unmarkRecordIdsDeletedLocally(getShiftAttendanceIdVariants(cleanRecord.id));
+
+  if (isBrowserOffline()) {
+    OfflineQueueService.enqueue(
+      'update',
+      SHIFT_ATTENDANCES_COLLECTION,
+      cleanRecord as unknown as Record<string, unknown>,
+      cleanRecord.id
+    );
+    return { ok: true, mode: 'offline', queuedOffline: true };
+  }
 
   try {
     const committed = await withWriteTimeout(
@@ -2718,6 +3206,7 @@ export async function saveShiftAttendanceToFirestore(
       committed.id,
       committed as unknown as Record<string, unknown>
     );
+    void clearStaleShiftAttendanceTombstonesInFirestore([committed.id]);
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
@@ -2726,6 +3215,15 @@ export async function saveShiftAttendanceToFirestore(
     }
     if (isPermissionDeniedError(err) && fallbackFullState) {
       return await saveLegacyAppStateDoc(fallbackFullState, updatedByUserId);
+    }
+    if (!isPermissionDeniedError(err) && isTransientOfflineOrNetworkError(err)) {
+      OfflineQueueService.enqueue(
+        'update',
+        SHIFT_ATTENDANCES_COLLECTION,
+        cleanRecord as unknown as Record<string, unknown>,
+        cleanRecord.id
+      );
+      return { ok: true, mode: 'offline', queuedOffline: true };
     }
     return handleWriteError(err);
   }
@@ -2742,6 +3240,7 @@ export async function updateShiftAttendanceLockInFirestore(
     managerApprovedAt?: string;
     managerApprovedBy?: string;
     managerApprovedById?: string;
+    unlockedById?: string;
     unlockedByName?: string;
     unlockedAt?: string;
     updatedAt: string;
@@ -2765,6 +3264,7 @@ export async function updateReportLockInFirestore(
   reportId: string,
   patch: {
     locked: boolean;
+    unlockedById?: string;
     unlockedByName?: string;
     unlockedAt?: string;
     updatedAt: string;
@@ -2788,6 +3288,7 @@ export async function updateDailyReportLockInFirestore(
   reportId: string,
   patch: {
     locked: boolean;
+    unlockedById?: string;
     unlockedByName?: string;
     unlockedAt?: string;
     updatedAt: string;
@@ -3183,6 +3684,7 @@ export async function updateShiftAttendanceInFirestore(
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   try {
+    unmarkRecordIdsDeletedLocally(getShiftAttendanceIdVariants(record.id));
     const filteredEntries = (record.entries || []).filter(
       (entry) => !isAttendanceExcludedEntry(entry)
     );
@@ -3193,6 +3695,7 @@ export async function updateShiftAttendanceInFirestore(
       updatedAt: new Date().toISOString(),
     }) as unknown as Record<string, unknown>;
     await commitSingleUpdate(SHIFT_ATTENDANCES_COLLECTION, record.id, clean);
+    void clearStaleShiftAttendanceTombstonesInFirestore([record.id]);
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
@@ -3206,7 +3709,17 @@ export async function deleteShiftAttendanceFromFirestore(
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   try {
-    await commitSingleDelete(SHIFT_ATTENDANCES_COLLECTION, recordId, extraIdentifiers);
+    const expandedIds = Array.from(
+      new Set([
+        ...getShiftAttendanceIdVariants(recordId),
+        ...extraIdentifiers.flatMap((id) => getShiftAttendanceIdVariants(id)),
+      ])
+    ).filter((id) => id !== recordId);
+    await commitSingleDelete(
+      SHIFT_ATTENDANCES_COLLECTION,
+      recordId,
+      expandedIds
+    );
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
@@ -3346,11 +3859,11 @@ export function subscribeToMedicalCases(
       ? query(
           collection(firestoreDb, MEDICAL_CASES_COLLECTION),
           orderBy('createdAt', 'desc'),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_MEDICAL_CASES_DOCS)
         )
       : query(
           collection(firestoreDb, MEDICAL_CASES_COLLECTION),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_MEDICAL_CASES_DOCS)
         );
 
     activeUnsub = onSnapshot(
@@ -3373,6 +3886,11 @@ export function subscribeToMedicalCases(
         if (stopped) return;
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, MEDICAL_CASES_COLLECTION);
           onError?.(err);
           return;
         }
@@ -3473,6 +3991,13 @@ export function subscribeToNotifications(
           onError?.(err);
           return;
         }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, NOTIFICATIONS_COLLECTION);
+          targetedReady = true;
+          emitMerged();
+          onError?.(err);
+          return;
+        }
         if (useOrdered) {
           targetedUnsub?.();
           attachTargeted(false);
@@ -3491,12 +4016,12 @@ export function subscribeToNotifications(
           collection(firestoreDb, NOTIFICATIONS_COLLECTION),
           where('isGlobalEmergency', '==', true),
           orderBy('createdAt', 'desc'),
-          limit(MAX_NOTIFICATIONS_DOCS)
+          limit(MAX_EMERGENCY_NOTIFICATIONS_DOCS)
         )
       : query(
           collection(firestoreDb, NOTIFICATIONS_COLLECTION),
           where('isGlobalEmergency', '==', true),
-          limit(MAX_NOTIFICATIONS_DOCS)
+          limit(MAX_EMERGENCY_NOTIFICATIONS_DOCS)
         );
 
     emergencyUnsub = onSnapshot(
@@ -3516,6 +4041,13 @@ export function subscribeToNotifications(
         if (stopped) return;
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, NOTIFICATIONS_COLLECTION);
+          emergencyReady = true;
+          emitMerged();
           onError?.(err);
           return;
         }
@@ -3558,11 +4090,11 @@ export function subscribeToTasks(
       ? query(
           collection(firestoreDb, TASKS_COLLECTION),
           orderBy('createdAt', 'desc'),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_TASKS_DOCS)
         )
       : query(
           collection(firestoreDb, TASKS_COLLECTION),
-          limit(MAX_COLLECTION_DOCS)
+          limit(MAX_TASKS_DOCS)
         );
 
     activeUnsub = onSnapshot(
@@ -3583,13 +4115,20 @@ export function subscribeToTasks(
       },
       (err) => {
         if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, TASKS_COLLECTION);
+          onError?.(err);
+          return;
+        }
         if (useOrdered) {
           activeUnsub?.();
           attach(false);
           return;
-        }
-        if (isQuotaExceededError(err)) {
-          setWriteQuotaExhausted(true);
         }
         onError?.(err);
       }
@@ -3612,103 +4151,240 @@ export function subscribeToShiftHandovers(
   onUpdate: (handovers: ShiftHandoverRecord[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const q = query(
-    collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
-    limit(MAX_COLLECTION_DOCS)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const raw: ShiftHandoverRecord[] = snap.docs
-        .map((d) => ({
-          ...(d.data() as ShiftHandoverRecord),
-          id: d.id,
-        }))
-        .filter((h) => !isRecordDeleted(h));
-      const sanitized = sanitizeShiftHandovers(raw).sort(
-        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
-      );
-      recordSyncedCollection(SHIFT_HANDOVERS_COLLECTION, sanitized);
-      onUpdate(sanitized);
-    },
-    (err) => {
-      if (isQuotaExceededError(err)) {
-        setWriteQuotaExhausted(true);
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_SHIFT_HANDOVERS_DOCS)
+        )
+      : query(
+          collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
+          limit(MAX_SHIFT_HANDOVERS_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw: ShiftHandoverRecord[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as ShiftHandoverRecord),
+            id: d.id,
+          }))
+          .filter((h) => !isRecordDeleted(h));
+        const sanitized = sanitizeShiftHandovers(raw).sort(
+          (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+        );
+        recordSyncedCollection(SHIFT_HANDOVERS_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, SHIFT_HANDOVERS_COLLECTION);
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
       }
-      onError?.(err);
-    }
-  );
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
 }
 
 /**
  * Quota-safe bounded real-time listener on Cloud Firestore `reports` collection
- * so inspection/report edits and deletions propagate immediately across all devices.
+ * ordered newest-first so devices only sync recent active reports & inspections.
  */
 export function subscribeToReports(
   onUpdate: (reports: HseReport[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const q = query(
-    collection(firestoreDb, REPORTS_COLLECTION),
-    limit(MAX_COLLECTION_DOCS)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const raw: HseReport[] = snap.docs
-        .map((d) => ({
-          ...(d.data() as HseReport),
-          id: d.id,
-        }))
-        .filter((r) => !isRecordDeleted(r));
-      const sanitized = sanitizeReports(raw, []).sort(
-        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
-      );
-      recordSyncedCollection(REPORTS_COLLECTION, sanitized);
-      onUpdate(sanitized);
-    },
-    (err) => {
-      if (isQuotaExceededError(err)) {
-        setWriteQuotaExhausted(true);
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, REPORTS_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_REPORTS_DOCS)
+        )
+      : query(
+          collection(firestoreDb, REPORTS_COLLECTION),
+          limit(MAX_REPORTS_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw: HseReport[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as HseReport),
+            id: d.id,
+          }))
+          .filter((r) => !isRecordDeleted(r));
+        const sanitized = sanitizeReports(raw, []).sort(
+          (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+        );
+        recordSyncedCollection(REPORTS_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, REPORTS_COLLECTION);
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
       }
-      onError?.(err);
-    }
-  );
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
 }
 
 /**
- * Quota-safe bounded real-time listener on Cloud Firestore `shift_attendances` collection.
+ * Quota-safe bounded real-time listener on Cloud Firestore `shift_attendances` collection
+ * ordered newest-first by operational date (~15 days × 3 shifts).
  */
 export function subscribeToShiftAttendances(
   onUpdate: (records: ShiftAttendanceRecord[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const q = query(
-    collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
-    limit(MAX_COLLECTION_DOCS)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const raw: ShiftAttendanceRecord[] = snap.docs
-        .map((d) => ({
-          ...(d.data() as ShiftAttendanceRecord),
-          id: d.id,
-        }))
-        .filter((s) => !isRecordDeleted(s));
-      const sanitized = sanitizeShiftAttendances(raw).sort(
-        (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
-      );
-      recordSyncedCollection(SHIFT_ATTENDANCES_COLLECTION, sanitized);
-      onUpdate(sanitized);
-    },
-    (err) => {
-      if (isQuotaExceededError(err)) {
-        setWriteQuotaExhausted(true);
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
+          orderBy('date', 'desc'),
+          limit(MAX_SHIFT_ATTENDANCES_DOCS)
+        )
+      : query(
+          collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
+          limit(MAX_SHIFT_ATTENDANCES_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw: ShiftAttendanceRecord[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as ShiftAttendanceRecord),
+            id: d.id,
+          }))
+          .filter((s) => !isRecordDeleted(s));
+        const sanitized = sanitizeShiftAttendances(raw).sort(
+          (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
+        );
+        recordSyncedCollection(SHIFT_ATTENDANCES_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, SHIFT_ATTENDANCES_COLLECTION);
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
       }
-      onError?.(err);
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
+}
+
+/**
+ * One-time quota-safe reader for `supervisor_daily_reports` (replaces permanent onSnapshot).
+ */
+export async function loadSupervisorDailyReportsFromFirestore(): Promise<
+  SupervisorDailyReport[]
+> {
+  try {
+    let snap;
+    try {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+          orderBy('date', 'desc'),
+          limit(MAX_DAILY_REPORTS_DOCS)
+        )
+      );
+    } catch {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+          limit(MAX_DAILY_REPORTS_DOCS)
+        )
+      );
     }
-  );
+    const raw: SupervisorDailyReport[] = snap.docs
+      .map((d) => ({
+        ...(d.data() as SupervisorDailyReport),
+        id: d.id,
+      }))
+      .filter((dr) => !isRecordDeleted(dr));
+    const sanitized = sanitizeSupervisorDailyReports(raw).sort(
+      (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
+    );
+    recordSyncedCollection(SUPERVISOR_DAILY_REPORTS_COLLECTION, sanitized);
+    return sanitized;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    return [];
+  }
 }
 
 /**
@@ -3720,7 +4396,8 @@ export function subscribeToSupervisorDailyReports(
 ): () => void {
   const q = query(
     collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
-    limit(MAX_COLLECTION_DOCS)
+    orderBy('date', 'desc'),
+    limit(MAX_DAILY_REPORTS_DOCS)
   );
   return onSnapshot(
     q,
@@ -3770,62 +4447,7 @@ export function subscribeToSystemSettings(
         onUpdate({});
         return;
       }
-      const data = snap.data() as DocumentData;
-      if (Array.isArray(data.deletedRecordIds) && data.deletedRecordIds.length > 0) {
-        markRecordIdsDeleted(
-          data.deletedRecordIds.map((x: unknown) => String(x || ''))
-        );
-      }
-      const remoteDeletedDailyDates = extractRemoteDeletedDailyDates(data);
-      if (remoteDeletedDailyDates) {
-        syncRemoteDeletedDailyReportDates(remoteDeletedDailyDates);
-      }
-      const next: {
-        hotelAreas?: HotelAreaOption[];
-        floors?: string[];
-        deletedDailyReportDates?: string[];
-        reportBuilderConfig?: ReportBuilderConfig;
-        inspectionTemplatesConfig?: InspectionTemplatesConfig;
-        medicalCaseTypesConfig?: MedicalCaseTypesConfig;
-        autoTaskConfig?: AutoTaskConfig;
-      } = {};
-      if (Array.isArray(data.hotelAreas) && data.hotelAreas.length > 0) {
-        next.hotelAreas = sanitizeHotelAreas(data.hotelAreas);
-      }
-      if (Array.isArray(data.floors) && data.floors.length > 0) {
-        next.floors = data.floors.map((f: unknown) => String(f)).filter(Boolean);
-      }
-      if (remoteDeletedDailyDates) {
-        next.deletedDailyReportDates = remoteDeletedDailyDates;
-      }
-      if (data.reportBuilderConfig || Array.isArray(data.dailyChecklistItems)) {
-        const sanitizedConfig = sanitizeReportBuilderConfig(
-          data.reportBuilderConfig,
-          data.dailyChecklistItems
-        );
-        saveCachedReportBuilderConfig(sanitizedConfig);
-        next.reportBuilderConfig = sanitizedConfig;
-      }
-      if (data.inspectionTemplatesConfig) {
-        const sanitizedInspections = sanitizeInspectionTemplatesConfig(
-          data.inspectionTemplatesConfig
-        );
-        saveCachedInspectionTemplatesConfig(sanitizedInspections);
-        next.inspectionTemplatesConfig = sanitizedInspections;
-      }
-      if (data.medicalCaseTypesConfig) {
-        const sanitizedMedicalTypes = sanitizeMedicalCaseTypesConfig(
-          data.medicalCaseTypesConfig
-        );
-        saveCachedMedicalCaseTypesConfig(sanitizedMedicalTypes);
-        next.medicalCaseTypesConfig = sanitizedMedicalTypes;
-      }
-      if (data.autoTaskConfig) {
-        const sanitizedAutoTask = sanitizeAutoTaskConfig(data.autoTaskConfig);
-        saveCachedAutoTaskConfig(sanitizedAutoTask);
-        next.autoTaskConfig = sanitizedAutoTask;
-      }
-      onUpdate(next);
+      onUpdate(parseSystemSettingsDoc(snap.data() as DocumentData));
     },
     (err) => {
       if (isQuotaExceededError(err)) {
@@ -3834,6 +4456,96 @@ export function subscribeToSystemSettings(
       onError?.(err);
     }
   );
+}
+
+function parseSystemSettingsDoc(data: DocumentData): {
+  hotelAreas?: HotelAreaOption[];
+  floors?: string[];
+  deletedDailyReportDates?: string[];
+  reportBuilderConfig?: ReportBuilderConfig;
+  inspectionTemplatesConfig?: InspectionTemplatesConfig;
+  medicalCaseTypesConfig?: MedicalCaseTypesConfig;
+  autoTaskConfig?: AutoTaskConfig;
+} {
+  if (Array.isArray(data.deletedRecordIds) && data.deletedRecordIds.length > 0) {
+    markRecordIdsDeleted(
+      data.deletedRecordIds.map((x: unknown) => String(x || ''))
+    );
+  }
+  const remoteDeletedDailyDates = extractRemoteDeletedDailyDates(data);
+  if (remoteDeletedDailyDates) {
+    syncRemoteDeletedDailyReportDates(remoteDeletedDailyDates);
+  }
+  const next: {
+    hotelAreas?: HotelAreaOption[];
+    floors?: string[];
+    deletedDailyReportDates?: string[];
+    reportBuilderConfig?: ReportBuilderConfig;
+    inspectionTemplatesConfig?: InspectionTemplatesConfig;
+    medicalCaseTypesConfig?: MedicalCaseTypesConfig;
+    autoTaskConfig?: AutoTaskConfig;
+  } = {};
+  if (Array.isArray(data.hotelAreas) && data.hotelAreas.length > 0) {
+    next.hotelAreas = sanitizeHotelAreas(data.hotelAreas);
+  }
+  if (Array.isArray(data.floors) && data.floors.length > 0) {
+    next.floors = data.floors.map((f: unknown) => String(f)).filter(Boolean);
+  }
+  if (remoteDeletedDailyDates) {
+    next.deletedDailyReportDates = remoteDeletedDailyDates;
+  }
+  if (data.reportBuilderConfig || Array.isArray(data.dailyChecklistItems)) {
+    const sanitizedConfig = sanitizeReportBuilderConfig(
+      data.reportBuilderConfig,
+      data.dailyChecklistItems
+    );
+    saveCachedReportBuilderConfig(sanitizedConfig);
+    next.reportBuilderConfig = sanitizedConfig;
+  }
+  if (data.inspectionTemplatesConfig) {
+    const sanitizedInspections = sanitizeInspectionTemplatesConfig(
+      data.inspectionTemplatesConfig
+    );
+    saveCachedInspectionTemplatesConfig(sanitizedInspections);
+    next.inspectionTemplatesConfig = sanitizedInspections;
+  }
+  if (data.medicalCaseTypesConfig) {
+    const sanitizedMedicalTypes = sanitizeMedicalCaseTypesConfig(
+      data.medicalCaseTypesConfig
+    );
+    saveCachedMedicalCaseTypesConfig(sanitizedMedicalTypes);
+    next.medicalCaseTypesConfig = sanitizedMedicalTypes;
+  }
+  if (data.autoTaskConfig) {
+    const sanitizedAutoTask = sanitizeAutoTaskConfig(data.autoTaskConfig);
+    saveCachedAutoTaskConfig(sanitizedAutoTask);
+    next.autoTaskConfig = sanitizedAutoTask;
+  }
+  return next;
+}
+
+/**
+ * One-time quota-safe reader for `/system/settings` (replaces permanent onSnapshot).
+ */
+export async function loadSystemSettingsFromFirestore(): Promise<{
+  hotelAreas?: HotelAreaOption[];
+  floors?: string[];
+  deletedDailyReportDates?: string[];
+  reportBuilderConfig?: ReportBuilderConfig;
+  inspectionTemplatesConfig?: InspectionTemplatesConfig;
+  medicalCaseTypesConfig?: MedicalCaseTypesConfig;
+  autoTaskConfig?: AutoTaskConfig;
+}> {
+  try {
+    const snap = await getDoc(doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC));
+    if (!snap.exists()) return {};
+    return parseSystemSettingsDoc(snap.data() as DocumentData);
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    return {};
+  }
 }
 
 /**
@@ -3879,6 +4591,7 @@ export async function recordAutoLoginCheckInToFirestore(params: {
 
   const canonicalDocId = params.docId;
   const legacyHyphenDocId = `ATT-${params.date}-${params.shift}`;
+  unmarkRecordIdsDeletedLocally([canonicalDocId, legacyHyphenDocId]);
   const targetDocRef = doc(
     firestoreDb,
     SHIFT_ATTENDANCES_COLLECTION,
@@ -4019,6 +4732,10 @@ export async function recordAutoLoginCheckInToFirestore(params: {
       txOutcome.record.id,
       txOutcome.record as unknown as Record<string, unknown>
     );
+    void clearStaleShiftAttendanceTombstonesInFirestore([
+      canonicalDocId,
+      legacyHyphenDocId,
+    ]);
     activeStorageMode = 'collections';
     return {
       result: { ok: true, mode: 'collections' },
@@ -4165,8 +4882,13 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
     return { result: quotaBlockedResult() };
   }
 
-  const fromDocId = `ATT-${params.date}-${params.fromShift}`;
-  const toDocId = `ATT-${params.date}-${params.toShift}`;
+  const compactDate = String(params.date || '').trim().replace(/-/g, '');
+  const fromDocId = `ATT-${compactDate}-${params.fromShift}`;
+  const toDocId = `ATT-${compactDate}-${params.toShift}`;
+  unmarkRecordIdsDeletedLocally([
+    ...getShiftAttendanceIdVariants(fromDocId),
+    ...getShiftAttendanceIdVariants(toDocId),
+  ]);
   const fromRef = doc(firestoreDb, SHIFT_ATTENDANCES_COLLECTION, fromDocId);
   const toRef = doc(firestoreDb, SHIFT_ATTENDANCES_COLLECTION, toDocId);
   const nowIso = new Date().toISOString();
@@ -4317,6 +5039,47 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
  * Real-time listener on `/performance_alerts` so Manager-issued disciplinary notices,
  * automated monthly non-compliance alerts, and employee acknowledgements sync instantaneously.
  */
+/**
+ * One-time quota-safe reader for `/performance_alerts` (replaces permanent onSnapshot).
+ */
+export async function loadPerformanceAlertsFromFirestore(): Promise<
+  PerformanceAlert[]
+> {
+  try {
+    let snap;
+    try {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          orderBy('issuedAt', 'desc'),
+          limit(MAX_PERFORMANCE_ALERTS_DOCS)
+        )
+      );
+    } catch {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          limit(MAX_PERFORMANCE_ALERTS_DOCS)
+        )
+      );
+    }
+    const raw = snap.docs
+      .map((d) => ({
+        ...(d.data() as PerformanceAlert),
+        id: d.id,
+      }))
+      .filter((al) => !isRecordDeleted(al));
+    const sanitized = sanitizePerformanceAlerts(raw);
+    recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, sanitized);
+    return sanitized;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    return [];
+  }
+}
+
 export function subscribeToPerformanceAlerts(
   onUpdate: (alerts: PerformanceAlert[]) => void,
   onError?: (err: unknown) => void
@@ -4324,7 +5087,7 @@ export function subscribeToPerformanceAlerts(
   const q = query(
     collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
     orderBy('issuedAt', 'desc'),
-    limit(MAX_COLLECTION_DOCS)
+    limit(MAX_PERFORMANCE_ALERTS_DOCS)
   );
   return onSnapshot(
     q,
@@ -4417,10 +5180,229 @@ export async function deletePerformanceAlertFromFirestore(
 }
 
 /**
+ * Loads Administrative Violation Minutes from `/admin_minutes`.
+ */
+export async function loadAdminMinutesFromFirestore(): Promise<
+  AdminViolationMinute[]
+> {
+  try {
+    let snap;
+    try {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_ADMIN_MINUTES_DOCS)
+        )
+      );
+    } catch {
+      snap = await getDocs(
+        query(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          limit(MAX_ADMIN_MINUTES_DOCS)
+        )
+      );
+    }
+    const raw = snap.docs
+      .map((d) => ({
+        ...(d.data() as AdminViolationMinute),
+        id: d.id,
+      }))
+      .filter((m) => !isRecordDeleted(m));
+    const sanitized = sanitizeAdminMinutes(raw);
+    recordSyncedCollection(ADMIN_MINUTES_COLLECTION, sanitized);
+    return sanitized;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    return [];
+  }
+}
+
+async function prepareAdminMinuteMedia(
+  minute: AdminViolationMinute
+): Promise<AdminViolationMinute> {
+  const next = { ...minute };
+  if (next.employeeSignature && !isStorageDownloadUrl(next.employeeSignature)) {
+    next.employeeSignature = await uploadImageToStorage(
+      next.employeeSignature,
+      `admin_minutes/${minute.id}/employee_signature`,
+      true
+    );
+  }
+  if (next.supervisorSignature && !isStorageDownloadUrl(next.supervisorSignature)) {
+    next.supervisorSignature = await uploadImageToStorage(
+      next.supervisorSignature,
+      `admin_minutes/${minute.id}/supervisor_signature`,
+      true
+    );
+  }
+  if (next.managerSignature && !isStorageDownloadUrl(next.managerSignature)) {
+    next.managerSignature = await uploadImageToStorage(
+      next.managerSignature,
+      `admin_minutes/${minute.id}/manager_signature`,
+      true
+    );
+  }
+  return next;
+}
+
+/**
+ * Creates or updates an Administrative Violation Minute in `/admin_minutes/{minuteId}`.
+ */
+export async function saveAdminMinuteToFirestore(
+  minute: AdminViolationMinute
+): Promise<FirestoreWriteResult> {
+  if (writeQuotaExhausted) return quotaBlockedResult();
+  try {
+    const withMedia = await prepareAdminMinuteMedia(minute);
+    const clean = stripUndefinedDeep({
+      ...withMedia,
+      updatedAt: withMedia.updatedAt || new Date().toISOString(),
+    });
+    await commitSingleSet(
+      ADMIN_MINUTES_COLLECTION,
+      clean.id,
+      clean as unknown as Record<string, unknown>
+    );
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    console.warn('Failed to save admin minute to Firestore:', err);
+    return handleWriteError(err);
+  }
+}
+
+/**
+ * Soft-voids an approved Administrative Violation Minute (`سجل ملغى`) instead of hard deletion.
+ * Restricted strictly to Safety Manager (`3569`) and Technical Support (`0000`) after server-side PIN verification.
+ */
+export async function voidAdminMinuteInFirestore(params: {
+  minuteId: string;
+  cancelledById: string;
+  cancelledByName: string;
+  cancellationReason: string;
+  cancelledAt: string;
+}): Promise<FirestoreWriteResult> {
+  if (writeQuotaExhausted) return quotaBlockedResult();
+  try {
+    const patch = stripUndefinedDeep({
+      status: 'cancelled' as WorkflowStatus,
+      approvalStage: 'cancelled',
+      locked: true,
+      cancelledAt: params.cancelledAt,
+      cancelledById: params.cancelledById,
+      cancelledByName: params.cancelledByName,
+      cancellationReason: params.cancellationReason,
+      updatedAt: params.cancelledAt,
+    });
+    await commitSingleUpdate(ADMIN_MINUTES_COLLECTION, params.minuteId, patch);
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    console.warn('Failed to void admin minute in Firestore:', err);
+    return handleWriteError(err);
+  }
+}
+
+/**
+ * Soft-voids an approved HSE Report (`سجل ملغى`) in `/reports/{reportId}`.
+ * Preserves the audit trail in the Archive while excluding it from performance and KPI metrics.
+ */
+export async function voidReportInFirestore(params: {
+  reportId: string;
+  cancelledById: string;
+  cancelledByName: string;
+  cancellationReason: string;
+  cancelledAt: string;
+}): Promise<FirestoreWriteResult> {
+  if (writeQuotaExhausted) return quotaBlockedResult();
+  try {
+    const patch = stripUndefinedDeep({
+      status: 'cancelled' as WorkflowStatus,
+      locked: true,
+      cancelledAt: params.cancelledAt,
+      cancelledById: params.cancelledById,
+      cancelledByName: params.cancelledByName,
+      cancellationReason: params.cancellationReason,
+      updatedAt: params.cancelledAt,
+    });
+    await commitSingleUpdate(REPORTS_COLLECTION, params.reportId, patch);
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    console.warn('Failed to void report in Firestore:', err);
+    return handleWriteError(err);
+  }
+}
+
+/**
+ * Soft-voids an approved Supervisor Daily Report (`سجل ملغى`) in `/supervisor_daily_reports/{reportId}`.
+ */
+export async function voidSupervisorDailyReportInFirestore(params: {
+  reportId: string;
+  cancelledById: string;
+  cancelledByName: string;
+  cancellationReason: string;
+  cancelledAt: string;
+}): Promise<FirestoreWriteResult> {
+  if (writeQuotaExhausted) return quotaBlockedResult();
+  try {
+    const patch = stripUndefinedDeep({
+      status: 'cancelled' as WorkflowStatus,
+      locked: true,
+      cancelledAt: params.cancelledAt,
+      cancelledById: params.cancelledById,
+      cancelledByName: params.cancelledByName,
+      cancellationReason: params.cancellationReason,
+      updatedAt: params.cancelledAt,
+    });
+    await commitSingleUpdate(
+      SUPERVISOR_DAILY_REPORTS_COLLECTION,
+      params.reportId,
+      patch
+    );
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    console.warn('Failed to void supervisor daily report in Firestore:', err);
+    return handleWriteError(err);
+  }
+}
+
+/**
  * Dedicated real-time listener on `/system/daily_inspection_axes` so changes made
  * exclusively by Technical Support (`0000`) propagate live to all staff & supervisors.
  * Auto-initializes with the 8 default axes if the document is missing or empty.
  */
+/**
+ * One-time quota-safe reader for `/system/daily_inspection_axes` (replaces permanent onSnapshot).
+ */
+export async function loadDailyInspectionAxesFromFirestore(): Promise<
+  DailyInspectionAxis[]
+> {
+  const defaults = DEFAULT_DAILY_INSPECTION_AXES.map((a, idx) => ({
+    ...a,
+    order: idx,
+  }));
+  try {
+    const snap = await getDoc(
+      doc(firestoreDb, SYSTEM_COLLECTION, DAILY_AXES_DOC)
+    );
+    const data = snap.exists() ? (snap.data() as DocumentData) : null;
+    if (data && Array.isArray(data.axes) && data.axes.length > 0) {
+      return sanitizeDailyInspectionAxes(data.axes);
+    }
+    return defaults;
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    return defaults;
+  }
+}
+
 export function subscribeToDailyInspectionAxes(
   onUpdate: (axes: DailyInspectionAxis[]) => void,
   onError?: (err: unknown) => void
@@ -5246,6 +6228,7 @@ export async function factoryResetAllCloudAndLocalData(
       SUPERVISOR_DAILY_REPORTS_COLLECTION,
       MEDICAL_CASES_COLLECTION,
       PERFORMANCE_ALERTS_COLLECTION,
+      ADMIN_MINUTES_COLLECTION,
     ];
     for (const colName of operationalCollections) {
       await deleteAllDocsInCollection(colName, undefined, false);
@@ -5622,7 +6605,7 @@ export async function purgeArchivedRecordsFromFirestore(options: {
   try {
     for (const col of targetCollections) {
       const snap = await getDocs(
-        query(collection(firestoreDb, col.name), limit(MAX_COLLECTION_DOCS))
+        query(collection(firestoreDb, col.name), limit(MAX_ARCHIVE_SCAN_DOCS))
       );
       const matchingDocs = snap.docs.filter((d) =>
         shouldPurgeArchivedDoc(d.data(), options.scope, options.monthKey, cutoffMs)
@@ -5769,56 +6752,12 @@ export async function allocateSequentialReferenceId(
     readLocalSeqCounter(counterKey)
   );
 
-  if (writeQuotaExhausted) {
-    const nextSeq = localMax + 1;
-    writeLocalSeqCounter(counterKey, nextSeq);
-    return `${counterKey}-${String(nextSeq).padStart(4, '0')}`;
-  }
-
-  const settingsRef = doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC);
-
-  try {
-    const nextSeq = await withWriteTimeout(
-      runTransaction(firestoreDb, async (tx) => {
-        const snap = await tx.get(settingsRef);
-        const data = snap.exists() ? (snap.data() as DocumentData) : {};
-        const counters =
-          data.referenceCounters && typeof data.referenceCounters === 'object'
-            ? (data.referenceCounters as Record<string, unknown>)
-            : {};
-        const cloudCurrent = Number(counters[counterKey]);
-        const safeCloud =
-          Number.isFinite(cloudCurrent) && cloudCurrent > 0
-            ? Math.floor(cloudCurrent)
-            : 0;
-        const allocated = Math.max(safeCloud, localMax) + 1;
-
-        tx.set(
-          settingsRef,
-          {
-            referenceCounters: {
-              ...counters,
-              [counterKey]: allocated,
-            },
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-        return allocated;
-      }),
-      5000
-    );
-
-    writeLocalSeqCounter(counterKey, nextSeq);
-    return `${counterKey}-${String(nextSeq).padStart(4, '0')}`;
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      setWriteQuotaExhausted(true);
-    }
-    const nextSeq = localMax + 1;
-    writeLocalSeqCounter(counterKey, nextSeq);
-    return `${counterKey}-${String(nextSeq).padStart(4, '0')}`;
-  }
+  // Instant (<1ms) sequential ID allocation from live-synced records + local counter.
+  // Eliminates the 2-5s blocking Firestore runTransaction delay on mobile networks
+  // and saves 1 read + 1 write unit per submitted report/task/inspection.
+  const nextSeq = localMax + 1;
+  writeLocalSeqCounter(counterKey, nextSeq);
+  return `${counterKey}-${String(nextSeq).padStart(4, '0')}`;
 }
 
 const MONTHLY_ARCHIVE_PURGE_LOGS_KEY = 'pullman_hse_monthly_archive_purge_logs';
@@ -6009,9 +6948,12 @@ export async function batchPurgeMonthlyArchiveInFirestore(
           monthlyArchivePurgeLogs: stripUndefinedDeep(nextLogs),
           updatedAt: new Date().toISOString(),
         };
-        if (allDeletedTokens.length > 0) {
+        const nonReusableDeletedTokens = allDeletedTokens.filter(
+          (tok) => !isDeterministicShiftAttendanceId(tok)
+        );
+        if (nonReusableDeletedTokens.length > 0) {
           settingsPatch.deletedRecordIds = arrayUnion(
-            ...allDeletedTokens.slice(0, 350)
+            ...nonReusableDeletedTokens.slice(0, 350)
           );
         }
         if (cleanDailyDates.length > 0) {

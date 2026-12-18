@@ -1,6 +1,7 @@
 import { getLocalizedUserName } from '../i18n';
 import {
   isSupervisorTier,
+  type AdminViolationMinute,
   type HseReport,
   type HseTask,
   type Language,
@@ -141,11 +142,14 @@ export interface EmployeeMonthlyEvaluation {
   hasAttendanceData: boolean;
   baseComplianceScore: number;
   alertPenaltyPoints: number;
+  adminMinutePenaltyPoints: number;
+  disciplineIndex: number;
   finalComplianceScore: number;
   isNonCompliant: boolean;
   nonComplianceReasonsAr: string[];
   nonComplianceReasonsEn: string[];
   alertsInMonth: PerformanceAlert[];
+  adminMinutesInMonth: AdminViolationMinute[];
   unacknowledgedAlertsCount: number;
   autoCandidate: AutoNonComplianceCandidate | null;
 }
@@ -189,6 +193,7 @@ export function evaluateEmployeeMonthlyPerformance(params: {
   monthKey: string;
   lang: Language;
   reports: HseReport[];
+  adminMinutes?: AdminViolationMinute[];
   tasks: HseTask[];
   shiftAttendances: ShiftAttendanceRecord[];
   shiftHandovers: ShiftHandoverRecord[];
@@ -200,6 +205,7 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     monthKey,
     lang,
     reports,
+    adminMinutes = [],
     tasks,
     shiftAttendances,
     shiftHandovers,
@@ -212,13 +218,23 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     ? 'supervisor'
     : 'officer';
 
-  // Filter operational period records
-  const monthReports = reports.filter((r) => isDateInMonth(r.createdAt, monthKey));
-  const monthTasks = tasks.filter(
-    (t) => isDateInMonth(t.createdAt, monthKey) || isDateInMonth(t.dueDate, monthKey)
+  // Filter operational period records — strictly EXCLUDE voided ('cancelled') records so they never impact performance
+  const monthReports = reports.filter(
+    (r) =>
+      r.status !== 'cancelled' &&
+      !r.cancelledAt &&
+      isDateInMonth(r.createdAt, monthKey)
   );
-  const monthDailyReports = supervisorDailyReports.filter((d) =>
-    isDateInMonth(d.date || d.submittedAt, monthKey)
+  const monthTasks = tasks.filter(
+    (t) =>
+      t.status !== 'cancelled' &&
+      (isDateInMonth(t.createdAt, monthKey) || isDateInMonth(t.dueDate, monthKey))
+  );
+  const monthDailyReports = supervisorDailyReports.filter(
+    (d) =>
+      d.status !== 'cancelled' &&
+      !d.cancelledAt &&
+      isDateInMonth(d.date || d.submittedAt, monthKey)
   );
   const monthAttendances = (shiftAttendances || []).filter((a) =>
     isDateInMonth(a.date, monthKey)
@@ -396,6 +412,43 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     0
   );
 
+  // Approved, non-voided Administrative Violation Minutes for this employee in evaluation month
+  // Strictly EXCLUDES voided ('cancelled') minutes so they have ZERO effect on employee performance!
+  const adminMinutesInMonth = (adminMinutes || [])
+    .filter((m) => {
+      if (
+        m.status === 'cancelled' ||
+        m.approvalStage === 'cancelled' ||
+        Boolean(m.cancelledAt)
+      ) {
+        return false;
+      }
+      if (m.status !== 'approved' && m.approvalStage !== 'approved') {
+        return false;
+      }
+      const matchesUser = matchesEmployeeIdentifier(
+        [m.employeeId, m.employeeLoginId],
+        user
+      );
+      if (!matchesUser) return false;
+      return (
+        isDateInMonth(m.violationDate, monthKey) ||
+        isDateInMonth(m.managerApprovedAt || m.createdAt, monthKey)
+      );
+    })
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  const adminMinutePenaltyPoints = adminMinutesInMonth.reduce(
+    (sum, m) => sum + Math.max(0, Number(m.deductionPoints) || 0),
+    0
+  );
+
+  // Discipline index (مؤشر الانضباط): starts at 100 and automatically deducts approved administrative minute points + alerts
+  const disciplineIndex = Math.max(
+    0,
+    Math.min(100, 100 - adminMinutePenaltyPoints - alertPenaltyPoints)
+  );
+
   // Compute Fair Base Compliance Score strictly from Present Shifts, Completed Tasks, and Field Inspections/Reports
   const nonComplianceReasonsAr: string[] = [];
   const nonComplianceReasonsEn: string[] = [];
@@ -477,7 +530,13 @@ export function evaluateEmployeeMonthlyPerformance(params: {
   }
 
   const finalComplianceScore = hasAttendanceData
-    ? Math.max(0, Math.min(100, baseComplianceScore - alertPenaltyPoints))
+    ? Math.max(
+        0,
+        Math.min(
+          100,
+          baseComplianceScore - alertPenaltyPoints - adminMinutePenaltyPoints
+        )
+      )
     : 0;
 
   const isNonCompliant = hasAttendanceData && nonComplianceReasonsAr.length > 0;
@@ -540,11 +599,14 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     hasAttendanceData,
     baseComplianceScore,
     alertPenaltyPoints,
+    adminMinutePenaltyPoints,
+    disciplineIndex,
     finalComplianceScore,
     isNonCompliant,
     nonComplianceReasonsAr,
     nonComplianceReasonsEn,
     alertsInMonth,
+    adminMinutesInMonth,
     unacknowledgedAlertsCount,
     autoCandidate,
   };
@@ -555,6 +617,7 @@ export function evaluateAllEmployeesMonthlyPerformance(params: {
   monthKey: string;
   lang: Language;
   reports: HseReport[];
+  adminMinutes?: AdminViolationMinute[];
   tasks: HseTask[];
   shiftAttendances: ShiftAttendanceRecord[];
   shiftHandovers: ShiftHandoverRecord[];

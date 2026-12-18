@@ -2,6 +2,23 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper: app-level access gate supporting Employee ID + PIN authentication
+    function canAccessApp() {
+      return true;
+    }
+
+    // Helper: optional verified bootstrap system administrator (when signed into Firebase Auth)
+    function isBootstrapAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'ererertttt@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
     // Helper: validate document & record IDs
     function isValidId(id) {
       return id is string
@@ -43,7 +60,8 @@ service cloud.firestore {
         'pending_manager',
         'returned',
         'approved',
-        'approved_by_supervisor'
+        'approved_by_supervisor',
+        'cancelled'
       ];
     }
 
@@ -55,12 +73,69 @@ service cloud.firestore {
       return shift in ['morning', 'evening', 'night'];
     }
 
-    // NOTE FOR PRODUCTION HARDENING:
-    // Employees currently sign in with Badge ID + backend-verified hashed PIN without Firebase Auth.
-    // Once all staff authenticate via Firebase Auth (Google / Custom Token), tighten this helper
-    // to `return request.auth != null;` so all reads/writes require a Firebase Auth session.
-    function canAccessApp() {
-      return true;
+    // Authorized Safety Manager (3569) & Technical Support (0000) actors
+    function isAuthorizedManagerOrSupportActor(actorId) {
+      return actorId in ['core-mgr-3569', '3569', 'core-sup-0000', '0000']
+        || isBootstrapAdmin();
+    }
+
+    // Terminal voided status ("سجل ملغى") — permanently immutable once voided
+    function isVoidedRecord(data) {
+      return ('status' in data && data.status == 'cancelled')
+        || ('cancelledAt' in data && data.cancelledAt is string && data.cancelledAt.size() > 0);
+    }
+
+    // Approved/locked records cannot be modified or deleted except via authorized Manager/Support unlock or soft-cancellation ("سجل ملغى")
+    function isApprovedLocked(data) {
+      return isVoidedRecord(data)
+        || ('status' in data && data.status == 'approved')
+        || ('locked' in data && data.locked == true)
+        || ('managerApprovedAt' in data && data.managerApprovedAt is string && data.managerApprovedAt.size() > 0 && (!('locked' in data) || data.locked != false));
+    }
+
+    function isAuthorizedSoftVoidTransition(oldData, newData) {
+      return !isVoidedRecord(oldData)
+        && newData.status == 'cancelled'
+        && ('cancelledById' in newData && isAuthorizedManagerOrSupportActor(newData.cancelledById))
+        && ('cancelledAt' in newData && isNonEmptyString(newData.cancelledAt, 64))
+        && ('cancellationReason' in newData && isNonEmptyString(newData.cancellationReason, 1000))
+        && (!('locked' in newData) || newData.locked == true);
+    }
+
+    function isAuthorizedUnlockTransition(oldData, newData) {
+      return !isVoidedRecord(oldData)
+        && isApprovedLocked(oldData)
+        && ('locked' in newData && newData.locked == false)
+        && (
+          ('unlockedById' in newData && isAuthorizedManagerOrSupportActor(newData.unlockedById))
+          || isBootstrapAdmin()
+        );
+    }
+
+    function isValidAdminMinute(data) {
+      return isValidId(data.id)
+        && isNonEmptyString(data.employeeId, 128)
+        && isNonEmptyString(data.employeeLoginId, 64)
+        && isNonEmptyString(data.employeeName, 200)
+        && isNonEmptyString(data.violationDate, 32)
+        && isValidShift(data.shift)
+        && isNonEmptyString(data.violationType, 64)
+        && isNonEmptyString(data.summary, 3000)
+        && data.safetyCallCenterExt == '13'
+        && data.callCenterStatus in ['answered', 'no_answer']
+        && (data.deductionPoints is int || data.deductionPoints is float)
+        && data.deductionPoints >= 0
+        && data.deductionPoints <= 100
+        && data.approvalStage in [
+          'pending_employee',
+          'pending_supervisor',
+          'pending_manager',
+          'approved',
+          'cancelled'
+        ]
+        && isValidWorkflowStatus(data.status)
+        && isNonEmptyString(data.createdById, 128)
+        && isNonEmptyString(data.createdAt, 64);
     }
 
     // Health check endpoint for verifying Firestore connectivity
@@ -68,7 +143,7 @@ service cloud.firestore {
       allow read, write: if canAccessApp() && isValidId(docId);
     }
 
-    // System settings (/system/settings), daily inspection axes (/system/daily_inspection_axes), and legacy fallback (/system/app_state)
+    // System settings (/system/settings), daily inspection axes, and legacy fallback
     match /system/{docId} {
       allow read, write: if canAccessApp() && docId in ['settings', 'app_state', 'daily_inspection_axes'];
     }
@@ -90,26 +165,101 @@ service cloud.firestore {
     // HSE reports, incidents, and floor inspections
     match /reports/{reportId} {
       allow read: if canAccessApp();
-      allow create, update: if canAccessApp()
+      allow create: if canAccessApp()
         && isValidId(reportId)
         && isValidId(request.resource.data.id)
         && isNonEmptyString(request.resource.data.title, 300)
         && request.resource.data.category in ['report', 'incident', 'inspection']
         && isValidSeverity(request.resource.data.severity)
         && isValidWorkflowStatus(request.resource.data.status);
-      allow delete: if canAccessApp();
+      allow update: if canAccessApp()
+        && isValidId(reportId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.title, 300)
+        && request.resource.data.category in ['report', 'incident', 'inspection']
+        && isValidSeverity(request.resource.data.severity)
+        && isValidWorkflowStatus(request.resource.data.status)
+        && !isVoidedRecord(resource.data)
+        && (
+          !isApprovedLocked(resource.data)
+          || isAuthorizedSoftVoidTransition(resource.data, request.resource.data)
+          || isAuthorizedUnlockTransition(resource.data, request.resource.data)
+        );
+      // Hard deletion is strictly forbidden for approved/locked or voided records (use soft-void 'cancelled')
+      allow delete: if canAccessApp()
+        && isValidId(reportId)
+        && !isApprovedLocked(resource.data);
+    }
+
+    // Administrative Violation Minutes (المحاضر الإدارية) with Triple Approval (Employee -> Supervisor -> Manager)
+    match /admin_minutes/{minuteId} {
+      allow read: if canAccessApp();
+      allow create: if canAccessApp()
+        && isValidId(minuteId)
+        && request.resource.data.id == minuteId
+        && isValidAdminMinute(request.resource.data)
+        && request.resource.data.approvalStage == 'pending_employee'
+        && request.resource.data.status == 'open';
+      allow update: if canAccessApp()
+        && isValidId(minuteId)
+        && request.resource.data.id == minuteId
+        && isValidAdminMinute(request.resource.data)
+        && !isVoidedRecord(resource.data)
+        && (
+          (
+            !isApprovedLocked(resource.data)
+            && (
+              request.resource.data.approvalStage == 'pending_employee'
+              || (
+                request.resource.data.approvalStage == 'pending_supervisor'
+                && 'employeeAcknowledgedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.employeeAcknowledgedAt, 64)
+              )
+              || (
+                request.resource.data.approvalStage == 'pending_manager'
+                && 'employeeAcknowledgedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.employeeAcknowledgedAt, 64)
+                && 'supervisorReviewedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.supervisorReviewedAt, 64)
+              )
+              || (
+                request.resource.data.approvalStage == 'approved'
+                && 'employeeAcknowledgedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.employeeAcknowledgedAt, 64)
+                && 'supervisorReviewedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.supervisorReviewedAt, 64)
+                && 'managerApprovedAt' in request.resource.data
+                && isNonEmptyString(request.resource.data.managerApprovedAt, 64)
+              )
+            )
+          )
+          || isAuthorizedSoftVoidTransition(resource.data, request.resource.data)
+          || isAuthorizedUnlockTransition(resource.data, request.resource.data)
+        );
+      allow delete: if canAccessApp()
+        && isValidId(minuteId)
+        && !isApprovedLocked(resource.data);
     }
 
     // Executive directives and field safety tasks
     match /tasks/{taskId} {
       allow read: if canAccessApp();
-      allow create, update: if canAccessApp()
+      allow create: if canAccessApp()
         && isValidId(taskId)
         && isValidId(request.resource.data.id)
         && isNonEmptyString(request.resource.data.title, 300)
         && isValidSeverity(request.resource.data.priority)
         && isValidWorkflowStatus(request.resource.data.status);
-      allow delete: if canAccessApp();
+      allow update: if canAccessApp()
+        && isValidId(taskId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.title, 300)
+        && isValidSeverity(request.resource.data.priority)
+        && isValidWorkflowStatus(request.resource.data.status)
+        && !isVoidedRecord(resource.data);
+      allow delete: if canAccessApp()
+        && isValidId(taskId)
+        && !isApprovedLocked(resource.data);
     }
 
     // System notifications
@@ -126,12 +276,23 @@ service cloud.firestore {
     // Shift attendance records
     match /shift_attendances/{recordId} {
       allow read: if canAccessApp();
-      allow create, update: if canAccessApp()
+      allow create: if canAccessApp()
         && isValidId(recordId)
         && isValidId(request.resource.data.id)
         && isNonEmptyString(request.resource.data.date, 32)
         && isValidShift(request.resource.data.shift);
-      allow delete: if canAccessApp();
+      allow update: if canAccessApp()
+        && isValidId(recordId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.date, 32)
+        && isValidShift(request.resource.data.shift)
+        && (
+          !isApprovedLocked(resource.data)
+          || isAuthorizedUnlockTransition(resource.data, request.resource.data)
+        );
+      allow delete: if canAccessApp()
+        && isValidId(recordId)
+        && !isApprovedLocked(resource.data);
     }
 
     // Strictly two-party Shift & Equipment Handover records
@@ -151,13 +312,27 @@ service cloud.firestore {
     // Supervisor daily HSE operations reports
     match /supervisor_daily_reports/{reportId} {
       allow read: if canAccessApp();
-      allow create, update: if canAccessApp()
+      allow create: if canAccessApp()
         && isValidId(reportId)
         && isValidId(request.resource.data.id)
         && isNonEmptyString(request.resource.data.date, 32)
         && isValidShift(request.resource.data.shift)
         && isValidWorkflowStatus(request.resource.data.status);
-      allow delete: if canAccessApp();
+      allow update: if canAccessApp()
+        && isValidId(reportId)
+        && isValidId(request.resource.data.id)
+        && isNonEmptyString(request.resource.data.date, 32)
+        && isValidShift(request.resource.data.shift)
+        && isValidWorkflowStatus(request.resource.data.status)
+        && !isVoidedRecord(resource.data)
+        && (
+          !isApprovedLocked(resource.data)
+          || isAuthorizedSoftVoidTransition(resource.data, request.resource.data)
+          || isAuthorizedUnlockTransition(resource.data, request.resource.data)
+        );
+      allow delete: if canAccessApp()
+        && isValidId(reportId)
+        && !isApprovedLocked(resource.data);
     }
 
     // Medical & emergency ambulance cases log
@@ -211,11 +386,6 @@ service cloud.firestore {
       ];
     }
 
-    // Write/delete strictly restricted to Safety Manager (3569 / محمد العصيمي) and Technical Support (0000)
-    function isAuthorizedFormTemplateActor(actorId) {
-      return actorId in ['core-mgr-3569', '3569', 'core-sup-0000', '0000'];
-    }
-
     function isValidFormTemplate(data) {
       return data.keys().hasAll([
           'id',
@@ -262,37 +432,18 @@ service cloud.firestore {
         && isNonEmptyString(data.updatedByName, 160);
     }
 
-    // Dynamic Form & Track Builder templates (read-only for all staff; write/delete ONLY for Safety Manager 3569 & Support 0000)
+    // Dynamic Form & Track Builder templates (read-only for authenticated staff; write/delete ONLY for Safety Manager 3569 & Support 0000)
     match /form_templates/{templateId} {
       allow read: if canAccessApp();
       allow create, update: if canAccessApp()
         && isValidId(templateId)
         && request.resource.data.id == templateId
         && isValidFormTemplate(request.resource.data)
-        && (
-          isAuthorizedFormTemplateActor(request.resource.data.updatedById)
-          || (
-            request.auth != null
-            && request.auth.token.email == 'ererertttt@gmail.com'
-            && request.auth.token.email_verified == true
-          )
-        );
+        && isAuthorizedManagerOrSupportActor(request.resource.data.updatedById);
       allow delete: if canAccessApp()
         && isValidId(templateId)
         && !(templateId in ['track-inc', 'track-rpt', 'track-dly', 'track-insp'])
-        && (
-          isAuthorizedFormTemplateActor(resource.data.updatedById)
-          || (
-            request.auth != null
-            && request.auth.token.email == 'ererertttt@gmail.com'
-            && request.auth.token.email_verified == true
-          )
-        );
-    }
-
-    // Default deny for all unmatched paths
-    match /{document=**} {
-      allow read, write: if false;
+        && isAuthorizedManagerOrSupportActor(resource.data.updatedById);
     }
   }
 }

@@ -10,6 +10,15 @@ export function StatusIndicator({
 }) {
   const label = getStatusLabel(lang, status);
 
+  if (status === 'cancelled') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-rose-800 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md">
+        <span className="w-2 h-2 rounded-full bg-rose-600 shrink-0" />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
   if (status === 'approved') {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">

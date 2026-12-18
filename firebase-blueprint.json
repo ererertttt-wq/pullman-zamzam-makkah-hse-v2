@@ -254,6 +254,76 @@
         "updatedById",
         "updatedByName"
       ]
+    },
+    "admin_minute": {
+      "title": "AdminViolationMinute",
+      "description": "Administrative violation minute with Safety Call Center (Ext 13) status, discipline deduction points, triple approval (Employee -> Supervisor -> Manager), and soft-void cancellation support",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "employeeId": { "type": "string", "maxLength": 128 },
+        "employeeLoginId": { "type": "string", "maxLength": 64 },
+        "employeeName": { "type": "string", "maxLength": 200 },
+        "employeeRole": { "type": "string" },
+        "employeeDepartment": { "type": "string", "maxLength": 200 },
+        "violationDate": { "type": "string", "maxLength": 32 },
+        "violationTime": { "type": "string", "maxLength": 16 },
+        "shift": { "type": "string", "enum": ["morning", "evening", "night"] },
+        "violationType": { "type": "string", "maxLength": 64 },
+        "violationTypeLabelAr": { "type": "string", "maxLength": 200 },
+        "safetyCallCenterExt": { "type": "string", "enum": ["13"] },
+        "callCenterStatus": { "type": "string", "enum": ["answered", "no_answer"] },
+        "location": { "type": "string", "maxLength": 200 },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "deductionPoints": { "type": "number" },
+        "approvalStage": {
+          "type": "string",
+          "enum": ["pending_employee", "pending_supervisor", "pending_manager", "approved", "cancelled"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "pending_supervisor", "pending_manager", "approved", "cancelled"]
+        },
+        "employeeAcknowledgedAt": { "type": "string", "maxLength": 64 },
+        "employeeResponseNote": { "type": "string", "maxLength": 1000 },
+        "employeeSignature": { "type": "string" },
+        "supervisorReviewedById": { "type": "string", "maxLength": 128 },
+        "supervisorReviewedByName": { "type": "string", "maxLength": 200 },
+        "supervisorReviewedAt": { "type": "string", "maxLength": 64 },
+        "supervisorVerificationNote": { "type": "string", "maxLength": 1000 },
+        "supervisorSignature": { "type": "string" },
+        "managerApprovedById": { "type": "string", "maxLength": 128 },
+        "managerApprovedByName": { "type": "string", "maxLength": 200 },
+        "managerApprovedAt": { "type": "string", "maxLength": 64 },
+        "managerDecisionNote": { "type": "string", "maxLength": 1000 },
+        "managerSignature": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "cancelledAt": { "type": "string", "maxLength": 64 },
+        "cancelledById": { "type": "string", "maxLength": 128 },
+        "cancelledByName": { "type": "string", "maxLength": 200 },
+        "cancellationReason": { "type": "string", "maxLength": 1000 },
+        "createdById": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "employeeId",
+        "employeeLoginId",
+        "employeeName",
+        "violationDate",
+        "shift",
+        "violationType",
+        "safetyCallCenterExt",
+        "callCenterStatus",
+        "summary",
+        "deductionPoints",
+        "approvalStage",
+        "status",
+        "createdById",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -262,7 +332,11 @@
       "description": "Registered employee and staff records (all 6 roles)"
     },
     "/reports/{reportId}": {
-      "description": "HSE reports, incidents, and floor inspections (media stored in Firebase Storage)"
+      "description": "HSE reports, incidents, and floor inspections (media stored in Firebase Storage; approved records locked and soft-voided as cancelled)"
+    },
+    "/admin_minutes/{minuteId}": {
+      "schema": "admin_minute",
+      "description": "Administrative violation minutes with Safety Call Center (13) status, triple approval (Employee -> Supervisor -> Manager), and discipline index deduction links"
     },
     "/tasks/{taskId}": {
       "description": "Executive directives and field safety tasks"

@@ -44,7 +44,10 @@ interface LoginScreenProps {
     identifier: string,
     secret: string
   ) => Promise<LoginAttemptResult>;
-  onAdminUnlock: (adminCode: string) => Promise<AdminUnlockResult>;
+  onAdminUnlock: (
+    adminCode: string,
+    adminPin: string
+  ) => Promise<AdminUnlockResult>;
   onGoogleLogin: () => Promise<string | null>;
   onForgotPasswordRequest: (identifier: string) => void;
   onResetCache: () => void;
@@ -159,6 +162,7 @@ export function LoginScreen({
 
   const [unlockPromptOpen, setUnlockPromptOpen] = useState(false);
   const [unlockCode, setUnlockCode] = useState('');
+  const [unlockPin, setUnlockPin] = useState('');
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
 
@@ -263,32 +267,34 @@ export function LoginScreen({
     setUnlockError(null);
 
     const cleanCode = normalizeBadgeInput(unlockCode);
-    if (!cleanCode) {
+    const cleanPin = normalizeSecretInput(unlockPin);
+    if (!cleanCode || !cleanPin) {
       setUnlockError(
         isAr
-          ? 'يرجى إدخال الرقم الوظيفي لمدير السلامة (3569) أو الدعم الفني (0000).'
-          : 'Please enter Safety Manager (3569) or Support (0000) ID.'
+          ? 'يرجى إدخال الرقم الوظيفي والرقم السري (PIN) لمدير السلامة (3569) أو الدعم الفني (0000).'
+          : 'Please enter both the ID and PIN for Safety Manager (3569) or Support (0000).'
       );
       return;
     }
 
     setUnlocking(true);
     try {
-      const res = await onAdminUnlock(cleanCode);
+      const res = await onAdminUnlock(cleanCode, cleanPin);
       if (res.unlocked) {
         clearLockoutLocally();
+        setUnlockPin('');
         setErrorMsg(null);
         setInfoMsg(
           isAr
-            ? 'تم فك الحظر عن الجهاز بنجاح. يمكنك تسجيل الدخول الآن.'
-            : 'Device lockout cleared by administrator. You can sign in now.'
+            ? 'تم فك الحظر عن الجهاز بنجاح بعد التحقق الأمني من الخادم. يمكنك تسجيل الدخول الآن.'
+            : 'Device lockout cleared after server-side PIN verification. You can sign in now.'
         );
       } else {
         setUnlockError(
           res.error ||
             (isAr
-              ? 'الرمز غير مخوّل لفك الحظر. يُسمح فقط لمدير السلامة (3569) أو الدعم الفني (0000).'
-              : 'Unauthorized unlock ID. Only Safety Manager (3569) or Support (0000) can unlock.')
+              ? 'فشل التحقق: الرقم الوظيفي أو الرقم السري غير صحيح لمدير السلامة (3569) أو الدعم الفني (0000).'
+              : 'Verification failed: invalid Safety Manager (3569) or Support (0000) credentials.')
         );
       }
     } finally {
@@ -328,23 +334,17 @@ export function LoginScreen({
 
       {/* TOP BRAND HEADER (~36% viewport height) */}
       <section className="relative bg-[#3B443B] min-h-[36vh] flex flex-col justify-between px-4 sm:px-6 pt-[calc(0.9rem+env(safe-area-inset-top))] pb-14 overflow-hidden shrink-0">
-        {/* Subtle Architectural Geometric Watermark Lines */}
-        <svg
-          className="absolute inset-0 w-full h-full pointer-events-none opacity-[0.07]"
-          viewBox="0 0 1200 460"
-          preserveAspectRatio="xMidYMid slice"
+        {/* الخلفية الهندسية: الدائرة والمعين الأخضر */}
+        <div
           aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center pointer-events-none overflow-hidden animate-frame-last"
         >
-          <g stroke="#4ADE80" strokeWidth="1" fill="none">
-            <line x1="-80" y1="460" x2="420" y2="-40" />
-            <line x1="20" y1="460" x2="520" y2="-40" />
-            <line x1="680" y1="460" x2="1180" y2="-40" />
-            <line x1="780" y1="460" x2="1280" y2="-40" />
-            <circle cx="600" cy="215" r="190" />
-            <circle cx="600" cy="215" r="255" strokeDasharray="3 7" />
-            <path d="M 600 20 L 820 215 L 600 410 L 380 215 Z" />
-          </g>
-        </svg>
+          {/* الدائرة الخارجية */}
+          <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full border border-[#65d46e]/20 animate-pulse" />
+
+          {/* المعين الداخلي (مربع مائل 45 درجة) */}
+          <div className="absolute w-[240px] h-[240px] sm:w-[325px] sm:h-[325px] border border-[#65d46e]/25 rotate-45 transition-transform duration-1000" />
+        </div>
 
         {/* Top subtle mint hairline */}
         <div className="absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-transparent via-[#4ADE80]/80 to-transparent" />
@@ -485,8 +485,8 @@ export function LoginScreen({
                           className="block text-[11px] font-extrabold text-[#3B443B]"
                         >
                           {isAr
-                            ? 'أدخل رقم مدير السلامة (3569) أو الدعم الفني (0000) لفك الحظر فوراً:'
-                            : 'Enter Safety Manager (3569) or Support (0000) ID to unlock immediately:'}
+                            ? 'أدخل رقم مدير السلامة (3569) أو الدعم الفني (0000) والرقم السري (PIN) للتحقق الفعلي:'
+                            : 'Enter Safety Manager (3569) or Support (0000) ID and PIN to verify unlock:'}
                         </label>
                         <input
                           id="admin-unlock-code"
@@ -498,6 +498,19 @@ export function LoginScreen({
                             if (unlockError) setUnlockError(null);
                           }}
                           placeholder="3569 / 0000"
+                          className="w-full px-3 py-2.5 rounded-lg border border-[#D8DFD8] text-sm font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]/60 focus:border-[#3B443B]"
+                        />
+                        <input
+                          id="admin-unlock-pin"
+                          type="password"
+                          value={unlockPin}
+                          onChange={(e) => {
+                            setUnlockPin(e.target.value);
+                            if (unlockError) setUnlockError(null);
+                          }}
+                          placeholder={
+                            isAr ? 'الرقم السري (PIN) للمدير / الدعم' : 'Manager / Support PIN'
+                          }
                           className="w-full px-3 py-2.5 rounded-lg border border-[#D8DFD8] text-sm font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]/60 focus:border-[#3B443B]"
                         />
                         {unlockError && (

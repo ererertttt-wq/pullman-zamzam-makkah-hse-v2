@@ -634,6 +634,25 @@ export function MedicalCasesView({
       return;
     }
 
+    if (!dutyManagerName.trim()) {
+      setFormError('يرجى كتابة اسم المدير المناوب قبل حفظ وتوثيق الحالة.');
+      return;
+    }
+
+    if (!dutyManagerConfirmed) {
+      setFormError(
+        'يرجى تفعيل خيار «تم تأكيد واعتماد الحالة من قبل المدير المناوب» قبل الحفظ والإرسال.'
+      );
+      return;
+    }
+
+    if (!dutyManagerSignature.trim()) {
+      setFormError(
+        'يرجى رسم التوقيع الإلكتروني للمدير المناوب قبل حفظ وتوثيق الحالة الإسعافية.'
+      );
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const nowIso = new Date().toISOString();
@@ -742,18 +761,34 @@ export function MedicalCasesView({
     setModalDutySignature(mc.dutyManagerSignature || '');
   };
 
+  const isDutyManagerApprovalComplete = Boolean(
+    dutyManagerConfirmed &&
+      dutyManagerName.trim().length > 0 &&
+      dutyManagerSignature.trim().length > 0
+  );
+
+  const isModalDutyApprovalComplete = Boolean(
+    modalDutyConfirmed &&
+      modalDutyName.trim().length > 0 &&
+      modalDutySignature.trim().length > 0
+  );
+
   const handleConfirmDutySign = () => {
     if (!signingCase) return;
-    if (!modalDutySignature && !modalDutyConfirmed) {
+    if (
+      !modalDutyConfirmed ||
+      !modalDutyName.trim() ||
+      !modalDutySignature.trim()
+    ) {
       onToast?.(
-        'يرجى تأكيد الاعتماد أو رسم توقيع المدير المناوب أولاً.',
+        'يرجى إدخال اسم المدير المناوب وتأكيد الحالة ورسم التوقيع الإلكتروني أولاً.',
         'warning'
       );
       return;
     }
     onSignMedicalCase(
       signingCase.id,
-      modalDutyName.trim() || 'المدير المناوب',
+      modalDutyName.trim(),
       modalDutySignature,
       modalDutyConfirmed
     );
@@ -2013,7 +2048,13 @@ export function MedicalCasesView({
                     <input
                       type="checkbox"
                       checked={dutyManagerConfirmed}
-                      onChange={(e) => setDutyManagerConfirmed(e.target.checked)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setDutyManagerConfirmed(checked);
+                        if (!checked) {
+                          setDutyManagerSignature('');
+                        }
+                      }}
                       className="w-4 h-4 accent-[#3B443B] rounded shrink-0"
                     />
                     <span className="text-xs font-extrabold leading-snug">
@@ -2023,13 +2064,15 @@ export function MedicalCasesView({
                 </div>
               </div>
 
-              <SignaturePad
-                lang="ar"
-                size="large"
-                label="التوقيع الإلكتروني للمدير المناوب"
-                value={dutyManagerSignature}
-                onChange={setDutyManagerSignature}
-              />
+              {dutyManagerConfirmed && (
+                <SignaturePad
+                  lang="ar"
+                  size="large"
+                  label="التوقيع الإلكتروني للمدير المناوب"
+                  value={dutyManagerSignature}
+                  onChange={setDutyManagerSignature}
+                />
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
@@ -2040,18 +2083,27 @@ export function MedicalCasesView({
               >
                 إلغاء
               </button>
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#3B443B] text-white text-sm font-extrabold hover:opacity-95 disabled:opacity-60 shadow cursor-pointer"
-              >
-                <Plus className="w-4 h-4 text-[#4ADE80]" />
-                <span>
-                  {isSubmitting
-                    ? 'جاري الحفظ وتوليد الرقم المرجعي...'
-                    : 'حفظ وتوثيق الحالة الإسعافية'}
-                </span>
-              </button>
+              {isDutyManagerApprovalComplete ? (
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#3B443B] text-white text-sm font-extrabold hover:opacity-95 disabled:opacity-60 shadow cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-[#4ADE80]" />
+                  <span>
+                    {isSubmitting
+                      ? 'جاري الحفظ وتوليد الرقم المرجعي...'
+                      : 'حفظ وتوثيق الحالة الإسعافية'}
+                  </span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F4F6F4] border border-dashed border-[#CBD5CC] text-xs font-bold text-[#5A665C]">
+                  <ShieldCheck className="w-4 h-4 text-[#3B443B] shrink-0" />
+                  <span>
+                    يرجى تأكيد الحالة وتوقيع المدير المناوب لإظهار زر الحفظ والإرسال
+                  </span>
+                </div>
+              )}
             </div>
           </section>
         </form>
@@ -2754,7 +2806,13 @@ export function MedicalCasesView({
                 <input
                   type="checkbox"
                   checked={modalDutyConfirmed}
-                  onChange={(e) => setModalDutyConfirmed(e.target.checked)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setModalDutyConfirmed(checked);
+                    if (!checked) {
+                      setModalDutySignature('');
+                    }
+                  }}
                   className="w-4 h-4 accent-emerald-600 rounded shrink-0"
                 />
                 <span className="text-xs font-extrabold">
@@ -2763,15 +2821,17 @@ export function MedicalCasesView({
               </label>
             </div>
 
-            <SignaturePad
-              lang="ar"
-              size="large"
-              label="التوقيع الإلكتروني للمدير المناوب"
-              value={modalDutySignature}
-              onChange={setModalDutySignature}
-            />
+            {modalDutyConfirmed && (
+              <SignaturePad
+                lang="ar"
+                size="large"
+                label="التوقيع الإلكتروني للمدير المناوب"
+                value={modalDutySignature}
+                onChange={setModalDutySignature}
+              />
+            )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setSigningCase(null)}
@@ -2779,14 +2839,23 @@ export function MedicalCasesView({
               >
                 إلغاء
               </button>
-              <button
-                type="button"
-                onClick={handleConfirmDutySign}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>حفظ التوقيع والاعتماد</span>
-              </button>
+              {isModalDutyApprovalComplete ? (
+                <button
+                  type="button"
+                  onClick={handleConfirmDutySign}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>حفظ التوقيع والاعتماد</span>
+                </button>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F4F6F4] border border-dashed border-[#CBD5CC] text-[11px] font-bold text-[#5A665C]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#3B443B] shrink-0" />
+                  <span>
+                    يرجى تأكيد الحالة وتوقيع المدير المناوب لإظهار زر الحفظ والإرسال
+                  </span>
+                </div>
+              )}
             </div>
           </div>
         </div>

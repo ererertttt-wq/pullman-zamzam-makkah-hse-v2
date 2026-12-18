@@ -9,6 +9,9 @@ import {
 } from './constants';
 import { normalizeWeeklyRestDays } from './utils/makkahTime';
 import type {
+  AdminMinuteApprovalStage,
+  AdminViolationMinute,
+  AdminViolationType,
   DailyAxisIconKey,
   DailyInspectionAxis,
   DailyShiftContribution,
@@ -19,6 +22,7 @@ import type {
   HseTask,
   MedicalActionType,
   MedicalCase,
+  SafetyCallCenterStatus,
   MedicalCaseTypeKey,
   MedicalHealthStatusKey,
   MedicalHospitalKey,
@@ -198,6 +202,7 @@ export function buildInitialState(): HseState {
     supervisorDailyReports: [],
     medicalCases: [],
     performanceAlerts: [],
+    adminMinutes: [],
   };
 }
 
@@ -829,7 +834,8 @@ function sanitizeStatus(val: unknown): WorkflowStatus {
     val === 'pending_manager' ||
     val === 'returned' ||
     val === 'approved' ||
-    val === 'approved_by_supervisor'
+    val === 'approved_by_supervisor' ||
+    val === 'cancelled'
     ? val
     : 'open';
 }
@@ -1005,10 +1011,19 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
           typeof r.locked === 'boolean'
             ? r.locked
             : Boolean(managerApprovedAt),
+        unlockedById: r.unlockedById ? normalizeInput(r.unlockedById) : undefined,
         unlockedByName: r.unlockedByName
           ? normalizeSupportDisplayName(normalizeInput(r.unlockedByName))
           : undefined,
         unlockedAt: r.unlockedAt ? normalizeInput(r.unlockedAt) : undefined,
+        cancelledAt: r.cancelledAt ? normalizeInput(r.cancelledAt) : undefined,
+        cancelledById: r.cancelledById ? normalizeInput(r.cancelledById) : undefined,
+        cancelledByName: r.cancelledByName
+          ? normalizeSupportDisplayName(normalizeInput(r.cancelledByName))
+          : undefined,
+        cancellationReason: r.cancellationReason
+          ? String(r.cancellationReason).trim()
+          : undefined,
         workflowTrack:
           r.workflowTrack === 'report_issue' || r.workflowTrack === 'fire_maintenance'
             ? r.workflowTrack
@@ -1728,10 +1743,19 @@ export function sanitizeSupervisorDailyReports(
           typeof d.locked === 'boolean'
             ? d.locked
             : Boolean(managerApprovedAt),
+        unlockedById: d.unlockedById ? normalizeInput(d.unlockedById) : undefined,
         unlockedByName: d.unlockedByName
           ? normalizeSupportDisplayName(normalizeInput(d.unlockedByName))
           : undefined,
         unlockedAt: d.unlockedAt ? normalizeInput(d.unlockedAt) : undefined,
+        cancelledAt: d.cancelledAt ? normalizeInput(d.cancelledAt) : undefined,
+        cancelledById: d.cancelledById ? normalizeInput(d.cancelledById) : undefined,
+        cancelledByName: d.cancelledByName
+          ? normalizeSupportDisplayName(normalizeInput(d.cancelledByName))
+          : undefined,
+        cancellationReason: d.cancellationReason
+          ? String(d.cancellationReason).trim()
+          : undefined,
         updateHistory: sanitizeUpdateHistory(d.updateHistory),
       });
     });
@@ -1927,6 +1951,159 @@ function sanitizeNotifications(
     .slice(0, MAX_NOTIFICATIONS);
 }
 
+const VALID_ADMIN_VIOLATION_TYPES: AdminViolationType[] = [
+  'call_center_no_response',
+  'duty_negligence',
+  'uniform_ppe',
+  'attendance_delay',
+  'reporting_violation',
+  'safety_procedure',
+  'other',
+];
+
+const VALID_ADMIN_MINUTE_STAGES: AdminMinuteApprovalStage[] = [
+  'pending_employee',
+  'pending_supervisor',
+  'pending_manager',
+  'approved',
+  'cancelled',
+];
+
+export function sanitizeAdminMinutes(raw: unknown): AdminViolationMinute[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(
+      (item): item is Partial<AdminViolationMinute> =>
+        Boolean(item) && typeof item === 'object' && Boolean((item as AdminViolationMinute).id)
+    )
+    .map((m) => {
+      const createdAt = normalizeInput(m.createdAt) || new Date().toISOString();
+      const updatedAt =
+        normalizeInput(m.updatedAt) ||
+        normalizeInput(m.cancelledAt) ||
+        normalizeInput(m.managerApprovedAt) ||
+        normalizeInput(m.supervisorReviewedAt) ||
+        normalizeInput(m.employeeAcknowledgedAt) ||
+        createdAt;
+      const violationType: AdminViolationType = VALID_ADMIN_VIOLATION_TYPES.includes(
+        m.violationType as AdminViolationType
+      )
+        ? (m.violationType as AdminViolationType)
+        : 'other';
+      const callCenterStatus: SafetyCallCenterStatus =
+        m.callCenterStatus === 'answered' || m.callCenterStatus === 'no_answer'
+          ? m.callCenterStatus
+          : 'no_answer';
+      const status = sanitizeStatus(m.status);
+      const approvalStage: AdminMinuteApprovalStage =
+        status === 'cancelled'
+          ? 'cancelled'
+          : VALID_ADMIN_MINUTE_STAGES.includes(m.approvalStage as AdminMinuteApprovalStage)
+            ? (m.approvalStage as AdminMinuteApprovalStage)
+            : status === 'approved'
+              ? 'approved'
+              : status === 'pending_manager'
+                ? 'pending_manager'
+                : status === 'pending_supervisor'
+                  ? 'pending_supervisor'
+                  : 'pending_employee';
+      const rawPoints = Number(m.deductionPoints);
+      const deductionPoints = Number.isFinite(rawPoints)
+        ? Math.max(0, Math.min(100, Math.round(rawPoints)))
+        : 0;
+      const violationDate = normalizeInput(m.violationDate) || createdAt.slice(0, 10);
+
+      return stripUndefinedDeep({
+        id: normalizeInput(m.id),
+        employeeId: normalizeInput(m.employeeId),
+        employeeLoginId: normalizeInput(m.employeeLoginId),
+        employeeName: normalizeSupportDisplayName(normalizeInput(m.employeeName)) || '—',
+        employeeRole: (
+          ['officer', 'supervisor', 'manager', 'executive', 'support'] as const
+        ).includes(m.employeeRole as 'officer' | 'supervisor' | 'manager' | 'executive' | 'support')
+          ? (m.employeeRole as 'officer' | 'supervisor' | 'manager' | 'executive' | 'support')
+          : 'officer',
+        employeeDepartment:
+          normalizeInput(m.employeeDepartment) || 'إدارة السلامة والصحة المهنية',
+        employeeShift: sanitizeShift(m.employeeShift),
+        violationDate,
+        violationTime: m.violationTime
+          ? normalizeInput(m.violationTime)
+          : createdAt.slice(11, 16),
+        shift: sanitizeShift(m.shift) || 'morning',
+        violationType,
+        violationTypeLabelAr:
+          normalizeInput(m.violationTypeLabelAr) || 'محضر مخالفة إدارية',
+        safetyCallCenterExt: '13' as const,
+        callCenterStatus,
+        callAttemptTime: m.callAttemptTime
+          ? normalizeInput(m.callAttemptTime)
+          : undefined,
+        location: normalizeInput(m.location) || 'الموقع الميداني',
+        summary: String(m.summary ?? '').trim(),
+        deductionPoints,
+        status,
+        approvalStage,
+        employeeAcknowledgedAt: m.employeeAcknowledgedAt
+          ? normalizeInput(m.employeeAcknowledgedAt)
+          : undefined,
+        employeeResponseNote: m.employeeResponseNote
+          ? String(m.employeeResponseNote).trim()
+          : undefined,
+        employeeSignature: sanitizeImageDataUrl(m.employeeSignature) || undefined,
+        supervisorReviewedById: m.supervisorReviewedById
+          ? normalizeInput(m.supervisorReviewedById)
+          : undefined,
+        supervisorReviewedByName: m.supervisorReviewedByName
+          ? normalizeSupportDisplayName(normalizeInput(m.supervisorReviewedByName))
+          : undefined,
+        supervisorReviewedAt: m.supervisorReviewedAt
+          ? normalizeInput(m.supervisorReviewedAt)
+          : undefined,
+        supervisorVerificationNote: m.supervisorVerificationNote
+          ? String(m.supervisorVerificationNote).trim()
+          : undefined,
+        supervisorSignature: sanitizeImageDataUrl(m.supervisorSignature) || undefined,
+        supervisorStamp: sanitizeOfficialStamp(m.supervisorStamp),
+        managerApprovedById: m.managerApprovedById
+          ? normalizeInput(m.managerApprovedById)
+          : undefined,
+        managerApprovedByName: m.managerApprovedByName
+          ? normalizeSupportDisplayName(normalizeInput(m.managerApprovedByName))
+          : undefined,
+        managerApprovedAt: m.managerApprovedAt
+          ? normalizeInput(m.managerApprovedAt)
+          : undefined,
+        managerDecisionNote: m.managerDecisionNote
+          ? String(m.managerDecisionNote).trim()
+          : undefined,
+        managerSignature: sanitizeImageDataUrl(m.managerSignature) || undefined,
+        managerStamp: sanitizeOfficialStamp(m.managerStamp),
+        createdById: normalizeInput(m.createdById),
+        createdByName: normalizeSupportDisplayName(normalizeInput(m.createdByName)) || '—',
+        createdAt,
+        updatedAt,
+        locked:
+          typeof m.locked === 'boolean'
+            ? m.locked
+            : approvalStage === 'approved' || status === 'cancelled',
+        unlockedById: m.unlockedById ? normalizeInput(m.unlockedById) : undefined,
+        unlockedByName: m.unlockedByName
+          ? normalizeSupportDisplayName(normalizeInput(m.unlockedByName))
+          : undefined,
+        unlockedAt: m.unlockedAt ? normalizeInput(m.unlockedAt) : undefined,
+        cancelledAt: m.cancelledAt ? normalizeInput(m.cancelledAt) : undefined,
+        cancelledById: m.cancelledById ? normalizeInput(m.cancelledById) : undefined,
+        cancelledByName: m.cancelledByName
+          ? normalizeSupportDisplayName(normalizeInput(m.cancelledByName))
+          : undefined,
+        cancellationReason: m.cancellationReason
+          ? String(m.cancellationReason).trim()
+          : undefined,
+      }) as AdminViolationMinute;
+    });
+}
+
 export function sanitizeLoadedState(rawObj: unknown): HseState {
   const fallback = buildInitialState();
   const preferredLang = loadPreferredLanguage();
@@ -1939,6 +2116,7 @@ export function sanitizeLoadedState(rawObj: unknown): HseState {
       users: guaranteeCoreUsers(fallback.users, localDeleted),
       deletedUserIds: localDeleted,
       medicalCases: [],
+      adminMinutes: [],
     };
   }
   const candidate = rawObj as Partial<HseState>;
@@ -1968,6 +2146,7 @@ export function sanitizeLoadedState(rawObj: unknown): HseState {
   );
   const medicalCases = sanitizeMedicalCases(candidate.medicalCases);
   const performanceAlerts = sanitizePerformanceAlerts(candidate.performanceAlerts);
+  const adminMinutes = sanitizeAdminMinutes(candidate.adminMinutes);
 
   const users = guaranteeCoreUsers(candidate.users, deletedUserIds).filter(
     (u) => !isUserDeleted(u, deletedSet)
@@ -1999,6 +2178,7 @@ export function sanitizeLoadedState(rawObj: unknown): HseState {
     supervisorDailyReports,
     medicalCases,
     performanceAlerts,
+    adminMinutes,
   };
 }
 

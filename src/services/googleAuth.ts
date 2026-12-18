@@ -43,10 +43,20 @@ export function getMemoryGoogleSession(): GoogleAccountSession | null {
   return memoryGoogleSession;
 }
 
+export async function getFirebaseAuthIdToken(): Promise<string> {
+  try {
+    if (!auth.currentUser) return '';
+    return (await auth.currentUser.getIdToken()) || '';
+  } catch {
+    return '';
+  }
+}
+
 export function initGoogleAuthListener(
   onSessionChange?: (
     session: GoogleAccountSession | null,
-    hasToken: boolean
+    hasToken: boolean,
+    firebaseUser: User | null
   ) => void
 ): () => void {
   return onAuthStateChanged(auth, (user: User | null) => {
@@ -54,14 +64,26 @@ export function initGoogleAuthListener(
       memoryAccessToken = null;
       memoryTokenExpiresAt = 0;
       memoryGoogleSession = null;
-      onSessionChange?.(null, false);
+      onSessionChange?.(null, false, null);
       return;
     }
 
-    if (user && !memoryAccessToken && !isSigningIn) {
-      memoryAccessToken = null;
-      memoryTokenExpiresAt = 0;
-      onSessionChange?.(memoryGoogleSession, false);
+    if (user) {
+      if (!memoryGoogleSession && user.email) {
+        memoryGoogleSession = {
+          email: user.email.trim().toLowerCase(),
+          displayName: user.displayName?.trim() || user.email.trim(),
+          photoURL: user.photoURL || undefined,
+          connectedAt: new Date().toISOString(),
+        };
+      }
+      if (!memoryAccessToken && !isSigningIn) {
+        memoryAccessToken = null;
+        memoryTokenExpiresAt = 0;
+        onSessionChange?.(memoryGoogleSession, false, user);
+      } else {
+        onSessionChange?.(memoryGoogleSession, Boolean(getMemoryAccessToken()), user);
+      }
     }
   });
 }

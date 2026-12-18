@@ -23,8 +23,9 @@ export function SignaturePad({
   const [hasStroke, setHasStroke] = useState(Boolean(value));
 
   const canvasWidth = size === 'large' ? 680 : 480;
-  const canvasHeight = size === 'large' ? 190 : 120;
-  const heightClass = size === 'large' ? 'h-40 sm:h-44' : 'h-24';
+  const canvasHeight = size === 'large' ? 300 : 220;
+  const heightClass =
+    size === 'large' ? 'h-64 sm:h-72' : 'h-44 sm:h-48';
 
   useEffect(() => {
     const canvas = canvasRef.current;

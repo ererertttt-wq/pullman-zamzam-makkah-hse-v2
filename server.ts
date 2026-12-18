@@ -12,6 +12,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const HASHED_PIN_RE = /^sha256\$([a-f0-9]+)\$([a-f0-9]{64})$/;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 5 * 60 * 1000; // 5 minutes
+
 const ADMIN_BYPASS_IDENTIFIERS = new Set([
   '3569',
   '0000',
@@ -20,7 +21,123 @@ const ADMIN_BYPASS_IDENTIFIERS = new Set([
   'mohammad.alosaimi',
   'support',
 ]);
-const ADMIN_UNLOCK_CODES = new Set(['3569', '0000']);
+
+const CORE_ACCOUNT_ALIASES: Record<
+  string,
+  { docId: string; loginId: string; defaultHash: string; envHashKey?: string }
+> = {
+  '3569': {
+    docId: 'core-mgr-3569',
+    loginId: '3569',
+    defaultHash:
+      'sha256$a7f3c91e4b82d605f193c284$aba24bd4832826945b2e93580317bdf8af6fe110385b3fac943430fd29af7f8e',
+    envHashKey: 'HSE_MANAGER_PIN_HASH',
+  },
+  'core-mgr-3569': {
+    docId: 'core-mgr-3569',
+    loginId: '3569',
+    defaultHash:
+      'sha256$a7f3c91e4b82d605f193c284$aba24bd4832826945b2e93580317bdf8af6fe110385b3fac943430fd29af7f8e',
+    envHashKey: 'HSE_MANAGER_PIN_HASH',
+  },
+  'mohammad.alosaimi': {
+    docId: 'core-mgr-3569',
+    loginId: '3569',
+    defaultHash:
+      'sha256$a7f3c91e4b82d605f193c284$aba24bd4832826945b2e93580317bdf8af6fe110385b3fac943430fd29af7f8e',
+    envHashKey: 'HSE_MANAGER_PIN_HASH',
+  },
+  'mohammed.ayed555@gmail.com': {
+    docId: 'core-mgr-3569',
+    loginId: '3569',
+    defaultHash:
+      'sha256$a7f3c91e4b82d605f193c284$aba24bd4832826945b2e93580317bdf8af6fe110385b3fac943430fd29af7f8e',
+    envHashKey: 'HSE_MANAGER_PIN_HASH',
+  },
+  '0000': {
+    docId: 'core-sup-0000',
+    loginId: '0000',
+    defaultHash:
+      'sha256$e4b19d70c2f8a356810de47b$d577c9a4997efec1671f8b4b9ddae3a7921ec770d563a3d2f6deb21a1688ad65',
+    envHashKey: 'HSE_SUPPORT_PIN_HASH',
+  },
+  'core-sup-0000': {
+    docId: 'core-sup-0000',
+    loginId: '0000',
+    defaultHash:
+      'sha256$e4b19d70c2f8a356810de47b$d577c9a4997efec1671f8b4b9ddae3a7921ec770d563a3d2f6deb21a1688ad65',
+    envHashKey: 'HSE_SUPPORT_PIN_HASH',
+  },
+  support: {
+    docId: 'core-sup-0000',
+    loginId: '0000',
+    defaultHash:
+      'sha256$e4b19d70c2f8a356810de47b$d577c9a4997efec1671f8b4b9ddae3a7921ec770d563a3d2f6deb21a1688ad65',
+    envHashKey: 'HSE_SUPPORT_PIN_HASH',
+  },
+  '9999': {
+    docId: 'core-qa-9999',
+    loginId: '9999',
+    defaultHash:
+      'sha256$c9a4e71b80f2d3569910ab4c$55e631f7dc2a4238eaf281edf5cd95cdcd3da2800f5e2273f3abff39e82c5cd8',
+  },
+  'core-qa-9999': {
+    docId: 'core-qa-9999',
+    loginId: '9999',
+    defaultHash:
+      'sha256$c9a4e71b80f2d3569910ab4c$55e631f7dc2a4238eaf281edf5cd95cdcd3da2800f5e2273f3abff39e82c5cd8',
+  },
+  'qa.tester': {
+    docId: 'core-qa-9999',
+    loginId: '9999',
+    defaultHash:
+      'sha256$c9a4e71b80f2d3569910ab4c$55e631f7dc2a4238eaf281edf5cd95cdcd3da2800f5e2273f3abff39e82c5cd8',
+  },
+};
+
+interface FirebaseAppletConfig {
+  projectId?: string;
+  apiKey?: string;
+  firestoreDatabaseId?: string;
+}
+
+function loadFirebaseConfigServer(): { config: FirebaseAppletConfig; sourcePath: string } {
+  const candidates = [
+    path.resolve(__dirname, 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletConfig;
+        return { config: parsed, sourcePath: cfgPath };
+      }
+    } catch (err) {
+      console.error(`[AUTH][Config] Failed to parse ${cfgPath}:`, err instanceof Error ? err.message : String(err));
+    }
+  }
+  console.error('[AUTH][Config] firebase-applet-config.json not found in server directory or CWD.');
+  return { config: {}, sourcePath: 'fallback' };
+}
+
+const { config: serverFirebaseConfig, sourcePath: firebaseConfigSourcePath } =
+  loadFirebaseConfigServer();
+
+const envDatabaseId = (process.env.VITE_FIREBASE_DATABASE_ID || '').trim();
+const cfgDatabaseId = (serverFirebaseConfig.firestoreDatabaseId || '').trim();
+const FIRESTORE_PROJECT_ID =
+  (serverFirebaseConfig.projectId || '').trim() ||
+  (process.env.VITE_FIREBASE_PROJECT_ID || '').trim() ||
+  'tokyo-vector-w41j7';
+// Always prefer the explicit non-default firestoreDatabaseId from firebase-applet-config.json
+const FIRESTORE_DATABASE_ID =
+  (cfgDatabaseId && cfgDatabaseId !== '(default)' ? cfgDatabaseId : '') ||
+  (envDatabaseId && envDatabaseId !== '(default)' ? envDatabaseId : '') ||
+  'ai-studio-remixremixpullma-e7a989e9-66e8-4111-943c-769d31e461ef';
+const FIRESTORE_API_KEY =
+  (serverFirebaseConfig.apiKey || '').trim() ||
+  (process.env.VITE_FIREBASE_API_KEY || '').trim() ||
+  '';
 
 interface DeviceLockoutRecord {
   failedAttempts: number;
@@ -41,6 +158,10 @@ function normalizeCredentialServer(value: unknown): string {
     return cleaned.replace(/\s+/g, '');
   }
   return cleaned;
+}
+
+function normalizeIdentifierKey(value: unknown): string {
+  return normalizeCredentialServer(value).replace(/\s+/g, '').toLowerCase();
 }
 
 function getLockoutKey(req: Request, rawDeviceId?: unknown): string {
@@ -64,8 +185,348 @@ function pruneExpiredLockouts(now: number): void {
 }
 
 function isAdminBypassIdentifier(rawIdentifier: unknown): boolean {
-  const clean = normalizeCredentialServer(rawIdentifier).toLowerCase();
+  const clean = normalizeIdentifierKey(rawIdentifier);
   return Boolean(clean && ADMIN_BYPASS_IDENTIFIERS.has(clean));
+}
+
+function extractBearerToken(req: Request): string {
+  const header = req.headers.authorization;
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    return header.slice(7).trim();
+  }
+  return '';
+}
+
+interface FirestoreFieldValue {
+  stringValue?: string;
+  integerValue?: string;
+  doubleValue?: number;
+  booleanValue?: boolean;
+  arrayValue?: { values?: FirestoreFieldValue[] };
+}
+
+interface FirestoreRestDoc {
+  name?: string;
+  fields?: Record<string, FirestoreFieldValue>;
+}
+
+function extractTextField(
+  doc: FirestoreRestDoc | null | undefined,
+  field: string
+): string {
+  const entry = doc?.fields?.[field];
+  if (!entry) return '';
+  if (typeof entry.stringValue === 'string') return entry.stringValue.trim();
+  if (typeof entry.integerValue === 'string') return entry.integerValue.trim();
+  if (typeof entry.doubleValue === 'number' && Number.isFinite(entry.doubleValue)) {
+    return String(entry.doubleValue);
+  }
+  return '';
+}
+
+function extractDocId(doc: FirestoreRestDoc | null | undefined): string {
+  const name = doc?.name || '';
+  if (!name) return '';
+  const parts = name.split('/');
+  return parts[parts.length - 1] || '';
+}
+
+function extractSafeUserSummary(doc: FirestoreRestDoc): {
+  id: string;
+  loginId: string;
+  name: string;
+  nameAr?: string;
+  nameEn?: string;
+  username?: string;
+  email?: string;
+  role: string;
+  department?: string;
+} {
+  const docId = extractTextField(doc, 'id') || extractDocId(doc);
+  const loginId =
+    extractTextField(doc, 'loginId') ||
+    extractTextField(doc, 'badgeId') ||
+    extractTextField(doc, 'employeeId') ||
+    docId;
+  const nameAr = extractTextField(doc, 'nameAr');
+  const nameEn = extractTextField(doc, 'nameEn');
+  const name = extractTextField(doc, 'name') || nameAr || nameEn || loginId;
+  return {
+    id: docId,
+    loginId,
+    name,
+    ...(nameAr ? { nameAr } : {}),
+    ...(nameEn ? { nameEn } : {}),
+    ...(extractTextField(doc, 'username') ? { username: extractTextField(doc, 'username') } : {}),
+    ...(extractTextField(doc, 'email') ? { email: extractTextField(doc, 'email') } : {}),
+    role: extractTextField(doc, 'role') || 'officer',
+    ...(extractTextField(doc, 'department')
+      ? { department: extractTextField(doc, 'department') }
+      : {}),
+  };
+}
+
+function docMatchesIdentifier(doc: FirestoreRestDoc, targetKey: string): boolean {
+  if (!targetKey) return false;
+  const pathDocId = extractDocId(doc);
+  const candidateValues = [
+    pathDocId,
+    extractTextField(doc, 'id'),
+    extractTextField(doc, 'loginId'),
+    extractTextField(doc, 'badgeId'),
+    extractTextField(doc, 'employeeId'),
+    extractTextField(doc, 'username'),
+    extractTextField(doc, 'email'),
+  ];
+  return candidateValues.some((val) => {
+    if (!val) return false;
+    return normalizeIdentifierKey(val) === targetKey;
+  });
+}
+
+interface StoredPinLookupResult {
+  record: {
+    storedHash: string;
+    docId: string;
+    loginId: string;
+    role: string;
+    userSummary?: ReturnType<typeof extractSafeUserSummary>;
+  } | null;
+  firestoreError: string | null;
+}
+
+async function fetchFirestoreJson(
+  urlPath: string,
+  options: {
+    method: 'GET' | 'POST';
+    body?: unknown;
+    bearerToken?: string;
+    timeoutMs?: number;
+  }
+): Promise<{ ok: boolean; status: number; data: unknown; errorText?: string }> {
+  const baseDbUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIRESTORE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents`;
+
+  const attemptFetch = async (useBearer: boolean) => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (useBearer && options.bearerToken) {
+      headers.Authorization = `Bearer ${options.bearerToken}`;
+    }
+    const apiKeyParam =
+      !useBearer && FIRESTORE_API_KEY
+        ? `${urlPath.includes('?') ? '&' : '?'}key=${encodeURIComponent(FIRESTORE_API_KEY)}`
+        : '';
+    const fullUrl = `${baseDbUrl}${urlPath}${apiKeyParam}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 6000);
+    try {
+      const res = await fetch(fullUrl, {
+        method: options.method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        return {
+          ok: false,
+          status: res.status,
+          data: null,
+          errorText: errBody.slice(0, 300),
+        };
+      }
+      const json = await res.json().catch(() => null);
+      return { ok: true, status: res.status, data: json };
+    } catch (err) {
+      return {
+        ok: false,
+        status: 0,
+        data: null,
+        errorText: err instanceof Error ? err.message : String(err),
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // If a Bearer token was supplied and Firestore rejects it (e.g. stale/expired session token),
+  // automatically retry once with the project API key so regular badge+PIN logins never fail.
+  if (options.bearerToken) {
+    const withBearer = await attemptFetch(true);
+    if (withBearer.ok || (withBearer.status !== 401 && withBearer.status !== 403)) {
+      return withBearer;
+    }
+  }
+  return attemptFetch(false);
+}
+
+/**
+ * Fetches the user's salted PIN hash directly from Cloud Firestore on the server side.
+ * - Uses the exact projectId & firestoreDatabaseId from firebase-applet-config.json
+ * - Matches flexibly across loginId, badgeId, employeeId, username, email, id, and docId
+ * - Normalizes Arabic/Persian digits and whitespace
+ * - NEVER trusts or accepts `storedHash` from the client browser
+ */
+async function fetchStoredPinHashFromDatabase(
+  rawIdentifier: string,
+  bearerToken?: string
+): Promise<StoredPinLookupResult> {
+  const cleanId = normalizeCredentialServer(rawIdentifier);
+  const normalizedKey = normalizeIdentifierKey(rawIdentifier);
+  if (!cleanId || !normalizedKey) {
+    return { record: null, firestoreError: null };
+  }
+
+  const coreAlias = CORE_ACCOUNT_ALIASES[normalizedKey];
+  let hadSuccessfulFirestoreResponse = false;
+  let lastFirestoreError: string | null = null;
+
+  const toRecord = (doc: FirestoreRestDoc, fallbackDocId?: string) => {
+    const pinHash = extractTextField(doc, 'pin');
+    if (!pinHash) return null;
+    const summary = extractSafeUserSummary(doc);
+    return {
+      storedHash: pinHash,
+      docId: summary.id || fallbackDocId || cleanId,
+      loginId: summary.loginId || cleanId,
+      role: summary.role || 'officer',
+      userSummary: summary,
+    };
+  };
+
+  // 1. Direct document lookup for exact docId or known core docId
+  const directCandidates = Array.from(
+    new Set(
+      [coreAlias?.docId, /^[a-zA-Z0-9_.-]{3,128}$/.test(cleanId) ? cleanId : ''].filter(
+        Boolean
+      ) as string[]
+    )
+  );
+
+  for (const docId of directCandidates) {
+    const res = await fetchFirestoreJson(`/users/${encodeURIComponent(docId)}`, {
+      method: 'GET',
+      bearerToken,
+      timeoutMs: 5000,
+    });
+    if (res.ok && res.data && typeof res.data === 'object') {
+      hadSuccessfulFirestoreResponse = true;
+      const rec = toRecord(res.data as FirestoreRestDoc, docId);
+      if (rec) {
+        return { record: rec, firestoreError: null };
+      }
+    } else if (res.status === 404) {
+      hadSuccessfulFirestoreResponse = true;
+    } else {
+      lastFirestoreError = `GET /users/${docId} failed (HTTP ${res.status}): ${res.errorText || 'unknown error'}`;
+    }
+  }
+
+  // 2. Fast targeted structured queries on the most common exact fields (loginId, badgeId, employeeId, username, email)
+  const targetedQueries: Array<{ field: string; value: string }> = [
+    { field: 'loginId', value: cleanId },
+    { field: 'badgeId', value: cleanId },
+    { field: 'employeeId', value: cleanId },
+    { field: 'username', value: cleanId.toLowerCase() },
+    { field: 'email', value: cleanId.toLowerCase() },
+  ];
+
+  for (const q of targetedQueries) {
+    const res = await fetchFirestoreJson(':runQuery', {
+      method: 'POST',
+      bearerToken,
+      timeoutMs: 5000,
+      body: {
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          where: {
+            fieldFilter: {
+              field: { fieldPath: q.field },
+              op: 'EQUAL',
+              value: { stringValue: q.value },
+            },
+          },
+          limit: 5,
+        },
+      },
+    });
+    if (res.ok && Array.isArray(res.data)) {
+      hadSuccessfulFirestoreResponse = true;
+      const rows = res.data as Array<{ document?: FirestoreRestDoc }>;
+      for (const row of rows) {
+        if (!row.document) continue;
+        const rec = toRecord(row.document);
+        if (rec) {
+          return { record: rec, firestoreError: null };
+        }
+      }
+    } else {
+      lastFirestoreError = `runQuery(${q.field}) failed (HTTP ${res.status}): ${res.errorText || 'unknown error'}`;
+    }
+  }
+
+  // 3. Bounded full-directory scan via runQuery (handles Arabic/English numeral variants,
+  //    extra spaces, mixed casing, integer-stored badge IDs, and custom docId/id fields)
+  const scanRes = await fetchFirestoreJson(':runQuery', {
+    method: 'POST',
+    bearerToken,
+    timeoutMs: 7000,
+    body: {
+      structuredQuery: {
+        from: [{ collectionId: 'users' }],
+        limit: 500,
+      },
+    },
+  });
+
+  if (scanRes.ok && Array.isArray(scanRes.data)) {
+    hadSuccessfulFirestoreResponse = true;
+    const rows = scanRes.data as Array<{ document?: FirestoreRestDoc }>;
+    for (const row of rows) {
+      const doc = row.document;
+      if (!doc) continue;
+      if (docMatchesIdentifier(doc, normalizedKey)) {
+        const rec = toRecord(doc);
+        if (rec) {
+          return { record: rec, firestoreError: null };
+        }
+      }
+    }
+  } else {
+    lastFirestoreError = `runQuery(users scan) failed (HTTP ${scanRes.status}): ${scanRes.errorText || 'unknown error'}`;
+  }
+
+  // 4. Server-side core account fallback (environment override or seeded salted SHA-256 hash)
+  if (coreAlias) {
+    const envHash = coreAlias.envHashKey ? process.env[coreAlias.envHashKey]?.trim() : '';
+    const resolvedHash =
+      envHash && HASHED_PIN_RE.test(envHash) ? envHash : coreAlias.defaultHash;
+    return {
+      record: {
+        storedHash: resolvedHash,
+        docId: coreAlias.docId,
+        loginId: coreAlias.loginId,
+        role: coreAlias.docId === 'core-qa-9999' ? 'supervisor' : 'manager',
+      },
+      firestoreError: null,
+    };
+  }
+
+  if (!hadSuccessfulFirestoreResponse && lastFirestoreError) {
+    console.error('[AUTH][Firestore] Failed to read users collection from Firestore:', {
+      projectId: FIRESTORE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      configSource: firebaseConfigSourcePath,
+      identifier: cleanId,
+      error: lastFirestoreError,
+    });
+    return { record: null, firestoreError: lastFirestoreError };
+  }
+
+  return { record: null, firestoreError: null };
 }
 
 function verifyPinServerSide(rawPin: string, storedHash: string): boolean {
@@ -88,11 +549,40 @@ function verifyPinServerSide(rawPin: string, storedHash: string): boolean {
     return crypto.timingSafeEqual(bufA, bufB);
   }
 
-  // Legacy unhashed fallback strictly inside backend timing-safe check
-  const bufA = Buffer.from(cleanPin, 'utf8');
-  const bufB = Buffer.from(normalizeCredentialServer(stored), 'utf8');
-  if (bufA.length !== bufB.length) return false;
-  return crypto.timingSafeEqual(bufA, bufB);
+  // Legacy constant-length timing-safe check (hashes both inputs to fixed 32-byte digests)
+  const digestA = crypto.createHash('sha256').update(cleanPin, 'utf8').digest();
+  const digestB = crypto
+    .createHash('sha256')
+    .update(normalizeCredentialServer(stored), 'utf8')
+    .digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+async function verifyAdminCredentialsServer(
+  rawAdminId: string,
+  rawPin: string,
+  bearerToken?: string
+): Promise<{ verified: boolean; actorId: string; loginId: string; firestoreError?: string | null }> {
+  const cleanAdminId = normalizeIdentifierKey(rawAdminId);
+  const cleanPin = normalizeCredentialServer(rawPin);
+  if (!cleanAdminId || !cleanPin || !ADMIN_BYPASS_IDENTIFIERS.has(cleanAdminId)) {
+    return { verified: false, actorId: '', loginId: '' };
+  }
+
+  const { record: dbRecord, firestoreError } = await fetchStoredPinHashFromDatabase(
+    cleanAdminId,
+    bearerToken
+  );
+  if (!dbRecord?.storedHash) {
+    return { verified: false, actorId: '', loginId: '', firestoreError };
+  }
+
+  const verified = verifyPinServerSide(cleanPin, dbRecord.storedHash);
+  return {
+    verified,
+    actorId: verified ? dbRecord.docId : '',
+    loginId: verified ? dbRecord.loginId : '',
+  };
 }
 
 async function startServer() {
@@ -100,23 +590,21 @@ async function startServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
-  // Secure server-side Employee ID + PIN verification endpoint with 5-attempt / 5-minute device lockout
-  // and immediate bypass for Safety Manager (3569) & Technical Support (0000)
-  app.post('/api/auth/verify-pin', (req: Request, res: Response) => {
+  // Secure server-side Employee ID + PIN verification endpoint:
+  // - NEVER reads storedHash/storedPin from client request body
+  // - Fetches stored hash directly from Firestore on the server using firebase-applet-config.json
+  // - Matches flexibly across loginId/badgeId/employeeId/username/email/docId
+  // - Compares with crypto.timingSafeEqual
+  app.post('/api/auth/verify-pin', async (req: Request, res: Response) => {
     const now = Date.now();
     pruneExpiredLockouts(now);
 
     const rawIdentifier =
-      typeof req.body?.identifier === 'string' ? req.body.identifier : '';
-    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
-    const storedHash =
-      typeof req.body?.storedHash === 'string'
-        ? req.body.storedHash
-        : typeof req.body?.storedPin === 'string'
-          ? req.body.storedPin
-          : '';
+      typeof req.body?.identifier === 'string' ? req.body.identifier.slice(0, 128) : '';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.slice(0, 128) : '';
     const deviceKey = getLockoutKey(req, req.body?.deviceId);
     const adminBypass = isAdminBypassIdentifier(rawIdentifier);
+    const bearerToken = extractBearerToken(req);
 
     if (!rawPin || !rawIdentifier) {
       res.status(400).json({
@@ -131,7 +619,6 @@ async function startServer() {
 
     const existing = deviceLockoutStore.get(deviceKey);
 
-    // If locked and NOT an admin bypass identifier, enforce lockout immediately
     if (!adminBypass && existing && existing.lockoutUntil > now) {
       res.status(429).json({
         verified: false,
@@ -145,15 +632,39 @@ async function startServer() {
       return;
     }
 
-    // Clear stale expired lockout record before evaluating a new attempt
     if (existing && existing.lockoutUntil > 0 && existing.lockoutUntil <= now) {
       deviceLockoutStore.delete(deviceKey);
     }
 
-    const verified = Boolean(storedHash && verifyPinServerSide(rawPin, storedHash));
+    // Fetch stored PIN hash directly from Firestore on the server (ignoring any client-supplied hash)
+    const { record: dbRecord, firestoreError } = await fetchStoredPinHashFromDatabase(
+      rawIdentifier,
+      bearerToken
+    );
 
-    if (verified) {
-      // Successful login clears any device lockout immediately (including admin bypass unlock)
+    // If Firestore is unreachable/failed, NEVER misreport as "invalid credentials" or lock the device
+    if (firestoreError && !dbRecord) {
+      console.error(
+        `[AUTH][verify-pin] Returning 503 because Firestore connection failed for project=${FIRESTORE_PROJECT_ID} db=${FIRESTORE_DATABASE_ID}: ${firestoreError}`
+      );
+      res.status(503).json({
+        verified: false,
+        valid: false,
+        locked: false,
+        serviceUnavailable: true,
+        error:
+          'تعذر الاتصال بقاعدة البيانات السحابية للتحقق من حساب الموظف حالياً. يرجى المحاولة مجدداً بعد لحظات.',
+        failedAttempts: existing?.failedAttempts || 0,
+        maxAttempts: MAX_FAILED_ATTEMPTS,
+      });
+      return;
+    }
+
+    const verified = Boolean(
+      dbRecord?.storedHash && verifyPinServerSide(rawPin, dbRecord.storedHash)
+    );
+
+    if (verified && dbRecord) {
       deviceLockoutStore.delete(deviceKey);
       res.json({
         verified: true,
@@ -162,11 +673,13 @@ async function startServer() {
         failedAttempts: 0,
         maxAttempts: MAX_FAILED_ATTEMPTS,
         adminBypass,
+        docId: dbRecord.docId,
+        loginId: dbRecord.loginId,
+        ...(dbRecord.userSummary ? { userSummary: dbRecord.userSummary } : {}),
       });
       return;
     }
 
-    // Failed attempt: admin accounts (3569 / 0000) are never locked out
     if (adminBypass) {
       res.json({
         verified: false,
@@ -201,11 +714,18 @@ async function startServer() {
     });
   });
 
-  // Admin Unlock endpoint: immediately clears device lockout when 3569 or 0000 is entered
-  app.post('/api/auth/admin-unlock', (req: Request, res: Response) => {
-    const cleanAdminId = normalizeCredentialServer(req.body?.adminId).toLowerCase();
-    if (!ADMIN_UNLOCK_CODES.has(cleanAdminId)) {
-      res.status(403).json({ unlocked: false });
+  // Admin Device Unlock endpoint: strictly requires actual Manager (3569) or Support (0000) PIN verification
+  app.post('/api/auth/admin-unlock', async (req: Request, res: Response) => {
+    const rawAdminId = typeof req.body?.adminId === 'string' ? req.body.adminId : '';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
+    const bearerToken = extractBearerToken(req);
+
+    const authCheck = await verifyAdminCredentialsServer(rawAdminId, rawPin, bearerToken);
+    if (!authCheck.verified) {
+      res.status(403).json({
+        unlocked: false,
+        error: 'يرجى إدخال الرقم الوظيفي والرقم السري الصحيحين لمدير السلامة (3569) أو الدعم الفني (0000).',
+      });
       return;
     }
 
@@ -214,7 +734,39 @@ async function startServer() {
     deviceLockoutStore.delete(deviceKey);
     deviceLockoutStore.delete(ipKey);
 
-    res.json({ unlocked: true });
+    res.json({ unlocked: true, actorId: authCheck.actorId });
+  });
+
+  // Privileged Action Verification endpoint: mandatory real server-side PIN check
+  // before unlocking an approved record or voiding an approved record into ("سجل ملغى")
+  app.post('/api/auth/verify-admin-action', async (req: Request, res: Response) => {
+    const rawAdminId = typeof req.body?.adminId === 'string' ? req.body.adminId : '';
+    const rawPin = typeof req.body?.pin === 'string' ? req.body.pin : '';
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    const allowedActions = new Set(['unlock_record', 'void_record', 'delete_record']);
+
+    if (!allowedActions.has(action)) {
+      res.status(400).json({ verified: false, error: 'نوع الإجراء غير صالح.' });
+      return;
+    }
+
+    const bearerToken = extractBearerToken(req);
+    const authCheck = await verifyAdminCredentialsServer(rawAdminId, rawPin, bearerToken);
+    if (!authCheck.verified) {
+      res.status(403).json({
+        verified: false,
+        error: 'فشل التحقق الأمني: الرقم الوظيفي أو الرقم السري (PIN) لمدير السلامة / الدعم الفني غير صحيح.',
+      });
+      return;
+    }
+
+    res.json({
+      verified: true,
+      actorId: authCheck.actorId,
+      loginId: authCheck.loginId,
+      action,
+      verifiedAt: new Date().toISOString(),
+    });
   });
 
   // Ensure PWA manifest and Service Worker always serve with exact headers

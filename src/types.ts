@@ -47,7 +47,8 @@ export type WorkflowStatus =
   | 'pending_manager'
   | 'returned'
   | 'approved'
-  | 'approved_by_supervisor';
+  | 'approved_by_supervisor'
+  | 'cancelled';
 
 export interface HotelAreaOption {
   value: string;
@@ -92,7 +93,9 @@ export type RouteId =
   | 'oversight'
   | 'floors'
   | 'users'
-  | 'incident_investigation';
+  | 'incident_investigation'
+  | 'elevator_reports'
+  | 'admin_minutes';
 
 export interface UserAccount {
   id: string;
@@ -309,8 +312,13 @@ export interface HseReport {
   managerApprovedBy?: string;
   managerApprovedAt?: string;
   locked?: boolean;
+  unlockedById?: string;
   unlockedByName?: string;
   unlockedAt?: string;
+  cancelledAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancellationReason?: string;
   preparerStamp?: OfficialApprovalStamp;
   supervisorStamp?: OfficialApprovalStamp;
   managerStamp?: OfficialApprovalStamp;
@@ -630,8 +638,13 @@ export interface SupervisorDailyReport {
   managerSignature?: string;
   managerStamp?: OfficialApprovalStamp;
   locked?: boolean;
+  unlockedById?: string;
   unlockedByName?: string;
   unlockedAt?: string;
+  cancelledAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancellationReason?: string;
   updateHistory?: ReportUpdateLogEntry[];
 }
 
@@ -800,6 +813,79 @@ export interface PerformanceAlert {
   dispatchedVia?: Array<'in_app' | 'whatsapp' | 'email'>;
 }
 
+export type AdminViolationType =
+  | 'call_center_no_response'
+  | 'duty_negligence'
+  | 'uniform_ppe'
+  | 'attendance_delay'
+  | 'reporting_violation'
+  | 'safety_procedure'
+  | 'other';
+
+export type SafetyCallCenterStatus = 'answered' | 'no_answer';
+
+export type AdminMinuteApprovalStage =
+  | 'pending_employee'
+  | 'pending_supervisor'
+  | 'pending_manager'
+  | 'approved'
+  | 'cancelled';
+
+export interface AdminViolationMinute {
+  id: string;
+  employeeId: string;
+  employeeLoginId: string;
+  employeeName: string;
+  employeeRole: UserRole;
+  employeeDepartment: string;
+  employeeShift?: ShiftType;
+  violationDate: string; // YYYY-MM-DD
+  violationTime?: string; // HH:mm
+  shift: ShiftType;
+  violationType: AdminViolationType;
+  violationTypeLabelAr: string;
+  safetyCallCenterExt: '13';
+  callCenterStatus: SafetyCallCenterStatus;
+  callAttemptTime?: string;
+  location: string;
+  summary: string;
+  deductionPoints: number;
+  approvalStage: AdminMinuteApprovalStage;
+  status: WorkflowStatus;
+  // Stage 1: Employee Acknowledgment & Electronic Signature
+  employeeAcknowledgedAt?: string;
+  employeeResponseNote?: string;
+  employeeSignature?: string;
+  // Stage 2: Supervisor Verification & Approval
+  supervisorReviewedById?: string;
+  supervisorReviewedByName?: string;
+  supervisorReviewedAt?: string;
+  supervisorVerificationNote?: string;
+  supervisorSignature?: string;
+  supervisorStamp?: OfficialApprovalStamp;
+  // Stage 3: Manager Final Approval & Digital Stamp
+  managerApprovedById?: string;
+  managerApprovedByName?: string;
+  managerApprovedAt?: string;
+  managerDecisionNote?: string;
+  managerSignature?: string;
+  managerStamp?: OfficialApprovalStamp;
+  locked?: boolean;
+  unlockedById?: string;
+  unlockedByName?: string;
+  unlockedAt?: string;
+  // Soft-void ("سجل ملغى") fields
+  cancelledAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancellationReason?: string;
+  // Metadata
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface HseState {
   lang: Language;
   users: UserAccount[];
@@ -808,6 +894,7 @@ export interface HseState {
   hotelAreas?: HotelAreaOption[];
   dailyInspectionAxes?: DailyInspectionAxis[];
   reports: HseReport[];
+  adminMinutes?: AdminViolationMinute[];
   tasks: HseTask[];
   notifications: HseNotification[];
   shiftAttendances?: ShiftAttendanceRecord[];

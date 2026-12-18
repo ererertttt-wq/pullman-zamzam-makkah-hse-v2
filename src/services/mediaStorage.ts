@@ -143,10 +143,15 @@ export async function uploadImageToStorage(
     }
   }
 
+const MAX_STORAGE_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB hard ceiling matching storage.rules
+
   if (firebaseStorage) {
     try {
       const parsed = dataUrlToBlob(preparedSrc);
       if (parsed) {
+        if (parsed.blob.size === 0 || parsed.blob.size > MAX_STORAGE_IMAGE_BYTES) {
+          throw new Error('Image exceeds the 5 MB raster image upload limit.');
+        }
         const safePrefix = pathPrefix.replace(/[^a-zA-Z0-9/_-]/g, '_');
         const uniqueSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         const storageRef = ref(
@@ -173,10 +178,10 @@ export async function uploadImageToStorage(
 
   // Never slice base64 strings! Re-compress via canvas tightly so Firestore write units
   // (billed per 1 KiB) stay minimal if Storage is unreachable.
-  if (!preferPng && preparedSrc.length > 24_000) {
-    const compact = await recompressDataUrlSafely(preparedSrc, 360, 0.42);
-    if (compact.length > 24_000) {
-      return recompressDataUrlSafely(compact, 240, 0.35);
+  if (!preferPng && preparedSrc.length > 18_000) {
+    const compact = await recompressDataUrlSafely(preparedSrc, 320, 0.38);
+    if (compact.length > 18_000) {
+      return recompressDataUrlSafely(compact, 220, 0.32);
     }
     return compact;
   }

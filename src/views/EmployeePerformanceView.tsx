@@ -16,6 +16,7 @@ import {
 import { useMemo, useRef, useState } from 'react';
 import { getRoleLabel } from '../i18n';
 import type {
+  AdminViolationMinute,
   HseReport,
   HseTask,
   Language,
@@ -49,6 +50,7 @@ interface EmployeePerformanceViewProps {
   shiftHandovers: ShiftHandoverRecord[];
   supervisorDailyReports: SupervisorDailyReport[];
   performanceAlerts: PerformanceAlert[];
+  adminMinutes?: AdminViolationMinute[];
   onOpenIssueAlertModal: (opts?: {
     targetUserId?: string;
     evaluationMonth?: string;
@@ -71,6 +73,7 @@ export function EmployeePerformanceView({
   shiftHandovers,
   supervisorDailyReports,
   performanceAlerts,
+  adminMinutes = [],
   onOpenIssueAlertModal,
   onAcknowledgeAlert,
   onDeleteAlert,
@@ -101,6 +104,7 @@ export function EmployeePerformanceView({
         shiftHandovers,
         supervisorDailyReports,
         performanceAlerts,
+        adminMinutes,
       }),
     [
       users,
@@ -112,6 +116,7 @@ export function EmployeePerformanceView({
       shiftHandovers,
       supervisorDailyReports,
       performanceAlerts,
+      adminMinutes,
     ]
   );
 
@@ -609,6 +614,21 @@ export function EmployeePerformanceView({
                 )}
                 <span className="px-2.5 py-0.5 rounded-lg bg-[#EEF2EE] text-[#3B443B] text-[11px] font-extrabold font-mono-tabular">
                   الورديات الحاضرة: {activeEvaluation.presentDays}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black font-mono-tabular border ${
+                    activeEvaluation.disciplineIndex >= 85
+                      ? 'bg-[#DCFCE7] text-[#166534] border-[#86EFAC]'
+                      : activeEvaluation.disciplineIndex >= 70
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-[#FEE2E2] text-[#991B1B] border-[#FCA5A5]'
+                  }`}
+                >
+                  {isAr ? 'مؤشر الانضباط:' : 'Discipline:'}{' '}
+                  {activeEvaluation.disciplineIndex}%
+                  {activeEvaluation.adminMinutePenaltyPoints > 0
+                    ? ` (خصم محاضر -${activeEvaluation.adminMinutePenaltyPoints})`
+                    : ''}
                 </span>
               </div>
               <p className="text-xs text-[#4B5563] mt-1">

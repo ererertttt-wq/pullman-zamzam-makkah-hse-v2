@@ -242,6 +242,9 @@ export function FieldReportsView({
   const [selectedObsDetail, setSelectedObsDetail] = useState<string>(
     observationCategories[0]?.details[0] || ''
   );
+  const [entrapmentReleasedStatus, setEntrapmentReleasedStatus] = useState<
+    'نعم' | 'لا' | ''
+  >('نعم');
   const [selectedFireComponentLabel, setSelectedFireComponentLabel] =
     useState<string>(fireComponentChips[0]?.labelAr || '');
   const [selectedFireFault, setSelectedFireFault] = useState<string>(
@@ -318,11 +321,34 @@ export function FieldReportsView({
     [activeTypeMeta?.key, activeTypeMeta?.labelAr, reportType]
   );
 
-  const displayedObsCategories = useMemo(
+  const isFieldIncidentMode = useMemo(
     () =>
-      isSafetyFollowupMode ? safetyFollowupCategories : observationCategories,
-    [isSafetyFollowupMode, safetyFollowupCategories, observationCategories]
+      (activeTypeMeta?.key || reportType) === 'field_incident' ||
+      (activeTypeMeta?.labelAr || '').includes('واقعة ميدانية'),
+    [activeTypeMeta?.key, activeTypeMeta?.labelAr, reportType]
   );
+
+  const displayedObsCategories = useMemo(() => {
+    if (isSafetyFollowupMode) return safetyFollowupCategories;
+    if (!isFieldIncidentMode) return observationCategories;
+    const hasEntrapment = observationCategories.some(
+      (cat) => cat.id === 'entrapment' || cat.labelAr.trim() === 'احتجاز'
+    );
+    if (hasEntrapment) return observationCategories;
+    return [
+      ...observationCategories,
+      {
+        id: 'entrapment',
+        labelAr: 'احتجاز',
+        details: ['غرفة', 'دورات المياه', 'مكتب إداري', 'مستودعات'],
+      },
+    ];
+  }, [
+    isSafetyFollowupMode,
+    isFieldIncidentMode,
+    safetyFollowupCategories,
+    observationCategories,
+  ]);
 
   const activeObsCategory = useMemo(
     () =>
@@ -333,6 +359,14 @@ export function FieldReportsView({
   const activeObsDetails = useMemo(
     () => activeObsCategory?.details || [],
     [activeObsCategory]
+  );
+
+  const isEntrapmentCategorySelected = useMemo(
+    () =>
+      isFieldIncidentMode &&
+      (activeObsCategory?.id === 'entrapment' ||
+        activeObsCategory?.labelAr?.trim() === 'احتجاز'),
+    [isFieldIncidentMode, activeObsCategory?.id, activeObsCategory?.labelAr]
   );
 
   const isFirstAidComprehensiveLocationMode = useMemo(
@@ -1355,6 +1389,9 @@ export function FieldReportsView({
     ) {
       setSelectedRespDept('الصيانة الهندسية');
     }
+    if (matchedTypeOption?.category !== 'incident') {
+      setAttachedPhotos([]);
+    }
   };
 
   const handleSelectObsCategory = (categoryId: string) => {
@@ -1423,6 +1460,15 @@ export function FieldReportsView({
             `تصنيف الملاحظة: ${activeObservationCategoryLabel}`,
             `تفصيل الملاحظة / العنصر المتأثر: ${selectedObsDetail}`,
             `ملخص الملاحظة: ${activeObservationCategoryLabel} — ${selectedObsDetail}`,
+            ...(isEntrapmentCategorySelected && entrapmentReleasedStatus
+              ? [
+                  `هل تم فك الاحتجاز؟: ${entrapmentReleasedStatus} (${
+                    entrapmentReleasedStatus === 'نعم'
+                      ? 'تم فك الاحتجاز'
+                      : 'ما زال الاحتجاز قائماً'
+                  })`,
+                ]
+              : []),
           ]),
       `الإجراء الفوري المتخذ: ${selectedAction}`,
       ...(isResolvedFixAction
@@ -1478,6 +1524,8 @@ export function FieldReportsView({
     selectedFireFault,
     activeObservationCategoryLabel,
     selectedObsDetail,
+    isEntrapmentCategorySelected,
+    entrapmentReleasedStatus,
     activeTypeMeta.labelAr,
     isFirstAidComprehensiveLocationMode,
     formattedLocation,
@@ -1574,7 +1622,7 @@ export function FieldReportsView({
       severity: computedSeverity,
       title: autoReportPreview.title,
       notes: synchronizedNotes,
-      photos: attachedPhotos,
+      photos: activeTypeMeta.category === 'incident' ? attachedPhotos : [],
       workflowTrack: activeTypeMeta.workflowTrack,
       locationType: isFirstAidComprehensiveLocationMode
         ? ('admin_department' as ReportLocationType)
@@ -1672,7 +1720,7 @@ export function FieldReportsView({
       severity: computedSeverity,
       title: autoReportPreview.title,
       notes: buildStructuredNotesForIso(nowIso),
-      photos: attachedPhotos,
+      photos: activeTypeMeta.category === 'incident' ? attachedPhotos : [],
       status: 'pending_supervisor',
       createdAt: nowIso,
       createdById: user.id,
@@ -2849,6 +2897,56 @@ export function FieldReportsView({
                     );
                   })}
                 </div>
+
+                {isEntrapmentCategorySelected && (
+                  <div className="pt-3 mt-1 border-t border-[#EEF2EE] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[#47524A]">
+                        هل تم فك الاحتجاز؟
+                      </span>
+                      <span className="text-[11px] font-bold text-[#6E7A6E]">
+                        سؤال اختياري سريع
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {(
+                        [
+                          {
+                            value: 'نعم',
+                            label: 'نعم (تم فك الاحتجاز)',
+                          },
+                          {
+                            value: 'لا',
+                            label: 'لا (ما زال الاحتجاز قائماً)',
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const picked = entrapmentReleasedStatus === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              setEntrapmentReleasedStatus((prev) =>
+                                prev === opt.value ? '' : opt.value
+                              )
+                            }
+                            className={`rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 text-start transition cursor-pointer ${
+                              picked
+                                ? 'bg-[#47524A] text-white border-[#4ADE80] shadow-xs'
+                                : 'bg-[#F8FAF8] text-[#1E251E] border-[#DCE3DC] hover:bg-white hover:border-[#47524A]'
+                            }`}
+                          >
+                            <span className="leading-snug">{opt.label}</span>
+                            {picked && (
+                              <Check className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3893,66 +3991,68 @@ export function FieldReportsView({
           </div>
         </div>
 
-        {/* Optional Observation Photo Attachment */}
-        <div className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Camera className="w-4 h-4 text-[#3B443B]" />
-              <span className="text-xs font-extrabold text-[#3B443B]">
-                إرفاق صورة ميدانية (اختياري)
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <input
-                ref={photoInputRef}
-                type="file"
-                accept="image/*"
-                onChange={handlePhotoUpload}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={isCompressingPhoto}
-                onClick={() => photoInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2E362E] text-[#4ADE80] text-xs font-extrabold cursor-pointer disabled:opacity-60"
-              >
-                <Camera className="w-3.5 h-3.5" />
-                <span>
-                  {isCompressingPhoto
-                    ? 'جاري تجهيز الصورة...'
-                    : attachedPhotos.length > 0
-                      ? 'استبدال الصورة'
-                      : 'اختيار / التقاط صورة'}
+        {/* Optional Incident Photo Attachment — Strictly enabled ONLY for Incident Reports */}
+        {activeTypeMeta.category === 'incident' && (
+          <div className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Camera className="w-4 h-4 text-[#3B443B]" />
+                <span className="text-xs font-extrabold text-[#3B443B]">
+                  إرفاق صورة لتقرير الحادث (اختياري)
                 </span>
-              </button>
-            </div>
-          </div>
-
-          {attachedPhotos.length > 0 && (
-            <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-[#DCE3DC]">
-              <img
-                src={attachedPhotos[0]}
-                alt="معاينة الصورة المرفقة"
-                className="w-20 h-16 object-cover rounded-lg border border-[#D8DFD8] shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-extrabold text-[#166534]">
-                  تم إرفاق الصورة الميدانية بنجاح
-                </p>
-                <p className="text-[11px] font-semibold text-[#5A655A]">
-                  ستُدمج تلقائياً داخل بطاقة التقرير الرسمية عند التصدير أو الطباعة.
-                </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setAttachedPhotos([])}
-                className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-bold transition cursor-pointer shrink-0"
-              >
-                حذف
-              </button>
+              <div className="flex items-center gap-2">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isCompressingPhoto}
+                  onClick={() => photoInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2E362E] text-[#4ADE80] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>
+                    {isCompressingPhoto
+                      ? 'جاري تجهيز الصورة...'
+                      : attachedPhotos.length > 0
+                        ? 'استبدال الصورة'
+                        : 'اختيار / التقاط صورة'}
+                  </span>
+                </button>
+              </div>
             </div>
-          )}
-        </div>
+
+            {attachedPhotos.length > 0 && (
+              <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-[#DCE3DC]">
+                <img
+                  src={attachedPhotos[0]}
+                  alt="معاينة الصورة المرفقة"
+                  className="w-20 h-16 object-cover rounded-lg border border-[#D8DFD8] shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-extrabold text-[#166534]">
+                    تم إرفاق صورة الحادث بنجاح
+                  </p>
+                  <p className="text-[11px] font-semibold text-[#5A655A]">
+                    ستُدمج تلقائياً داخل بطاقة التقرير الرسمية عند التصدير أو الطباعة.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttachedPhotos([])}
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-xs font-bold transition cursor-pointer shrink-0"
+                >
+                  حذف
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Form Submit Action */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-[#EEF2EE]">

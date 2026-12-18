@@ -1,10 +1,12 @@
 import {
+  Ban,
   Check,
   CheckCircle2,
   Download,
   Edit3,
   Eye,
   FilePlus2,
+  FileWarning,
   FolderSearch,
   Lock,
   MessageCircle,
@@ -59,6 +61,8 @@ export interface ReportsArchiveViewProps {
   onShareWhatsApp: (report: HseReport) => void;
   onViewAutomatedDispatch?: (report: HseReport) => void;
   onNavigateToSubmitFieldReport?: () => void;
+  onNavigateToAdminMinutes?: () => void;
+  onRequestVoidReport?: (report: HseReport) => void;
   onAdminEditReport?: (report: HseReport) => void;
   onAdminDeleteReport?: (report: HseReport) => void;
 }
@@ -69,7 +73,8 @@ type ArchiveStatusFilter =
   | 'in_progress'
   | 'pending_manager'
   | 'final_approved'
-  | 'closed';
+  | 'closed'
+  | 'cancelled';
 
 function stripEnglishKeepAllowed(text: string): string {
   return text
@@ -101,18 +106,24 @@ function getActionStatusBadgeClasses(status?: UnifiedActionStatus): string {
   return 'bg-rose-50 text-rose-700 border-rose-200';
 }
 
+function isReportCancelled(r: HseReport): boolean {
+  return r.status === 'cancelled' || Boolean(r.cancelledAt);
+}
+
 function isReportFinalApproved(r: HseReport): boolean {
+  if (isReportCancelled(r)) return false;
   return Boolean(
     r.managerApprovedAt || r.status === 'approved' || isRecordLockedAfterApproval(r)
   );
 }
 
 function isReportClosed(r: HseReport): boolean {
+  if (isReportCancelled(r)) return false;
   return r.actionStatus === 'resolved';
 }
 
 function isReportPendingManager(r: HseReport): boolean {
-  if (isReportFinalApproved(r)) return false;
+  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
   return (
     r.status === 'pending_manager' ||
     (r.status === 'approved_by_supervisor' && !r.managerApprovedAt)
@@ -120,7 +131,7 @@ function isReportPendingManager(r: HseReport): boolean {
 }
 
 function isReportInProgress(r: HseReport): boolean {
-  if (isReportClosed(r)) return false;
+  if (isReportCancelled(r) || isReportClosed(r)) return false;
   return (
     r.actionStatus === 'in_progress' ||
     r.actionStatus === 'follow_up' ||
@@ -130,7 +141,9 @@ function isReportInProgress(r: HseReport): boolean {
 }
 
 function isReportOpen(r: HseReport): boolean {
-  if (isReportClosed(r) || isReportFinalApproved(r)) return false;
+  if (isReportCancelled(r) || isReportClosed(r) || isReportFinalApproved(r)) {
+    return false;
+  }
   return r.actionStatus === 'open' || r.status === 'open';
 }
 
@@ -138,7 +151,16 @@ function getArchiveLifecycleBadge(r: HseReport): {
   label: string;
   className: string;
   locked?: boolean;
+  cancelled?: boolean;
 } {
+  if (isReportCancelled(r)) {
+    return {
+      label: 'سجل ملغى',
+      className: 'bg-slate-200 text-slate-700 border-slate-300 line-through',
+      locked: true,
+      cancelled: true,
+    };
+  }
   if (isReportFinalApproved(r)) {
     return {
       label: 'معتمد نهائياً',
@@ -186,11 +208,14 @@ export function ReportsArchiveView({
   onShareWhatsApp,
   onViewAutomatedDispatch,
   onNavigateToSubmitFieldReport,
+  onNavigateToAdminMinutes,
+  onRequestVoidReport,
   onAdminEditReport,
   onAdminDeleteReport,
 }: ReportsArchiveViewProps) {
   // Strictly Technical Support (`0000` / `الدعم الفني`) ONLY for inline edit/delete controls
   const isSupportUser = isTechSupport(user);
+  const canVoidApprovedReports = canUnlockApprovedRecord(user);
   const canSeeAllReports =
     isSupportUser || isSystemAdmin(user) || isSupervisorTier(user.role);
 
@@ -223,7 +248,12 @@ export function ReportsArchiveView({
     let pendingManager = 0;
     let finalApproved = 0;
     let closed = 0;
+    let cancelled = 0;
     for (const r of visibleBase) {
+      if (isReportCancelled(r)) {
+        cancelled += 1;
+        continue;
+      }
       if (isReportOpen(r)) open += 1;
       if (isReportInProgress(r)) inProgress += 1;
       if (isReportPendingManager(r)) pendingManager += 1;
@@ -237,11 +267,13 @@ export function ReportsArchiveView({
       pending_manager: pendingManager,
       final_approved: finalApproved,
       closed,
+      cancelled,
     };
   }, [visibleBase]);
 
   const filtered = useMemo(() => {
     return visibleBase.filter((r) => {
+      if (statusFilter === 'cancelled' && !isReportCancelled(r)) return false;
       if (statusFilter === 'open' && !isReportOpen(r)) return false;
       if (statusFilter === 'in_progress' && !isReportInProgress(r)) return false;
       if (statusFilter === 'pending_manager' && !isReportPendingManager(r)) {
@@ -262,7 +294,8 @@ export function ReportsArchiveView({
         (r.floor || '').toLowerCase().includes(q) ||
         (r.area || '').toLowerCase().includes(q) ||
         (r.createdByName || '').toLowerCase().includes(q) ||
-        (r.notes || '').toLowerCase().includes(q)
+        (r.notes || '').toLowerCase().includes(q) ||
+        (r.cancellationReason || '').toLowerCase().includes(q)
       );
     });
   }, [visibleBase, statusFilter, trackFilter, searchQuery]);
@@ -310,6 +343,7 @@ export function ReportsArchiveView({
       count: statusCounts.final_approved,
     },
     { key: 'closed', label: 'مغلق', count: statusCounts.closed },
+    { key: 'cancelled', label: 'سجل ملغى', count: statusCounts.cancelled },
   ];
 
   return (
@@ -323,11 +357,21 @@ export function ReportsArchiveView({
               <span className="truncate">التقارير وسجل المتابعة</span>
             </h2>
             <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
-              استعراض وتصفية ومتابعة جميع البلاغات الميدانية وطلبات الصيانة، إغلاق الأعطال المعالجة، وطباعة وتصدير التقارير الرسمية.
+              استعراض وتصفية ومتابعة جميع البلاغات الميدانية وطلبات الصيانة والسجلات الملغاة، وإدارة المحاضر الإدارية.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onNavigateToAdminMinutes && (
+              <button
+                type="button"
+                onClick={onNavigateToAdminMinutes}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-[#4ADE80]/40 text-white text-xs sm:text-sm font-extrabold transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileWarning className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                <span>المحاضر الإدارية</span>
+              </button>
+            )}
             {onNavigateToSubmitFieldReport && (
               <button
                 type="button"
@@ -342,8 +386,8 @@ export function ReportsArchiveView({
         </div>
       </header>
 
-      {/* Status Filter Bar (`مفتوح` / `قيد المتابعة` / `بانتظار اعتماد المدير` / `معتمد نهائياً` / `مغلق`) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+      {/* Status Filter Bar (`مفتوح` / `قيد المتابعة` / `بانتظار اعتماد المدير` / `معتمد نهائياً` / `مغلق` / `سجل ملغى`) */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
         {FILTER_TABS.map((tab) => {
           const active = statusFilter === tab.key;
           return (
@@ -673,31 +717,53 @@ export function ReportsArchiveView({
                                 </button>
                               )}
 
-                              {isSupportUser && onAdminEditReport && (
-                                <button
-                                  type="button"
-                                  onClick={() => onAdminEditReport(r)}
-                                  title="تعديل السجل (الدعم الفني)"
-                                  aria-label="تعديل"
-                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#F4F6F4] hover:bg-[#3B443B] text-[#3B443B] hover:text-[#4ADE80] text-[11px] font-extrabold transition cursor-pointer"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                  <span>تعديل</span>
-                                </button>
-                              )}
+                              {!isReportCancelled(r) &&
+                                !locked &&
+                                isSupportUser &&
+                                onAdminEditReport && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAdminEditReport(r)}
+                                    title="تعديل السجل (الدعم الفني)"
+                                    aria-label="تعديل"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#F4F6F4] hover:bg-[#3B443B] text-[#3B443B] hover:text-[#4ADE80] text-[11px] font-extrabold transition cursor-pointer"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                    <span>تعديل</span>
+                                  </button>
+                                )}
 
-                              {isSupportUser && onAdminDeleteReport && (
-                                <button
-                                  type="button"
-                                  onClick={() => onAdminDeleteReport(r)}
-                                  title="حذف السجل (الدعم الفني)"
-                                  aria-label="حذف"
-                                  className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white text-[11px] font-extrabold transition cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>حذف</span>
-                                </button>
-                              )}
+                              {!isReportCancelled(r) &&
+                                isReportFinalApproved(r) &&
+                                canVoidApprovedReports &&
+                                onRequestVoidReport && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onRequestVoidReport(r)}
+                                    title="إلغاء السجل المعتمد (سجل ملغى)"
+                                    aria-label="إلغاء السجل"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white text-[11px] font-extrabold transition cursor-pointer"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>سجل ملغى</span>
+                                  </button>
+                                )}
+
+                              {!isReportCancelled(r) &&
+                                !isReportFinalApproved(r) &&
+                                isSupportUser &&
+                                onAdminDeleteReport && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAdminDeleteReport(r)}
+                                    title="حذف السجل (الدعم الفني)"
+                                    aria-label="حذف"
+                                    className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white text-[11px] font-extrabold transition cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>حذف</span>
+                                  </button>
+                                )}
                             </div>
                           </td>
                         </tr>
@@ -865,26 +931,45 @@ export function ReportsArchiveView({
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      {isSupportUser && onAdminEditReport && (
-                        <button
-                          type="button"
-                          onClick={() => onAdminEditReport(r)}
-                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#F4F6F4] text-[#3B443B] text-[11px] font-extrabold cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          <span>تعديل</span>
-                        </button>
-                      )}
-                      {isSupportUser && onAdminDeleteReport && (
-                        <button
-                          type="button"
-                          onClick={() => onAdminDeleteReport(r)}
-                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-extrabold cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>حذف</span>
-                        </button>
-                      )}
+                      {!isReportCancelled(r) &&
+                        !locked &&
+                        isSupportUser &&
+                        onAdminEditReport && (
+                          <button
+                            type="button"
+                            onClick={() => onAdminEditReport(r)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-[#F4F6F4] text-[#3B443B] text-[11px] font-extrabold cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </button>
+                        )}
+                      {!isReportCancelled(r) &&
+                        isReportFinalApproved(r) &&
+                        canVoidApprovedReports &&
+                        onRequestVoidReport && (
+                          <button
+                            type="button"
+                            onClick={() => onRequestVoidReport(r)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 text-rose-700 text-[11px] font-extrabold cursor-pointer"
+                          >
+                            <Ban className="w-3.5 h-3.5" />
+                            <span>سجل ملغى</span>
+                          </button>
+                        )}
+                      {!isReportCancelled(r) &&
+                        !isReportFinalApproved(r) &&
+                        isSupportUser &&
+                        onAdminDeleteReport && (
+                          <button
+                            type="button"
+                            onClick={() => onAdminDeleteReport(r)}
+                            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 text-rose-600 text-[11px] font-extrabold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف</span>
+                          </button>
+                        )}
                     </div>
                   </article>
                 );

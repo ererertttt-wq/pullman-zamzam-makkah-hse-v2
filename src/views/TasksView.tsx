@@ -2296,12 +2296,21 @@ export function TasksView({
                 !confirmationProgress.allConfirmed;
               const canReviewerApproveAnytime =
                 !isTaskLocked && (isManager || isSupervisor);
+              const hasMissingEmployeeConfirmation =
+                confirmationProgress.total > 0 &&
+                !confirmationProgress.allConfirmed;
+              const canReopenLockedForEmployeeConfirmation =
+                isTaskLocked &&
+                (isManager || isSupervisor || canUnlockApprovedRecord(user)) &&
+                (hasMissingEmployeeConfirmation ||
+                  canUnlockApprovedRecord(user));
               const canReviewerReturn =
-                !isTaskLocked &&
-                (isManager || isSupervisor) &&
-                (tk.status === 'completed_by_staff' ||
-                  tk.status === 'pending_supervisor' ||
-                  confirmationProgress.hasAnyConfirmed);
+                (!isTaskLocked &&
+                  (isManager || isSupervisor) &&
+                  (tk.status === 'completed_by_staff' ||
+                    tk.status === 'pending_supervisor' ||
+                    confirmationProgress.hasAnyConfirmed)) ||
+                canReopenLockedForEmployeeConfirmation;
 
               const canEditThisTask =
                 canAssign && (!isTaskLocked || canUnlockApprovedRecord(user));
@@ -2516,18 +2525,30 @@ export function TasksView({
                           onClick={() =>
                             onReturnTask(
                               tk.id,
-                              lang === 'ar'
-                                ? 'أعيدت المهمة للمُكلَّف لاستكمال التنفيذ والملاحظات.'
-                                : 'Returned to assignee for follow-up.'
+                              isTaskLocked && hasMissingEmployeeConfirmation
+                                ? lang === 'ar'
+                                  ? 'أُعيدت المهمة للموظف المُكلَّف لعدم وجود اعتماد/تنفيذ الموظف على الطلب.'
+                                  : 'Returned to assignee due to missing employee confirmation.'
+                                : lang === 'ar'
+                                  ? 'أعيدت المهمة للمُكلَّف لاستكمال التنفيذ والملاحظات.'
+                                  : 'Returned to assignee for follow-up.'
                             )
                           }
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800 font-extrabold text-xs cursor-pointer"
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border font-extrabold text-xs cursor-pointer ${
+                            isTaskLocked && hasMissingEmployeeConfirmation
+                              ? 'border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                              : 'border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-800'
+                          }`}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>
-                            {lang === 'ar'
-                              ? 'إعادة للمُكلَّف'
-                              : 'Return to Assignee'}
+                            {isTaskLocked && hasMissingEmployeeConfirmation
+                              ? lang === 'ar'
+                                ? 'إعادة لاعتماد الموظف'
+                                : 'Return for Employee Confirmation'
+                              : lang === 'ar'
+                                ? 'إعادة للمُكلَّف'
+                                : 'Return to Assignee'}
                           </span>
                         </button>
                       )}
@@ -3165,6 +3186,57 @@ export function TasksView({
             </div>
 
             <div className="px-5 py-3.5 bg-[#F4F6F4] border-t border-[#DCE3DC] flex flex-wrap items-center justify-end gap-2">
+              {(() => {
+                const viewingLocked =
+                  viewingTask.status === 'approved' ||
+                  viewingTask.status === 'approved_by_supervisor';
+                const viewingProgress = getTaskConfirmationProgress(
+                  viewingTask,
+                  users
+                );
+                const viewingMissingEmp =
+                  viewingProgress.total > 0 && !viewingProgress.allConfirmed;
+                const canReturnViewing =
+                  Boolean(onReturnTask) &&
+                  (isManager || isSupervisor || canUnlockApprovedRecord(user)) &&
+                  ((!viewingLocked &&
+                    (viewingTask.status === 'completed_by_staff' ||
+                      viewingTask.status === 'pending_supervisor' ||
+                      viewingProgress.hasAnyConfirmed)) ||
+                    (viewingLocked &&
+                      (viewingMissingEmp || canUnlockApprovedRecord(user))));
+                if (!canReturnViewing || !onReturnTask) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = viewingTask.id;
+                      const note =
+                        viewingLocked && viewingMissingEmp
+                          ? lang === 'ar'
+                            ? 'أُعيدت المهمة للموظف المُكلَّف لعدم وجود اعتماد/تنفيذ الموظف على الطلب.'
+                            : 'Returned to assignee due to missing employee confirmation.'
+                          : lang === 'ar'
+                            ? 'أعيدت المهمة للمُكلَّف لاستكمال التنفيذ والملاحظات.'
+                            : 'Returned to assignee for follow-up.';
+                      setViewingTask(null);
+                      void onReturnTask(targetId, note);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-extrabold cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>
+                      {viewingLocked && viewingMissingEmp
+                        ? lang === 'ar'
+                          ? 'إعادة لاعتماد الموظف'
+                          : 'Return for Employee Confirmation'
+                        : lang === 'ar'
+                          ? 'إعادة للمُكلَّف'
+                          : 'Return to Assignee'}
+                    </span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => {

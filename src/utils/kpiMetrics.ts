@@ -448,6 +448,7 @@ export function computeKpiSummary(params: {
   const cutoffMs = isMonthFiltered ? null : getScopeCutoffMs(scope);
 
   const filteredReports = reports.filter((r) => {
+    if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
     if (isMonthFiltered && extractMonthKey(r.createdAt) !== selectedMonth) {
       return false;
     }
@@ -460,6 +461,7 @@ export function computeKpiSummary(params: {
   });
 
   const filteredTasks = tasks.filter((tk) => {
+    if (tk.status === 'cancelled') return false;
     if (isMonthFiltered && extractMonthKey(tk.createdAt) !== selectedMonth) {
       return false;
     }
@@ -487,6 +489,7 @@ export function computeKpiSummary(params: {
   });
 
   const filteredDailyReports = supervisorDailyReports.filter((dr) => {
+    if (dr.status === 'cancelled' || Boolean(dr.cancelledAt)) return false;
     if (
       isMonthFiltered &&
       extractMonthKey(dr.date || dr.submittedAt) !== selectedMonth

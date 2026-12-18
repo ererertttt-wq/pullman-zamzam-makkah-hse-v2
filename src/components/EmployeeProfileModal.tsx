@@ -15,7 +15,13 @@ import {
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getLocalizedUserName, getUserRoleLabel } from '../i18n';
 import { fetchSingleUserFromFirestore } from '../services/firestoreSync';
-import type { Language, ShiftType, UserAccount, WeekdayKey } from '../types';
+import type {
+  AdminViolationMinute,
+  Language,
+  ShiftType,
+  UserAccount,
+  WeekdayKey,
+} from '../types';
 import {
   getStandardShiftWindow,
   getWeekdayLabelAr,
@@ -33,6 +39,7 @@ interface EmployeeProfileModalProps {
   lang: Language;
   currentUser: UserAccount;
   users: UserAccount[];
+  adminMinutes?: AdminViolationMinute[];
   onClose: () => void;
   onHydrateUserFromCloud?: (user: UserAccount) => void;
   onSaveSchedule: (
@@ -87,6 +94,7 @@ export function EmployeeProfileModal({
   lang,
   currentUser,
   users,
+  adminMinutes = [],
   onClose,
   onHydrateUserFromCloud,
   onSaveSchedule,
@@ -408,6 +416,54 @@ export function EmployeeProfileModal({
               {departmentLabel}
             </span>
           </div>
+
+          {/* Live Discipline Index linked to Approved Administrative Minutes (Voided = 0 impact) */}
+          {(() => {
+            const approvedMinutes = adminMinutes.filter((m) => {
+              if (
+                m.status === 'cancelled' ||
+                m.approvalStage === 'cancelled' ||
+                Boolean(m.cancelledAt)
+              ) {
+                return false;
+              }
+              if (m.approvalStage !== 'approved' && m.status !== 'approved') {
+                return false;
+              }
+              return (
+                m.employeeId === targetUser.id ||
+                m.employeeLoginId === targetUser.loginId
+              );
+            });
+            const deductedPoints = approvedMinutes.reduce(
+              (sum, m) => sum + (Number(m.deductionPoints) || 0),
+              0
+            );
+            const disciplineIndex = Math.max(0, 100 - deductedPoints);
+            return (
+              <div className="p-3.5 rounded-xl bg-[#F4F8F4] border border-[#DCE3DC] flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-black text-[#3B443B]">
+                    مؤشر الانضباط الوظيفي (مرتبط بالمحاضر الإدارية المعتمدة)
+                  </p>
+                  <p className="text-[11px] font-semibold text-[#5F6862] mt-0.5">
+                    عدد المحاضر المعتمدة: {approvedMinutes.length} · إجمالي نقاط الخصم: -{deductedPoints} نقطة (السجلات الملغاة لا تؤثر)
+                  </p>
+                </div>
+                <div
+                  className={`px-3.5 py-1.5 rounded-xl font-mono-tabular text-sm font-black border ${
+                    disciplineIndex >= 85
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : disciplineIndex >= 70
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : 'bg-rose-50 text-rose-800 border-rose-300'
+                  }`}
+                >
+                  {disciplineIndex}%
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Read-only notice for regular officers */}
           {!canEdit && (

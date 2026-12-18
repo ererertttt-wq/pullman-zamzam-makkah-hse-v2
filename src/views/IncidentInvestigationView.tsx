@@ -745,67 +745,61 @@ export function IncidentInvestigationView({
 
   return (
     <div dir="rtl" className="space-y-5 pb-10">
-      {/* Top Executive Header Strip */}
-      <section className="rounded-2xl bg-[#133A2A] text-white p-5 border-b-4 border-[#4ADE80] shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-start gap-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-white/10 border border-[#4ADE80]/40 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-6 h-6 text-[#4ADE80]" />
+      {/* Executive Pullman Zamzam Makkah Header (Unified Reports Design) */}
+      <header className="bg-[#3B443B] rounded-2xl px-4 py-4 sm:px-6 sm:py-5 text-white border border-[#2E362E]">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2 leading-snug">
+                <ShieldAlert className="w-5 h-5 text-[#4ADE80] shrink-0" />
+                <span>تقرير التحقيق في الحادث</span>
+              </h2>
+              <span className="px-2 py-0.5 rounded-lg bg-[#4ADE80]/20 border border-[#4ADE80]/40 text-[#4ADE80] font-mono-tabular text-[11px] font-extrabold">
+                INV-
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-white/10 text-[#DCE5DD] text-[11px] font-bold">
+                للمشرفين ومدير السلامة فقط
+              </span>
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-xl font-black text-white">
-                  تقرير التحقيق في الحادث
-                </h1>
-                <span className="px-2.5 py-0.5 rounded-lg bg-[#4ADE80]/20 border border-[#4ADE80]/50 text-[#A7F3D0] text-xs font-extrabold">
-                  INV-
-                </span>
-                <span className="px-2.5 py-0.5 rounded-lg bg-white/10 text-emerald-100 text-[11px] font-bold">
-                  للمشرفين ومدير السلامة فقط
-                </span>
-              </div>
-              <p className="text-xs text-emerald-100/90 font-semibold mt-1 leading-relaxed">
-                النموذج الرسمي المعتمد للتحقيق في حوادث النزلاء والموظفين
-                والزوار وتلفيات المنشأة — فندق بولمان زمزم مكة (التوقيت المعتمد:
-                مكة المكرمة)
-              </p>
-            </div>
+            <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
+              النموذج الرسمي المعتمد للتحقيق في حوادث النزلاء والموظفين والزوار وتلفيات المنشأة — فندق بولمان زمزم مكة (التوقيت المعتمد: مكة المكرمة).
+            </p>
           </div>
 
-          {/* Tabs */}
-          <div className="flex items-center gap-2 bg-black/20 p-1.5 rounded-xl border border-white/15 shrink-0">
+          {/* Unified Action Tabs */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setActiveTab('create')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition whitespace-nowrap cursor-pointer ${
                 activeTab === 'create'
-                  ? 'bg-[#4ADE80] text-[#133A2A]'
-                  : 'text-white/90 hover:bg-white/10'
+                  ? 'bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]'
+                  : 'bg-white/10 hover:bg-white/15 text-white border border-white/15'
               }`}
             >
-              <FilePlus2 className="w-4 h-4" />
+              <FilePlus2 className="w-4 h-4 shrink-0" />
               <span>إنشاء تقرير تحقيق</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('archive')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition whitespace-nowrap cursor-pointer ${
                 activeTab === 'archive'
-                  ? 'bg-[#4ADE80] text-[#133A2A]'
-                  : 'text-white/90 hover:bg-white/10'
+                  ? 'bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]'
+                  : 'bg-white/10 hover:bg-white/15 text-white border border-white/15'
               }`}
             >
-              <FileSearch className="w-4 h-4" />
+              <FileSearch className="w-4 h-4 shrink-0" />
               <span>سجل التحقيقات ({investigationReports.length})</span>
               {pendingManagerCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-black">
+                <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white font-mono-tabular text-[10px] font-black">
                   {pendingManagerCount}
                 </span>
               )}
             </button>
           </div>
         </div>
-      </section>
+      </header>
 
       {/* Post-Submit Official Confirmation Banner & Card Preview */}
       {submittedReport && activeTab === 'create' && (
@@ -829,7 +823,7 @@ export function IncidentInvestigationView({
                 type="button"
                 disabled={exportingPngId === submittedReport.id}
                 onClick={() => void handleDownloadPng(submittedReport)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
                 <Download className="w-4 h-4" />
                 <span>
@@ -841,7 +835,7 @@ export function IncidentInvestigationView({
               <button
                 type="button"
                 onClick={() => onPrintReport(submittedReport.id)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#133A2A] bg-white hover:bg-emerald-50 text-[#133A2A] text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#3B443B] bg-white hover:bg-emerald-50 text-[#3B443B] text-xs font-extrabold cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>طباعة A4</span>
@@ -868,10 +862,10 @@ export function IncidentInvestigationView({
       {activeTab === 'create' && (
         <div className="space-y-5">
           {/* Dynamic Incident Category Selector */}
-          <section className="bg-white rounded-2xl border border-[#D5DDD6] p-4 sm:p-5 shadow-xs space-y-3">
+          <section className="bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <h2 className="text-sm font-black text-[#133A2A]">
+                <h2 className="text-sm font-black text-[#3B443B]">
                   حالة الحادثة (اختر التصنيف لتخصيص حقول النموذج تلقائياً)
                 </h2>
                 <p className="text-xs font-semibold text-slate-500 mt-0.5">
@@ -882,7 +876,7 @@ export function IncidentInvestigationView({
               <button
                 type="button"
                 onClick={() => setShowLivePreview((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#133A2A]/30 bg-[#EAF2EE] hover:bg-[#DCE9E2] text-[#133A2A] text-xs font-extrabold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#3B443B]/30 bg-[#F4F6F4] hover:bg-[#EEF2EE] text-[#3B443B] text-xs font-extrabold cursor-pointer"
               >
                 <Eye className="w-4 h-4" />
                 <span>
@@ -903,13 +897,13 @@ export function IncidentInvestigationView({
                     onClick={() => setIncidentCategory(opt.key)}
                     className={`rounded-xl border-2 p-3.5 text-right transition cursor-pointer ${
                       selected
-                        ? 'border-[#133A2A] bg-[#133A2A] text-white shadow-sm'
-                        : 'border-[#D5DDD6] bg-[#FAFDFB] hover:border-[#133A2A]/50 text-slate-800'
+                        ? 'border-[#3B443B] bg-[#3B443B] text-white shadow-sm'
+                        : 'border-[#DCE3DC] bg-[#F4F6F4] hover:border-[#3B443B]/50 text-slate-800'
                     }`}
                   >
                     <p
                       className={`text-sm font-black ${
-                        selected ? 'text-[#4ADE80]' : 'text-[#133A2A]'
+                        selected ? 'text-[#4ADE80]' : 'text-[#3B443B]'
                       }`}
                     >
                       {opt.labelAr}
@@ -928,11 +922,11 @@ export function IncidentInvestigationView({
           </section>
 
           {/* SECTION 1: معلومات عامة عن الحادثة */}
-          <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
+          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
             <SectionHeader
               number="1"
               title="معلومات عامة عن الحادثة"
-              icon={<MapPin className="w-4 h-4 text-[#133A2A]" />}
+              icon={<MapPin className="w-4 h-4 text-[#3B443B]" />}
             />
             <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               <div>
@@ -943,7 +937,7 @@ export function IncidentInvestigationView({
                   type="date"
                   value={incidentDate}
                   onChange={(e) => setIncidentDate(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 />
               </div>
 
@@ -955,7 +949,7 @@ export function IncidentInvestigationView({
                   type="time"
                   value={incidentTime}
                   onChange={(e) => setIncidentTime(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 />
               </div>
 
@@ -966,7 +960,7 @@ export function IncidentInvestigationView({
                 <select
                   value={floor}
                   onChange={(e) => setFloor(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 >
                   {PULLMAN_INVESTIGATION_FLOOR_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -983,7 +977,7 @@ export function IncidentInvestigationView({
                 <select
                   value={facilityType}
                   onChange={(e) => handleSelectFacilityType(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 >
                   {activeFacilityAreaOptions.map((opt) => (
                     <option key={opt} value={opt}>
@@ -1005,7 +999,7 @@ export function IncidentInvestigationView({
                   value={incidentLocation}
                   onChange={(e) => setIncidentLocation(e.target.value)}
                   placeholder="مثال: مطعم الياسمين، دورة مياه الرجال M1، أمام مصعد 4"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 />
               </div>
 
@@ -1016,7 +1010,7 @@ export function IncidentInvestigationView({
                 <select
                   value={responsibleDepartment}
                   onChange={(e) => setResponsibleDepartment(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 >
                   {activeResponsibleDepartmentOptions.map((dept) => (
                     <option key={dept} value={dept}>
@@ -1092,7 +1086,7 @@ export function IncidentInvestigationView({
                     value={damagedAssetArea}
                     onChange={(e) => setDamagedAssetArea(e.target.value)}
                     placeholder="مثال: باب زجاجي، جدار جبسي، عربة خدمة، مرش حريق..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1106,7 +1100,7 @@ export function IncidentInvestigationView({
                       setResponsibleOrCausingParty(e.target.value)
                     }
                     placeholder="مثال: مقاول خارجي / عطل فني / حادث عرضي..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -1118,17 +1112,17 @@ export function IncidentInvestigationView({
                     value={propertyDamageSummary}
                     onChange={(e) => setPropertyDamageSummary(e.target.value)}
                     placeholder="اشرح حجم الضرر والتلفيات التي لحقت بالمنشأة أو المعدات..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
               </div>
             </section>
           ) : (
-            <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
+            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="2"
                 title={`بيانات الشخص المصاب (${getIncidentCategoryLabelAr(incidentCategory)})`}
-                icon={<Stethoscope className="w-4 h-4 text-[#133A2A]" />}
+                icon={<Stethoscope className="w-4 h-4 text-[#3B443B]" />}
               />
               <div className="p-4 sm:p-5 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -1141,7 +1135,7 @@ export function IncidentInvestigationView({
                       value={injuredFullName}
                       onChange={(e) => setInjuredFullName(e.target.value)}
                       placeholder="الاسم الكامل للشخص المصاب"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
 
@@ -1157,7 +1151,7 @@ export function IncidentInvestigationView({
                           value={roomNumber}
                           onChange={(e) => setRoomNumber(e.target.value)}
                           placeholder="مثال: 1804"
-                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
                       </div>
                       <div>
@@ -1169,7 +1163,7 @@ export function IncidentInvestigationView({
                           value={nationality}
                           onChange={(e) => setNationality(e.target.value)}
                           placeholder="مثال: سعودي / إندونيسي / مصري..."
-                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
                       </div>
                     </>
@@ -1187,7 +1181,7 @@ export function IncidentInvestigationView({
                           value={employeeId}
                           onChange={(e) => setEmployeeId(e.target.value)}
                           placeholder="الرقم الوظيفي للموظف"
-                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
                       </div>
                       <div>
@@ -1201,7 +1195,7 @@ export function IncidentInvestigationView({
                             setEmployeeDepartment(e.target.value)
                           }
                           placeholder="القسم الذي يتبع له الموظف"
-                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
                       </div>
                     </>
@@ -1218,7 +1212,7 @@ export function IncidentInvestigationView({
                         value={nationality}
                         onChange={(e) => setNationality(e.target.value)}
                         placeholder="الجنسية"
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                       />
                     </div>
                   )}
@@ -1232,7 +1226,7 @@ export function IncidentInvestigationView({
                       value={contactPhone}
                       onChange={(e) => setContactPhone(e.target.value)}
                       placeholder="05XXXXXXXX"
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
 
@@ -1245,7 +1239,7 @@ export function IncidentInvestigationView({
                       value={injuryType}
                       onChange={(e) => setInjuryType(e.target.value)}
                       placeholder="مثال: انزلاق وكدمة في الركبة / جرح سطحي / إغماء / حرق بسيط..."
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1259,7 +1253,7 @@ export function IncidentInvestigationView({
                       onChange={(e) =>
                         setDutyManagerFrontOfficeNotified(e.target.checked)
                       }
-                      className="w-4 h-4 accent-[#133A2A] rounded"
+                      className="w-4 h-4 accent-[#3B443B] rounded"
                     />
                     <span className="text-xs font-extrabold text-sky-950">
                       تم إشعار مدير المناوبة وعلاقات النزلاء (Duty Manager /
@@ -1283,7 +1277,7 @@ export function IncidentInvestigationView({
                             onClick={() => setPpeWorn(opt.value)}
                             className={`py-2 rounded-lg border text-xs font-extrabold cursor-pointer transition ${
                               ppeWorn === opt.value
-                                ? 'bg-[#133A2A] text-white border-[#133A2A]'
+                                ? 'bg-[#3B443B] text-white border-[#3B443B]'
                                 : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-50'
                             }`}
                           >
@@ -1298,7 +1292,7 @@ export function IncidentInvestigationView({
                         type="checkbox"
                         checked={hrNotified}
                         onChange={(e) => setHrNotified(e.target.checked)}
-                        className="w-4 h-4 accent-[#133A2A] rounded"
+                        className="w-4 h-4 accent-[#3B443B] rounded"
                       />
                       <span className="text-xs font-extrabold text-amber-950">
                         تم إشعار الموارد البشرية (HR)
@@ -1336,7 +1330,7 @@ export function IncidentInvestigationView({
                       value={hospitalName}
                       onChange={(e) => setHospitalName(e.target.value)}
                       placeholder="مثال: مستشفى أجياد للطوارئ / مستشفى النور التخصصي..."
-                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
                 )}
@@ -1345,14 +1339,14 @@ export function IncidentInvestigationView({
           )}
 
           {/* SECTION 3: بيانات الشهود (إن وجد) — up to 3 */}
-          <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
-            <div className="bg-[#EAF2EE] px-4 py-3 border-b border-[#D4E0D9] flex items-center justify-between gap-2">
+          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+            <div className="bg-[#F4F6F4] px-4 py-3 border-b border-[#D4E0D9] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+                <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-white text-xs font-black flex items-center justify-center shrink-0">
                   3
                 </span>
-                <Users className="w-4 h-4 text-[#133A2A]" />
-                <h2 className="text-sm font-black text-[#133A2A]">
+                <Users className="w-4 h-4 text-[#3B443B]" />
+                <h2 className="text-sm font-black text-[#3B443B]">
                   بيانات الشهود (إن وجد — حتى 3 شهود)
                 </h2>
               </div>
@@ -1360,7 +1354,7 @@ export function IncidentInvestigationView({
                 <button
                   type="button"
                   onClick={handleAddWitness}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-extrabold cursor-pointer"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>إضافة شاهد</span>
@@ -1371,7 +1365,7 @@ export function IncidentInvestigationView({
               {witnesses.map((w, idx) => (
                 <div
                   key={`witness-form-${idx}`}
-                  className="rounded-xl border border-[#DCE5DF] bg-[#FAFDFB] p-3 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
+                  className="rounded-xl border border-[#DCE3DC] bg-[#F4F6F4] p-3 grid grid-cols-1 sm:grid-cols-12 gap-3 items-end"
                 >
                   <div className="sm:col-span-4">
                     <label className="block text-[11px] font-extrabold text-slate-600 mb-1">
@@ -1384,7 +1378,7 @@ export function IncidentInvestigationView({
                         handleUpdateWitness(idx, 'name', e.target.value)
                       }
                       placeholder="الاسم الكامل"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
                   <div className="sm:col-span-4">
@@ -1398,7 +1392,7 @@ export function IncidentInvestigationView({
                         handleUpdateWitness(idx, 'phone', e.target.value)
                       }
                       placeholder="05XXXXXXXX"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
                   <div className="sm:col-span-3">
@@ -1412,7 +1406,7 @@ export function IncidentInvestigationView({
                         handleUpdateWitness(idx, 'role', e.target.value)
                       }
                       placeholder="موظف / نزيل / مرافق"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
                   </div>
                   <div className="sm:col-span-1 flex justify-end">
@@ -1431,11 +1425,11 @@ export function IncidentInvestigationView({
           </section>
 
           {/* SECTION 4: وصف الحادث والأدلة */}
-          <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
+          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
             <SectionHeader
               number="4"
               title="وصف الحادث والأدلة"
-              icon={<FileSearch className="w-4 h-4 text-[#133A2A]" />}
+              icon={<FileSearch className="w-4 h-4 text-[#3B443B]" />}
             />
             <div className="p-4 sm:p-5 space-y-4">
               <div>
@@ -1447,7 +1441,7 @@ export function IncidentInvestigationView({
                   value={detailedDescription}
                   onChange={(e) => setDetailedDescription(e.target.value)}
                   placeholder="اكتب تسلسل وقائع الحادث بدقة، كيفية وقوعه، والأشخاص أو الفرق المتواجدة في الموقع..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 />
               </div>
 
@@ -1470,10 +1464,10 @@ export function IncidentInvestigationView({
               </div>
 
               {/* Compressed Photo Uploader (< 200 KB) */}
-              <div className="rounded-xl border border-[#D4E0D9] bg-[#FAFDFB] p-3.5 space-y-3">
+              <div className="rounded-xl border border-[#D4E0D9] bg-[#F4F6F4] p-3.5 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <p className="text-xs font-extrabold text-[#133A2A] flex items-center gap-1.5">
+                    <p className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
                       <Camera className="w-4 h-4" />
                       <span>
                         إرفاق صور فوتوغرافية للموقع ({photos.length} / 4)
@@ -1484,7 +1478,7 @@ export function IncidentInvestigationView({
                       أقل من 200 كيلوبايت لكل صورة).
                     </p>
                   </div>
-                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-extrabold cursor-pointer shrink-0">
+                  <label className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer shrink-0">
                     <Camera className="w-4 h-4" />
                     <span>
                       {compressingPhotos ? 'جاري ضغط الصور...' : 'إضافة صور'}
@@ -1510,7 +1504,7 @@ export function IncidentInvestigationView({
                       return (
                         <div
                           key={`upload-inv-photo-${idx}`}
-                          className="relative rounded-xl overflow-hidden border border-[#CBD7D0] bg-white"
+                          className="relative rounded-xl overflow-hidden border border-[#DCE3DC] bg-white"
                         >
                           <img
                             src={src}
@@ -1549,7 +1543,7 @@ export function IncidentInvestigationView({
                   value={otherEvidence}
                   onChange={(e) => setOtherEvidence(e.target.value)}
                   placeholder="مثال: تقرير فني من الهندسة، سجل دخول الغرفة، تصريح عمل، تقرير إسعافي..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                 />
               </div>
             </div>
@@ -1558,11 +1552,11 @@ export function IncidentInvestigationView({
           {/* SECTION 5 & SECTION 6 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* SECTION 5: تحليل الأسباب الجذرية */}
-            <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
+            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="5"
                 title="تحليل الأسباب الجذرية"
-                icon={<AlertTriangle className="w-4 h-4 text-[#133A2A]" />}
+                icon={<AlertTriangle className="w-4 h-4 text-[#3B443B]" />}
               />
               <div className="p-4 sm:p-5 space-y-4">
                 <div>
@@ -1574,7 +1568,7 @@ export function IncidentInvestigationView({
                     value={directCause}
                     onChange={(e) => setDirectCause(e.target.value)}
                     placeholder="ما هو السبب المباشر الذي أدى إلى وقوع الحادث لحظياً؟"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1586,18 +1580,18 @@ export function IncidentInvestigationView({
                     value={rootCause}
                     onChange={(e) => setRootCause(e.target.value)}
                     placeholder="ما هو السبب الجذري الأساسي (تنظيمي / فني / إجرائي) الذي سمح بحدوث السبب المباشر؟"
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
               </div>
             </section>
 
             {/* SECTION 6: الإجراءات التصحيحية والوقائية */}
-            <section className="bg-white rounded-2xl border border-[#D5DDD6] overflow-hidden shadow-xs">
+            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="6"
                 title="الإجراءات التصحيحية والوقائية"
-                icon={<ClipboardCheck className="w-4 h-4 text-[#133A2A]" />}
+                icon={<ClipboardCheck className="w-4 h-4 text-[#3B443B]" />}
               />
               <div className="p-4 sm:p-5 space-y-4">
                 <div>
@@ -1609,7 +1603,7 @@ export function IncidentInvestigationView({
                     value={immediateAction}
                     onChange={(e) => setImmediateAction(e.target.value)}
                     placeholder="الإجراءات العاجلة التي تم تنفيذها فور وقوع الحادث لإزالة الخطر وتأمين الموقع..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1621,7 +1615,7 @@ export function IncidentInvestigationView({
                     value={preventiveAction}
                     onChange={(e) => setPreventiveAction(e.target.value)}
                     placeholder="التوصيات والإجراءات الوقائية طويلة المدى لمنع تكرار الحادث مستقبلاً..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                   />
                 </div>
               </div>
@@ -1629,9 +1623,9 @@ export function IncidentInvestigationView({
           </div>
 
           {/* SECTION 7: الاعتماد والتوقيع */}
-          <section className="bg-white rounded-2xl border-2 border-[#133A2A]/25 overflow-hidden shadow-xs">
-            <div className="bg-[#133A2A] text-white px-4 py-3 flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-[#4ADE80] text-[#133A2A] text-xs font-black flex items-center justify-center shrink-0">
+          <section className="bg-white rounded-2xl border-2 border-[#3B443B]/25 overflow-hidden shadow-xs">
+            <div className="bg-[#3B443B] text-white px-4 py-3 flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-[#4ADE80] text-[#3B443B] text-xs font-black flex items-center justify-center shrink-0">
                 7
               </span>
               <UserCheck className="w-4 h-4 text-[#4ADE80]" />
@@ -1639,8 +1633,8 @@ export function IncidentInvestigationView({
             </div>
             <div className="p-4 sm:p-5 space-y-4">
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <div className="rounded-xl border border-[#DCE5DF] bg-[#FAFDFB] p-3 space-y-1">
-                  <p className="text-[11px] font-black text-[#133A2A]">
+                <div className="rounded-xl border border-[#DCE3DC] bg-[#F4F6F4] p-3 space-y-1">
+                  <p className="text-[11px] font-black text-[#3B443B]">
                     معد التقرير (تلقائي)
                   </p>
                   <p className="text-sm font-extrabold text-slate-900">
@@ -1678,7 +1672,7 @@ export function IncidentInvestigationView({
                         onChange={(e) =>
                           setApproveImmediatelyByManager(e.target.checked)
                         }
-                        className="w-4 h-4 mt-0.5 accent-[#133A2A]"
+                        className="w-4 h-4 mt-0.5 accent-[#3B443B]"
                       />
                       <span className="text-xs font-extrabold text-emerald-950 leading-snug">
                         اعتماد وختم التقرير نهائياً فور الإرسال (مختوم من
@@ -1721,7 +1715,7 @@ export function IncidentInvestigationView({
                   <button
                     type="button"
                     onClick={() => setShowLivePreview((prev) => !prev)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#133A2A]/35 bg-white hover:bg-[#EAF2EE] text-[#133A2A] text-xs font-extrabold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#3B443B]/35 bg-white hover:bg-[#F4F6F4] text-[#3B443B] text-xs font-extrabold cursor-pointer"
                   >
                     <Eye className="w-4 h-4" />
                     <span>معاينة البطاقة</span>
@@ -1730,7 +1724,7 @@ export function IncidentInvestigationView({
                     type="button"
                     disabled={submitting}
                     onClick={() => void handleSubmit()}
-                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-black shadow-sm transition cursor-pointer disabled:opacity-60"
+                    className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-black shadow-sm transition cursor-pointer disabled:opacity-60"
                   >
                     <Send className="w-4 h-4 text-[#4ADE80]" />
                     <span>
@@ -1750,7 +1744,7 @@ export function IncidentInvestigationView({
           {showLivePreview && (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-black text-[#133A2A]">
+                <h3 className="text-sm font-black text-[#3B443B]">
                   معاينة البطاقة الرسمية المباشرة لتقرير التحقيق
                 </h3>
                 <button
@@ -1770,22 +1764,80 @@ export function IncidentInvestigationView({
         </div>
       )}
 
-      {/* TAB 2: INVESTIGATION ARCHIVE (INV-) */}
+      {/* TAB 2: INVESTIGATION ARCHIVE (INV-) — Unified ReportsArchiveView Design */}
       {activeTab === 'archive' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-[#D5DDD6] p-4 flex flex-col md:flex-row md:items-center gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="بحث برقم التقرير INV- أو الموقع أو اسم المصاب أو القسم..."
-                className="w-full rounded-xl border border-slate-300 bg-[#FAFDFB] pr-9 pl-3 py-2 text-xs font-bold text-slate-900 focus:border-[#133A2A] focus:outline-none"
-              />
-            </div>
+          {/* Status Filter Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {(
+              [
+                {
+                  key: 'all',
+                  label: 'كل تقارير التحقيق',
+                  count: investigationReports.length,
+                },
+                {
+                  key: 'pending_manager',
+                  label: 'بانتظار اعتماد مدير السلامة',
+                  count: pendingManagerCount,
+                },
+                {
+                  key: 'approved',
+                  label: 'معتمد نهائياً',
+                  count: investigationReports.length - pendingManagerCount,
+                },
+              ] as const
+            ).map((tab) => {
+              const active = filterStatus === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setFilterStatus(tab.key)}
+                  className={`rounded-xl px-3.5 py-2.5 border text-start transition cursor-pointer flex items-center justify-between gap-2 ${
+                    active
+                      ? 'bg-[#3B443B] text-white border-[#3B443B] shadow-xs'
+                      : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
+                  }`}
+                >
+                  <span className="text-xs font-extrabold truncate">
+                    {tab.label}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono-tabular text-[11px] font-black shrink-0 ${
+                      active
+                        ? 'bg-[#4ADE80] text-[#1A241A]'
+                        : 'bg-[#F4F6F4] text-[#3B443B]'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search & Category Filter Row */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <h3 className="text-sm sm:text-base font-extrabold text-[#3B443B] flex items-center gap-2">
+              <span>سجل تقارير التحقيق الرسمية</span>
+              <span className="font-mono-tabular text-xs font-bold text-[#5A655A]">
+                ({filteredArchiveReports.length})
+              </span>
+            </h3>
 
             <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 sm:flex-initial">
+                <Search className="w-4 h-4 text-[#5A655A] absolute top-1/2 -translate-y-1/2 start-3" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="بحث برقم INV- أو الموقع أو اسم المصاب..."
+                  className="w-full sm:w-64 ps-9 pe-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                />
+              </div>
+
               <select
                 value={filterCategory}
                 onChange={(e) =>
@@ -1793,7 +1845,7 @@ export function IncidentInvestigationView({
                     e.target.value as 'all' | IncidentInvestigationCategory
                   )
                 }
-                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800"
+                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
               >
                 <option value="all">جميع الحالات</option>
                 <option value="guest">نزيل</option>
@@ -1801,48 +1853,190 @@ export function IncidentInvestigationView({
                 <option value="visitor">زائر</option>
                 <option value="property_damage">تلفيات منشأة</option>
               </select>
-
-              <select
-                value={filterStatus}
-                onChange={(e) =>
-                  setFilterStatus(
-                    e.target.value as 'all' | 'pending_manager' | 'approved'
-                  )
-                }
-                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800"
-              >
-                <option value="all">جميع حالات الاعتماد</option>
-                <option value="pending_manager">بانتظار مدير السلامة</option>
-                <option value="approved">معتمد نهائياً</option>
-              </select>
             </div>
           </div>
 
           {filteredArchiveReports.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-[#D5DDD6] p-10 text-center space-y-2">
-              <FileSearch className="w-10 h-10 text-slate-300 mx-auto" />
-              <p className="text-sm font-black text-slate-700">
+            <div className="bg-white rounded-2xl border border-[#DCE3DC] p-10 text-center space-y-3">
+              <FileSearch className="w-10 h-10 text-[#9AA89B] mx-auto" />
+              <p className="text-sm font-extrabold text-[#3B443B]">
                 لا توجد تقارير تحقيق مطابقة حالياً
               </p>
-              <p className="text-xs font-semibold text-slate-500">
+              <p className="text-xs font-semibold text-[#5A655A]">
                 يمكنك إنشاء تقرير تحقيق رسمي جديد من تبويب «إنشاء تقرير تحقيق».
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3.5">
-              {filteredArchiveReports.map((rep) => {
-                const inv = rep.investigationData;
-                const isApproved =
-                  rep.status === 'approved' || Boolean(rep.managerApprovedAt);
-                return (
-                  <div
-                    key={rep.id}
-                    className="bg-white rounded-2xl border border-[#D5DDD6] p-4 shadow-xs hover:border-[#133A2A]/45 transition"
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <>
+              {/* Desktop Executive Table (Matching ReportsArchiveView) */}
+              <div className="hidden lg:block bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#3B443B] text-white">
+                        <th className="px-3.5 py-3 text-start font-extrabold whitespace-nowrap">
+                          المرجع والتاريخ
+                        </th>
+                        <th className="px-3.5 py-3 text-start font-extrabold">
+                          تقرير التحقيق والموقع
+                        </th>
+                        <th className="px-3.5 py-3 text-start font-extrabold">
+                          التصنيف والقسم المسؤول
+                        </th>
+                        <th className="px-3.5 py-3 text-start font-extrabold">
+                          المُعد
+                        </th>
+                        <th className="px-3.5 py-3 text-start font-extrabold whitespace-nowrap">
+                          حالة الاعتماد
+                        </th>
+                        <th className="px-3.5 py-3 text-center font-extrabold whitespace-nowrap">
+                          الإجراءات
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E8EEE9]">
+                      {filteredArchiveReports.map((rep, idx) => {
+                        const inv = rep.investigationData;
+                        const isApproved =
+                          rep.status === 'approved' ||
+                          Boolean(rep.managerApprovedAt);
+                        return (
+                          <tr
+                            key={rep.id}
+                            className={`hover:bg-[#F4F8F4] transition ${
+                              idx % 2 === 1 ? 'bg-[#FAFCFA]' : 'bg-white'
+                            }`}
+                          >
+                            <td className="px-3.5 py-3 align-top whitespace-nowrap">
+                              <p className="font-mono-tabular font-extrabold text-[#3B443B]">
+                                {rep.id}
+                              </p>
+                              <p className="font-mono-tabular text-[11px] font-semibold text-[#5A655A] mt-0.5">
+                                {inv?.incidentDate ||
+                                  formatMakkahTimestamp(rep.createdAt, false)}
+                              </p>
+                            </td>
+                            <td className="px-3.5 py-3 align-top">
+                              <p className="font-extrabold text-[#1E251E] text-[13px] leading-snug">
+                                {rep.title}
+                              </p>
+                              {inv?.injuredFullName && (
+                                <p className="text-[11px] font-semibold text-[#5A655A] mt-0.5">
+                                  المصاب: {inv.injuredFullName}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3.5 py-3 align-top">
+                              {inv && (
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${getIncidentCategoryBadgeStyle(
+                                    inv.incidentCategory
+                                  )}`}
+                                >
+                                  {getIncidentCategoryLabelAr(
+                                    inv.incidentCategory
+                                  )}
+                                </span>
+                              )}
+                              <p className="text-[11px] font-semibold text-[#5A655A] mt-1">
+                                {inv?.responsibleDepartment || '—'}
+                              </p>
+                            </td>
+                            <td className="px-3.5 py-3 align-top font-bold text-[#3B443B]">
+                              {inv?.preparerName || rep.createdByName}
+                            </td>
+                            <td className="px-3.5 py-3 align-top whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${
+                                  isApproved
+                                    ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                                    : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
+                                }`}
+                              >
+                                {isApproved ? (
+                                  <>
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    <span>معتمد نهائياً</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>بانتظار اعتماد المدير</span>
+                                  </>
+                                )}
+                              </span>
+                            </td>
+                            <td className="px-3.5 py-3 align-top text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedArchiveReport(rep)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8DFD8] bg-white hover:bg-[#F4F6F4] text-[#3B443B] text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>معاينة</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={exportingPngId === rep.id}
+                                  onClick={() => void handleDownloadPng(rep)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2E362E] text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-[#4ADE80]" />
+                                  <span>
+                                    {exportingPngId === rep.id ? '...' : 'PNG'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onPrintReport(rep.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#D8DFD8] bg-white hover:bg-[#F4F6F4] text-[#3B443B] text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>A4</span>
+                                </button>
+                                {isSafetyManager &&
+                                  !isApproved &&
+                                  onManagerApproveReport && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onManagerApproveReport(
+                                          rep.id,
+                                          'تم مراجعة واعتماد تقرير التحقيق في الحادث نهائياً من مدير السلامة.',
+                                          ''
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-[11px] font-extrabold cursor-pointer"
+                                    >
+                                      <ShieldCheck className="w-3.5 h-3.5" />
+                                      <span>اعتماد</span>
+                                    </button>
+                                  )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Archive Cards */}
+              <div className="grid grid-cols-1 gap-3 lg:hidden">
+                {filteredArchiveReports.map((rep) => {
+                  const inv = rep.investigationData;
+                  const isApproved =
+                    rep.status === 'approved' || Boolean(rep.managerApprovedAt);
+                  return (
+                    <div
+                      key={rep.id}
+                      className="bg-white rounded-2xl border border-[#DCE3DC] p-4 space-y-3"
+                    >
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="px-2.5 py-0.5 rounded-lg bg-[#133A2A] text-white text-xs font-black">
+                          <span className="px-2.5 py-0.5 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-black">
                             {rep.id}
                           </span>
                           {inv && (
@@ -1855,31 +2049,31 @@ export function IncidentInvestigationView({
                             </span>
                           )}
                           <span
-                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${
                               isApproved
-                                ? 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                                ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                                : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
                             }`}
                           >
                             {isApproved ? (
                               <>
                                 <ShieldCheck className="w-3.5 h-3.5" />
-                                <span>مختوم من المدير</span>
+                                <span>معتمد نهائياً</span>
                               </>
                             ) : (
                               <>
                                 <Clock className="w-3.5 h-3.5" />
-                                <span>بانتظار اعتماد مدير السلامة</span>
+                                <span>بانتظار مدير السلامة</span>
                               </>
                             )}
                           </span>
                         </div>
 
-                        <h3 className="text-sm font-black text-slate-900">
+                        <h3 className="text-sm font-extrabold text-[#1E251E]">
                           {rep.title}
                         </h3>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-slate-600">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-semibold text-[#5A655A]">
                           <span>
                             التاريخ:{' '}
                             {inv?.incidentDate ||
@@ -1887,48 +2081,40 @@ export function IncidentInvestigationView({
                             {inv?.incidentTime ? `(${inv.incidentTime})` : ''}
                           </span>
                           <span>
-                            القسم المسؤول: {inv?.responsibleDepartment || '—'}
+                            القسم: {inv?.responsibleDepartment || '—'}
                           </span>
                           <span>
-                            معد التقرير: {inv?.preparerName || rep.createdByName}
+                            المُعد: {inv?.preparerName || rep.createdByName}
                           </span>
-                          {inv?.injuredFullName && (
-                            <span>المصاب: {inv.injuredFullName}</span>
-                          )}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EEF2EE]">
                         <button
                           type="button"
                           onClick={() => setSelectedArchiveReport(rep)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#133A2A]/30 bg-[#EAF2EE] hover:bg-[#DCE9E2] text-[#133A2A] text-xs font-extrabold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#EEF2EE] text-[#3B443B] text-xs font-extrabold cursor-pointer"
                         >
-                          <Eye className="w-4 h-4" />
+                          <Eye className="w-3.5 h-3.5" />
                           <span>معاينة</span>
                         </button>
                         <button
                           type="button"
                           disabled={exportingPngId === rep.id}
                           onClick={() => void handleDownloadPng(rep)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
                         >
-                          <Download className="w-4 h-4" />
-                          <span>
-                            {exportingPngId === rep.id
-                              ? 'جاري التصدير...'
-                              : 'PNG'}
-                          </span>
+                          <Download className="w-3.5 h-3.5 text-[#4ADE80]" />
+                          <span>PNG</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => onPrintReport(rep.id)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-extrabold cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-white text-[#3B443B] text-xs font-extrabold cursor-pointer"
                         >
-                          <Printer className="w-4 h-4" />
+                          <Printer className="w-3.5 h-3.5" />
                           <span>طباعة A4</span>
                         </button>
-
                         {isSafetyManager &&
                           !isApproved &&
                           onManagerApproveReport && (
@@ -1941,18 +2127,18 @@ export function IncidentInvestigationView({
                                   ''
                                 )
                               }
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer"
                             >
-                              <ShieldCheck className="w-4 h-4" />
+                              <ShieldCheck className="w-3.5 h-3.5" />
                               <span>اعتماد نهائي</span>
                             </button>
                           )}
                       </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -1963,8 +2149,8 @@ export function IncidentInvestigationView({
           dir="rtl"
           className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
         >
-          <div className="bg-white rounded-2xl border border-[#CBD7D0] shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="flex items-center justify-between px-5 py-3 bg-[#133A2A] text-white border-b-2 border-[#4ADE80]">
+          <div className="bg-white rounded-2xl border border-[#DCE3DC] shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3 bg-[#3B443B] text-white border-b-2 border-[#4ADE80]">
               <span className="text-xs font-black">
                 معاينة تقرير التحقيق الرسمي ({selectedArchiveReport.id})
               </span>
@@ -1997,7 +2183,7 @@ export function IncidentInvestigationView({
                 type="button"
                 disabled={exportingPngId === selectedArchiveReport.id}
                 onClick={() => void handleDownloadPng(selectedArchiveReport)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#133A2A] hover:bg-[#1B4D38] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
               >
                 <Download className="w-4 h-4" />
                 <span>تصدير كصورة (PNG)</span>
@@ -2005,7 +2191,7 @@ export function IncidentInvestigationView({
               <button
                 type="button"
                 onClick={() => onPrintReport(selectedArchiveReport.id)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#5CE68C] text-[#133A2A] text-xs font-black cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#5CE68C] text-[#3B443B] text-xs font-black cursor-pointer"
               >
                 <Printer className="w-4 h-4" />
                 <span>طباعة A4</span>
@@ -2028,12 +2214,12 @@ function SectionHeader({
   icon: React.ReactNode;
 }) {
   return (
-    <div className="bg-[#EAF2EE] px-4 py-3 border-b border-[#D4E0D9] flex items-center gap-2">
-      <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+    <div className="bg-[#F4F6F4] px-4 py-3 border-b border-[#DCE3DC] flex items-center gap-2">
+      <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] text-xs font-black flex items-center justify-center shrink-0">
         {number}
       </span>
       {icon}
-      <h2 className="text-sm font-black text-[#133A2A]">{title}</h2>
+      <h2 className="text-sm font-extrabold text-[#3B443B]">{title}</h2>
     </div>
   );
 }
@@ -2048,16 +2234,16 @@ function YesNoToggle({
   onChange: (val: boolean) => void;
 }) {
   return (
-    <div className="rounded-xl border border-[#DCE5DF] bg-[#FAFDFB] p-3 space-y-2">
-      <p className="text-xs font-extrabold text-slate-700">{label}</p>
+    <div className="rounded-xl border border-[#DCE3DC] bg-[#F4F6F4] p-3 space-y-2">
+      <p className="text-xs font-extrabold text-[#3B443B]">{label}</p>
       <div className="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           onClick={() => onChange(true)}
-          className={`py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition ${
+          className={`py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer transition ${
             value
-              ? 'bg-[#133A2A] text-white border-[#133A2A]'
-              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+              ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+              : 'bg-white text-[#5A655A] border-[#D8DFD8] hover:border-[#3B443B]'
           }`}
         >
           نعم
@@ -2065,10 +2251,10 @@ function YesNoToggle({
         <button
           type="button"
           onClick={() => onChange(false)}
-          className={`py-1.5 rounded-lg border text-xs font-extrabold cursor-pointer transition ${
+          className={`py-1.5 rounded-xl border text-xs font-extrabold cursor-pointer transition ${
             !value
-              ? 'bg-slate-700 text-white border-slate-700'
-              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+              ? 'bg-[#3B443B] text-white border-[#3B443B]'
+              : 'bg-white text-[#5A655A] border-[#D8DFD8] hover:border-[#3B443B]'
           }`}
         >
           لا

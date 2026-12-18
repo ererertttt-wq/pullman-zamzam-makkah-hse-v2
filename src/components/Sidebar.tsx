@@ -1,14 +1,19 @@
+import { useState } from 'react';
 import {
   ArrowLeftRight,
+  ArrowUpDown,
   Award,
   BarChart3,
   Building2,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Eye,
   FileCheck2,
   FilePlus2,
+  FileWarning,
   FolderSearch,
   HeartPulse,
   LayoutDashboard,
@@ -77,6 +82,8 @@ const ROUTE_ICONS: Record<RouteId, typeof LayoutDashboard> = {
   floors: Building2,
   users: Users,
   incident_investigation: ShieldAlert,
+  elevator_reports: ArrowUpDown,
+  admin_minutes: FileWarning,
 };
 
 export function Sidebar({
@@ -95,6 +102,8 @@ export function Sidebar({
   onOpenEmailAccount,
   onSignOut,
 }: SidebarProps) {
+  const [isRolePreviewOpen, setIsRolePreviewOpen] = useState(false);
+
   const displayUserName = getLocalizedUserName(user, lang)
     .replace(/\s*\|\s*[A-Za-z][^|]*$/g, '')
     .trim();
@@ -124,17 +133,17 @@ export function Sidebar({
 
       <aside
         aria-hidden={useDrawerMode ? !mobileOpen : undefined}
-        className={`no-print navy-surface text-white flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shrink-0 ${
+        className={`no-print navy-surface text-white flex flex-col overflow-y-auto overscroll-contain pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] shrink-0 ${
           useDrawerMode
-            ? `fixed inset-y-0 start-0 z-[80] w-72 max-w-[85vw] shadow-2xl overscroll-contain transform transition-transform duration-200 ease-out ${
+            ? `fixed inset-y-0 start-0 z-[80] h-full w-80 max-w-[85vw] shadow-2xl transform transition-transform duration-200 ease-out ${
                 mobileOpen
                   ? 'translate-x-0 pointer-events-auto visible'
                   : '-translate-x-full rtl:translate-x-full pointer-events-none invisible'
               }`
-            : 'static inset-y-0 start-0 z-40 w-72 translate-x-0 pointer-events-auto'
+            : 'sticky top-0 z-40 h-screen w-80 translate-x-0 pointer-events-auto'
         }`}
       >
-        <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2">
+        <div className="p-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
           <PullmanLogo variant="dark" size="sm" showDepartment />
 
           {useDrawerMode && (
@@ -149,14 +158,15 @@ export function Sidebar({
           )}
         </div>
 
-        <div className="p-4 mx-3 mt-4 rounded-xl bg-white/6 border border-white/10">
+        <div className="p-4 mx-3 mt-4 rounded-xl bg-white/6 border border-white/10 shrink-0">
           <button
             type="button"
+            tabIndex={isDrawerVisible ? 0 : -1}
             onClick={() => {
               onCloseMobile();
               onOpenProfile?.();
             }}
-            className="w-full text-start rounded-lg p-1 -m-1 hover:bg-white/8 transition cursor-pointer group"
+            className="w-full text-start rounded-lg p-1 -m-1 hover:bg-white/8 transition touch-manipulation cursor-pointer group"
           >
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-[#4ADE80]/15 border border-[#4ADE80]/40 text-[#4ADE80] font-extrabold flex items-center justify-center text-sm shrink-0">
@@ -185,11 +195,12 @@ export function Sidebar({
 
           <button
             type="button"
+            tabIndex={isDrawerVisible ? 0 : -1}
             onClick={() => {
               onCloseMobile();
               onOpenEmailAccount();
             }}
-            className="mt-2.5 w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-[11px] text-[#E6ECE7] transition cursor-pointer"
+            className="mt-2.5 w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/12 text-[11px] text-[#E6ECE7] transition touch-manipulation cursor-pointer"
           >
             <Mail className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
             <span className="truncate font-mono-tabular">
@@ -198,7 +209,7 @@ export function Sidebar({
           </button>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
+        <nav className="flex flex-col gap-1.5 p-3 shrink-0">
           {routes.map((route) => {
             const Icon = ROUTE_ICONS[route.id];
             const active = route.id === activeRoute;
@@ -212,15 +223,15 @@ export function Sidebar({
                   onSelectRoute(route.id);
                   onCloseMobile();
                 }}
-                className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm transition touch-manipulation cursor-pointer ${
+                className={`w-full min-h-[44px] flex items-center justify-between gap-2.5 px-3.5 py-3 rounded-xl text-sm text-start leading-snug transition touch-manipulation cursor-pointer ${
                   active
                     ? 'bg-[#4ADE80] text-[#1B241D] font-extrabold shadow-sm'
-                    : 'text-[#D6DFD7] hover:bg-white/10 hover:text-white font-semibold'
+                    : 'text-[#E6ECE7] hover:bg-white/10 hover:text-white font-semibold'
                 }`}
               >
-                <span className="flex items-center gap-2.5 min-w-0">
+                <span className="flex items-center gap-3 min-w-0">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{route.label}</span>
+                  <span className="leading-snug">{route.label}</span>
                 </span>
                 {typeof route.badge === 'number' && route.badge > 0 && (
                   <span
@@ -239,56 +250,79 @@ export function Sidebar({
         </nav>
 
         {canSwitchPreviewRole && onSelectPreviewRole && (
-          <div className="mx-3 mb-3 p-3 rounded-xl bg-white/6 border border-[#4ADE80]/30 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-[#4ADE80]">
-                <Eye className="w-3.5 h-3.5" />
-                <span>
-                  {lang === 'ar'
-                    ? 'معاينة الأدوار (الدعم الفني)'
-                    : 'Role Preview (Support)'}
-                </span>
-              </span>
-              {previewRole && (
+          <div className="px-3 py-2 border-t border-white/10 shrink-0">
+            <div className="rounded-xl bg-white/6 border border-[#4ADE80]/30 overflow-hidden">
+              <div className="flex items-center justify-between gap-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    onSelectPreviewRole(null);
-                    onCloseMobile();
-                  }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#4ADE80] text-[#1B241D] text-[10px] font-black cursor-pointer"
+                  tabIndex={isDrawerVisible ? 0 : -1}
+                  aria-expanded={isRolePreviewOpen}
+                  onClick={() => setIsRolePreviewOpen((prev) => !prev)}
+                  className="flex-1 min-h-[44px] flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-extrabold text-[#4ADE80] hover:bg-white/8 transition touch-manipulation cursor-pointer"
                 >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{lang === 'ar' ? 'إلغاء' : 'Reset'}</span>
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <Eye className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {lang === 'ar'
+                        ? 'معاينة الأدوار (الدعم الفني)'
+                        : 'Role Preview (Support)'}
+                    </span>
+                  </span>
+                  {isRolePreviewOpen ? (
+                    <ChevronUp className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 shrink-0" />
+                  )}
                 </button>
-              )}
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {PREVIEWABLE_ROLES.map((r) => {
-                const isSelected = previewRole === r;
-                return (
+
+                {previewRole && (
                   <button
-                    key={r}
                     type="button"
+                    tabIndex={isDrawerVisible ? 0 : -1}
                     onClick={() => {
-                      onSelectPreviewRole(isSelected ? null : r);
+                      onSelectPreviewRole(null);
                       onCloseMobile();
                     }}
-                    className={`px-2 py-1.5 rounded-lg text-[10px] font-extrabold text-start truncate transition cursor-pointer border ${
-                      isSelected
-                        ? 'bg-[#4ADE80] text-[#1B241D] border-[#4ADE80]'
-                        : 'bg-white/6 text-[#E6ECE7] border-white/10 hover:bg-white/12'
-                    }`}
+                    className="me-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#4ADE80] text-[#1B241D] text-[11px] font-black transition touch-manipulation cursor-pointer shrink-0"
                   >
-                    {getRoleLabel(lang, r)}
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{lang === 'ar' ? 'إلغاء' : 'Reset'}</span>
                   </button>
-                );
-              })}
+                )}
+              </div>
+
+              {isRolePreviewOpen && (
+                <div className="px-3 pb-3 pt-1 border-t border-white/10">
+                  <div className="grid grid-cols-2 gap-2 mt-2">
+                    {PREVIEWABLE_ROLES.map((r) => {
+                      const isSelected = previewRole === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          tabIndex={isDrawerVisible ? 0 : -1}
+                          onClick={() => {
+                            onSelectPreviewRole(isSelected ? null : r);
+                            onCloseMobile();
+                          }}
+                          className={`min-h-[38px] px-2.5 py-2 rounded-lg text-xs font-extrabold text-center leading-snug transition touch-manipulation cursor-pointer border ${
+                            isSelected
+                              ? 'bg-[#4ADE80] text-[#1B241D] border-[#4ADE80] shadow-sm'
+                              : 'bg-white/6 text-[#E6ECE7] border-white/10 hover:bg-white/12'
+                          }`}
+                        >
+                          {getRoleLabel(lang, r)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        <div className="p-4 border-t border-white/10 space-y-2.5">
+        <div className="p-4 mt-auto border-t border-white/10 space-y-2.5 shrink-0">
           <PWAInstallButton
             lang={lang}
             variant="sidebar"
@@ -296,6 +330,7 @@ export function Sidebar({
           />
           <button
             type="button"
+            tabIndex={isDrawerVisible ? 0 : -1}
             onClick={() => {
               onCloseMobile();
               onSignOut();
