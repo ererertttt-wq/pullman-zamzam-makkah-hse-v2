@@ -13,7 +13,8 @@ import type {
 } from '../types';
 import {
   computeAttendanceSummary,
-  isPresentEntry,
+  getDeduplicatedShiftEntries,
+  isOnDutyAttendanceEntry,
 } from './attendanceHelpers';
 import { getMakkahDateParts } from './makkahTime';
 import {
@@ -105,14 +106,14 @@ function isMedicalCaseInShiftWindow(
 
   if (hm && /^\d{4}-\d{2}-\d{2}$/.test(dateClean)) {
     if (shiftType === 'morning') {
-      return dateClean === operationalDate && hm.hour >= 7 && hm.hour < 15;
+      return dateClean === operationalDate && hm.hour >= 8 && hm.hour < 17;
     }
     if (shiftType === 'evening') {
-      return dateClean === operationalDate && hm.hour >= 15 && hm.hour < 23;
+      return dateClean === operationalDate && hm.hour >= 15 && hm.hour < 24;
     }
     if (dateClean === operationalDate && hm.hour >= 23) return true;
-    if (dateClean === nextCalendarDate && hm.hour < 7) return true;
-    if (dateClean === operationalDate && hm.hour < 7) {
+    if (dateClean === nextCalendarDate && hm.hour < 8) return true;
+    if (dateClean === operationalDate && hm.hour < 8) {
       if (mc.createdAt) {
         return isIsoInRange(mc.createdAt, startUtcMs, endUtcMs);
       }
@@ -230,12 +231,15 @@ export function compileDailyUnifiedReportFromRecords(
   }
 
   // 1. Shift Attendance across Morning, Evening, Night for targetDate
+  //    (deduplicated per employee across legacy + canonical doc IDs, including `substitute` on-duty officers,
+  //    with fallback to confirmed shift handover headcounts when a shift attendance sheet is missing)
   const shiftAttendanceBreakdown: Record<
     ShiftType,
     {
       present: number;
       autoPresent: number;
       manualPresent: number;
+      substitute: number;
       absent: number;
       sickLeave: number;
       officialLeave: number;
@@ -246,6 +250,7 @@ export function compileDailyUnifiedReportFromRecords(
       present: 0,
       autoPresent: 0,
       manualPresent: 0,
+      substitute: 0,
       absent: 0,
       sickLeave: 0,
       officialLeave: 0,
@@ -255,6 +260,7 @@ export function compileDailyUnifiedReportFromRecords(
       present: 0,
       autoPresent: 0,
       manualPresent: 0,
+      substitute: 0,
       absent: 0,
       sickLeave: 0,
       officialLeave: 0,
@@ -264,6 +270,7 @@ export function compileDailyUnifiedReportFromRecords(
       present: 0,
       autoPresent: 0,
       manualPresent: 0,
+      substitute: 0,
       absent: 0,
       sickLeave: 0,
       officialLeave: 0,
@@ -273,27 +280,71 @@ export function compileDailyUnifiedReportFromRecords(
 
   const presentShiftByUserId = new Map<string, ShiftType>();
   for (const sh of SHIFT_ORDER) {
-    const matchingRecs = shiftAttendances.filter(
-      (rec) => normalizeDateKey(rec.date) === targetDate && rec.shift === sh
-    );
-    const entries = matchingRecs.flatMap((rec) =>
-      (rec.entries || []).filter((e) => !excludedUserIds.has(e.userId))
+    const entries = getDeduplicatedShiftEntries(
+      shiftAttendances,
+      targetDate,
+      sh,
+      excludedUserIds
     );
     for (const ent of entries) {
-      if (isPresentEntry(ent) && ent.userId) {
+      if (isOnDutyAttendanceEntry(ent) && ent.userId) {
         presentShiftByUserId.set(ent.userId, sh);
+        if (ent.loginId) {
+          presentShiftByUserId.set(ent.loginId, sh);
+        }
       }
     }
     const summary = computeAttendanceSummary(entries);
-    shiftAttendanceBreakdown[sh] = {
-      present: summary.present ?? 0,
-      autoPresent: summary.autoPresent ?? 0,
-      manualPresent: summary.manualPresent ?? 0,
-      absent: summary.absent ?? 0,
-      sickLeave: summary.sickLeave ?? 0,
-      officialLeave: summary.officialLeave ?? 0,
-      dayOff: summary.dayOff ?? 0,
-    };
+    const onDutyCount = (summary.present ?? 0) + (summary.substitute ?? 0);
+
+    if (summary.total > 0) {
+      shiftAttendanceBreakdown[sh] = {
+        present: onDutyCount,
+        autoPresent: summary.autoPresent ?? 0,
+        manualPresent: summary.manualPresent ?? 0,
+        substitute: summary.substitute ?? 0,
+        absent: summary.absent ?? 0,
+        sickLeave: summary.sickLeave ?? 0,
+        officialLeave: summary.officialLeave ?? 0,
+        dayOff: summary.dayOff ?? 0,
+      };
+    } else {
+      // Fallback: if the shift attendance sheet was missing/deleted, recover the recorded headcount
+      // from the confirmed (or latest) shift handover for the exact same operational date and shift.
+      const matchingHandovers = (shiftHandovers || [])
+        .filter(
+          (h) => normalizeDateKey(h.date) === targetDate && h.shift === sh
+        )
+        .sort((a, b) => {
+          const aConfirmed = a.status === 'confirmed' ? 1 : 0;
+          const bConfirmed = b.status === 'confirmed' ? 1 : 0;
+          if (aConfirmed !== bConfirmed) return bConfirmed - aConfirmed;
+          return (b.updatedAt || b.createdAt || '').localeCompare(
+            a.updatedAt || a.createdAt || ''
+          );
+        });
+      const fallbackHandover = matchingHandovers.find(
+        (h) => (h.presentStaffCount ?? 0) > 0
+      );
+      if (fallbackHandover) {
+        const hPresent = Math.max(0, fallbackHandover.presentStaffCount ?? 0);
+        const hAuto = Math.max(0, fallbackHandover.autoPresentStaffCount ?? 0);
+        const hManual = Math.max(
+          0,
+          fallbackHandover.manualPresentStaffCount ?? Math.max(0, hPresent - hAuto)
+        );
+        shiftAttendanceBreakdown[sh] = {
+          present: hPresent,
+          autoPresent: hAuto,
+          manualPresent: hManual,
+          substitute: 0,
+          absent: 0,
+          sickLeave: 0,
+          officialLeave: 0,
+          dayOff: 0,
+        };
+      }
+    }
   }
 
   const totalPresent = SHIFT_ORDER.reduce(
@@ -532,7 +583,8 @@ export function compileDailyUnifiedReportFromRecords(
   // Compose structured, executive pure-Arabic 24-hour operational digest
   const attendanceLines = SHIFT_ORDER.map((sh) => {
     const a = shiftAttendanceBreakdown[sh];
-    return `• ${SHIFT_AR_LABEL[sh]}: حضور ${a.present} (آلي ${a.autoPresent} / يدوي ${a.manualPresent}) | غياب ${a.absent} | إجازة مرضية ${a.sickLeave}${
+    const subPart = a.substitute > 0 ? ` / بديل ${a.substitute}` : '';
+    return `• ${SHIFT_AR_LABEL[sh]}: حضور ${a.present} (آلي ${a.autoPresent} / يدوي ${a.manualPresent}${subPart}) | غياب ${a.absent} | إجازة مرضية ${a.sickLeave}${
       a.officialLeave > 0 ? ` | إجازة رسمية ${a.officialLeave}` : ''
     }${a.dayOff > 0 ? ` | راحة ${a.dayOff}` : ''}`;
   });

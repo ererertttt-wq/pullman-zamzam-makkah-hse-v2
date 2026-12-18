@@ -54,7 +54,10 @@ import {
   type SupervisorSectionItem,
   type UserAccount,
 } from '../types';
-import { computeAttendanceSummary } from '../utils/attendanceHelpers';
+import {
+  computeAttendanceSummary,
+  getDeduplicatedShiftEntries,
+} from '../utils/attendanceHelpers';
 import {
   canManageDailyAxes,
   canUnlockApprovedRecord,
@@ -799,15 +802,17 @@ export function SupervisorDailyReportView({
 
   const getShiftAttendanceStats = useCallback(
     (targetDate: string, targetShift: ShiftType) => {
-      const rec = shiftAttendances.find(
-        (r) => r.date === targetDate && r.shift === targetShift
+      const entries = getDeduplicatedShiftEntries(
+        shiftAttendances,
+        targetDate,
+        targetShift
       );
-      if (!rec) {
+      if (entries.length === 0) {
         return { present: 0, autoPresent: 0, manualPresent: 0, absent: 0 };
       }
-      const summary = computeAttendanceSummary(rec.entries || []);
+      const summary = computeAttendanceSummary(entries);
       return {
-        present: summary.present,
+        present: summary.present + (summary.substitute || 0),
         autoPresent: summary.autoPresent || 0,
         manualPresent: summary.manualPresent || 0,
         absent: summary.absent,

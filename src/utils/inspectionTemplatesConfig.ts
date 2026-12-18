@@ -11,7 +11,12 @@ import type {
 } from '../types';
 
 export const INSPECTION_TEMPLATES_CONFIG_STORAGE_KEY =
-  'pullman_hse_inspection_templates_config_v1';
+  'pullman_hse_inspection_templates_config_v2';
+
+const DEPRECATED_INSPECTION_TEMPLATE_IDS = new Set([
+  'daily_inspection',
+  'general_floor',
+]);
 
 function cleanStr(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
@@ -87,6 +92,7 @@ export function sanitizeInspectionTemplatesConfig(
 
   const obj = raw as Record<string, unknown>;
   let templates = defaults.templates;
+  let hasLegacyMismatch = false;
 
   if (Array.isArray(obj.templates)) {
     const seenIds = new Set<string>();
@@ -96,6 +102,10 @@ export function sanitizeInspectionTemplatesConfig(
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as Record<string, unknown>;
       const id = cleanStr(rec.id) || `tpl-${i + 1}`;
+      if (DEPRECATED_INSPECTION_TEMPLATE_IDS.has(id)) {
+        hasLegacyMismatch = true;
+        continue;
+      }
       const ar = cleanStr(rec.ar ?? rec.name ?? rec.title);
       if (!ar || seenIds.has(id)) continue;
       seenIds.add(id);
@@ -126,21 +136,32 @@ export function sanitizeInspectionTemplatesConfig(
         items,
       });
     }
-    if (parsedTemplates.length > 0) {
+
+    const canonicalIds = defaults.templates.map((tpl) => tpl.id);
+    const hasAllCanonical = canonicalIds.every((id) => seenIds.has(id));
+
+    if (parsedTemplates.length > 0 && hasAllCanonical && !hasLegacyMismatch) {
       templates = parsedTemplates;
+    } else {
+      hasLegacyMismatch = true;
+      templates = defaults.templates;
     }
   }
 
-  const guestRoomsChecklistItems = sanitizeChecklistArray(
-    obj.guestRoomsChecklistItems,
-    defaults.guestRoomsChecklistItems,
-    'gr'
-  );
-  const corridorsChecklistItems = sanitizeChecklistArray(
-    obj.corridorsChecklistItems,
-    defaults.corridorsChecklistItems,
-    'cor'
-  );
+  const guestRoomsChecklistItems = hasLegacyMismatch
+    ? defaults.guestRoomsChecklistItems
+    : sanitizeChecklistArray(
+        obj.guestRoomsChecklistItems,
+        defaults.guestRoomsChecklistItems,
+        'gr'
+      );
+  const corridorsChecklistItems = hasLegacyMismatch
+    ? defaults.corridorsChecklistItems
+    : sanitizeChecklistArray(
+        obj.corridorsChecklistItems,
+        defaults.corridorsChecklistItems,
+        'cor'
+      );
 
   return {
     templates,

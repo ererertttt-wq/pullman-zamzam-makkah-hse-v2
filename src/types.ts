@@ -296,6 +296,8 @@ export interface HseReport {
   severity: SeverityLevel;
   status: WorkflowStatus;
   notes: string;
+  immediateAction?: string;
+  responsibleDept?: string;
   photos: string[];
   createdById: string;
   createdByName: string;

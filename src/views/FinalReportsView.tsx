@@ -8,6 +8,7 @@ import {
   Lock,
   MessageCircle,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -98,6 +99,7 @@ interface FinalReportsViewProps {
   onManagerReturnDailyReport?: (reportId: string, returnNotes: string) => void;
   onUnlockReport?: (reportId: string) => void;
   onUnlockDailyReport?: (reportId: string) => void;
+  onRecompileDailyReport?: (rep: SupervisorDailyReport) => Promise<void> | void;
   onPrintDailyReport?: (rep: SupervisorDailyReport) => void;
   onPreviewPhoto?: (src: string) => void;
   canBatchApprove?: boolean;
@@ -143,6 +145,7 @@ export function FinalReportsView({
   onManagerReturnDailyReport,
   onUnlockReport,
   onUnlockDailyReport,
+  onRecompileDailyReport,
   onPrintDailyReport,
   canBatchApprove = false,
   onBatchApproveReports,
@@ -189,6 +192,9 @@ export function FinalReportsView({
   const [selectedDailyIds, setSelectedDailyIds] = useState<string[]>([]);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [recompilingDailyId, setRecompilingDailyId] = useState<string | null>(
+    null
+  );
 
   const confirmedList = reports.filter(
     (r) =>
@@ -625,6 +631,39 @@ export function FinalReportsView({
                           <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                           <span>
                             {lang === 'ar' ? 'إعادة للتعديل' : 'Return'}
+                          </span>
+                        </button>
+                      )}
+
+                      {onRecompileDailyReport &&
+                        !isApproved &&
+                        !isDailyLocked && (
+                        <button
+                          type="button"
+                          disabled={recompilingDailyId === dr.id}
+                          onClick={async () => {
+                            setRecompilingDailyId(dr.id);
+                            try {
+                              await onRecompileDailyReport(dr);
+                            } finally {
+                              setRecompilingDailyId(null);
+                            }
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#C6D4C8] bg-[#F4F8F4] hover:bg-[#E6EFE7] text-[#3B443B] text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 text-[#166534] shrink-0 ${
+                              recompilingDailyId === dr.id ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>
+                            {recompilingDailyId === dr.id
+                              ? lang === 'ar'
+                                ? 'جاري التحديث...'
+                                : 'Refreshing...'
+                              : lang === 'ar'
+                                ? 'تحديث الإحصائيات'
+                                : 'Refresh Stats'}
                           </span>
                         </button>
                       )}

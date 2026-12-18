@@ -272,16 +272,19 @@ export function getOperationalStaffUsers(users: UserAccount[]): UserAccount[] {
 }
 
 /**
- * Technical Support (`0000`) is strictly excluded from Shift Attendance rosters,
- * daily attendance counters, and personal auto check-in.
- * All 6 operational roles (Safety Manager, Deputy Manager, Lead Supervisor,
- * Supervisor, Control Room Monitor, Safety Officer) participate in personal auto check-in.
+ * Technical Support (`0000`), QA Test account (`9999`), and Safety Manager (`3569` / role `'manager'`)
+ * are strictly excluded from Shift Attendance rosters, daily attendance counters, and personal auto check-in.
  */
 export function isExcludedFromShiftAttendance(
-  user?: Pick<UserAccount, 'id' | 'loginId' | 'username'> | null
+  user?: Pick<UserAccount, 'id' | 'loginId' | 'username'> & { role?: UserAccount['role'] } | null
 ): boolean {
   if (!user) return true;
-  return isSupportAccount(user) || isQaTestAccount(user);
+  return (
+    isSupportAccount(user) ||
+    isQaTestAccount(user) ||
+    isSafetyManagerAccount(user) ||
+    user.role === 'manager'
+  );
 }
 
 /**
@@ -291,9 +294,8 @@ export function isExcludedFromShiftAttendance(
  * Strictly EXCLUDES:
  * - Technical Support (`0000` / `core-sup-0000` / `الدعم الفني`) via `isTechSupport(user)`
  * - Persistent QA Testing account (`9999` / `core-qa-9999`) via `isQaTestAccount(user)`
+ * - Safety Manager (`3569` / `core-mgr-3569` / role `'manager'`) via `isSafetyManagerAccount(user)`
  * - Simulated Role Preview sessions (`isPreviewMode` or `preview-` synthetic IDs)
- *
- * Includes EVERY operational employee, supervisor, control room monitor, and manager.
  */
 export function canAutoCheckInUser(
   user?: (Partial<UserAccount> & {
@@ -308,7 +310,9 @@ export function canAutoCheckInUser(
   if (
     isTechSupport(user) ||
     isSupportAccount(user as Pick<UserAccount, 'id' | 'loginId' | 'username'>) ||
-    isQaTestAccount(user)
+    isQaTestAccount(user) ||
+    isSafetyManagerAccount(user as Pick<UserAccount, 'id' | 'loginId' | 'username'>) ||
+    user.role === 'manager'
   ) {
     return false;
   }

@@ -150,9 +150,18 @@ export function parseDailyOperationalDigest(
   const attendanceRows: ParsedShiftAttendanceRow[] = sectionBuffers.attendance.map(
     (raw) => {
       const clean = stripBullet(raw);
-      const colonIdx = clean.indexOf(':');
-      const shiftLabel = colonIdx >= 0 ? clean.slice(0, colonIdx).trim() : clean;
-      const rest = colonIdx >= 0 ? clean.slice(colonIdx + 1).trim() : '';
+      const splitBeforePresent = /^(.*?):\s*(?=حضور\b)/.exec(clean);
+      let shiftLabel = clean;
+      let rest = '';
+      if (splitBeforePresent) {
+        shiftLabel = splitBeforePresent[1].trim();
+        rest = clean.slice(splitBeforePresent[0].length).trim();
+      } else {
+        const parenColonIdx = clean.indexOf('):');
+        const colonIdx = parenColonIdx >= 0 ? parenColonIdx + 1 : clean.indexOf(':');
+        shiftLabel = colonIdx >= 0 ? clean.slice(0, colonIdx).trim() : clean;
+        rest = colonIdx >= 0 ? clean.slice(colonIdx + 1).trim() : '';
+      }
 
       const presentMatch = /حضور\s*(\d+)/.exec(rest);
       const autoManualMatch = /\((آلي[^)]+)\)/.exec(rest);
@@ -203,9 +212,14 @@ export function parseDailyOperationalDigest(
   const incSummaryLine = stripBullet(sectionBuffers.incidents[0] || '');
   const incTotal =
     /إجمالي البلاغات والتقارير:\s*\(?(\d+)\)?/.exec(incSummaryLine)?.[1] || '0';
-  const incField = /بلاغات ميدانية:\s*\(?(\d+)\)?/.exec(incSummaryLine)?.[1] || '0';
+  const incField =
+    /(?:بلاغات ميدانية|بلاغات وتقارير سلامة):\s*\(?(\d+)\)?/.exec(
+      incSummaryLine
+    )?.[1] || '0';
   const incFire =
-    /صيانة أنظمة الحريق:\s*\(?(\d+)\)?/.exec(incSummaryLine)?.[1] || '0';
+    /(?:صيانة أنظمة الحريق|أنظمة الحريق):\s*\(?(\d+)\)?/.exec(
+      incSummaryLine
+    )?.[1] || '0';
 
   const incidentItems: ParsedIncidentItem[] = sectionBuffers.incidents
     .slice(1)

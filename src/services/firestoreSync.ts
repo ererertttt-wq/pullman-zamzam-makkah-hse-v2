@@ -4682,14 +4682,19 @@ export async function recordAutoLoginCheckInToFirestore(params: {
           editedByName: targetExisting?.editedByName || params.actorName,
           editedAt: nowIso,
           notes:
-            targetExisting?.notes ||
-            params.notesBuilder({
-              present: summary.present,
-              substitute: summary.substitute || 0,
-              offLeave: (summary.dayOff || 0) + (summary.officialLeave || 0),
-              sickLeave: summary.sickLeave || 0,
-              absent: summary.absent || 0,
-            }),
+            !targetExisting?.notes ||
+            targetExisting.notes.startsWith(
+              'تم استلام الوردية وتوزيع الكادر المتواجد'
+            )
+              ? params.notesBuilder({
+                  present: summary.present,
+                  substitute: summary.substitute || 0,
+                  offLeave:
+                    (summary.dayOff || 0) + (summary.officialLeave || 0),
+                  sickLeave: summary.sickLeave || 0,
+                  absent: summary.absent || 0,
+                })
+              : targetExisting.notes,
           entries: nextEntries,
           summary,
         });

@@ -345,28 +345,46 @@ export function calculateShiftHandoverStats(params: {
     };
   }
 
-  // 1. جلب الموظفين المباشرين ("حاضر آلي" + "حاضر يدوي" + "بديل") في تحضير نفس التاريخ والوردية فقط (مع استبعاد الدعم 0000)
-  const matchingAttendance = attendanceRecords.find(
+  // 1. جلب الموظفين المباشرين ("حاضر آلي" + "حاضر يدوي" + "بديل") في تحضير نفس التاريخ والوردية فقط (مع دمج التكرار واستبعاد الدعم 0000)
+  const matchingAttendances = attendanceRecords.filter(
     (rec) => rec.date === date && rec.shiftType === shiftType
   );
 
-  const presentEntries = (matchingAttendance?.entries || []).filter((entry) => {
-    const cleanId = String(entry.employeeId || '').trim().toLowerCase();
-    if (
-      cleanId === '0000' ||
-      cleanId === 'core-sup-0000' ||
-      cleanId === 'support' ||
-      cleanId === '9999' ||
-      cleanId === 'core-qa-9999' ||
-      cleanId === 'qa.tester'
-    ) {
-      return false;
+  const dedupedEntryMap = new Map<string, AttendanceEntry>();
+  for (const rec of matchingAttendances) {
+    for (const entry of rec.entries || []) {
+      const cleanId = String(entry.employeeId || '').trim().toLowerCase();
+      if (
+        !cleanId ||
+        cleanId === '0000' ||
+        cleanId === 'core-sup-0000' ||
+        cleanId === 'support' ||
+        cleanId === '9999' ||
+        cleanId === 'core-qa-9999' ||
+        cleanId === 'qa.tester'
+      ) {
+        continue;
+      }
+      const existing = dedupedEntryMap.get(cleanId);
+      if (
+        !existing ||
+        (existing.status === 'unmarked' && entry.status !== 'unmarked') ||
+        isOnDutyAttendanceEntry({
+          status: entry.status,
+          verificationMethod: entry.verificationMethod,
+        })
+      ) {
+        dedupedEntryMap.set(cleanId, entry);
+      }
     }
-    return isOnDutyAttendanceEntry({
+  }
+
+  const presentEntries = Array.from(dedupedEntryMap.values()).filter((entry) =>
+    isOnDutyAttendanceEntry({
       status: entry.status,
       verificationMethod: entry.verificationMethod,
-    });
-  });
+    })
+  );
   const autoPresentStaffCount = presentEntries.filter((entry) =>
     isAutoPresentEntry({
       status: entry.status,

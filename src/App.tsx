@@ -475,6 +475,7 @@ export default function App() {
   const loadedOperationalCollectionsRef = useRef<Set<string>>(new Set());
   const autoCompileInFlightDatesRef = useRef<Set<string>>(new Set());
   const autoCompileCheckedDatesRef = useRef<Set<string>>(new Set());
+  const autoRefreshedDailyIdsRef = useRef<Set<string>>(new Set());
   const [performanceAlertModalState, setPerformanceAlertModalState] = useState<{
     open: boolean;
     targetUserId?: string;
@@ -2680,6 +2681,8 @@ export default function App() {
       locationZone: string;
       area: string;
       notes: string;
+      immediateAction?: string;
+      responsibleDept?: string;
       photos: string[];
       severity?: SeverityLevel;
     } & Partial<UnifiedWorkflowPayload>
@@ -2708,6 +2711,12 @@ export default function App() {
       severity: payload.severity || 'medium',
       status: 'pending_supervisor',
       notes: payload.notes,
+      ...(payload.immediateAction
+        ? { immediateAction: payload.immediateAction }
+        : {}),
+      ...(payload.responsibleDept
+        ? { responsibleDept: payload.responsibleDept }
+        : {}),
       photos: payload.photos,
       createdById: activeUser.id,
       createdByName: activeUser.name,
@@ -5889,15 +5898,14 @@ export default function App() {
       return;
     }
 
-    const todayDate = getLocalTodayIsoDate();
-    const calendarToday = getMakkahTodayDateStr();
+    const assignedShift = getEmployeeAssignedShift(loggedInUser);
+    const shiftOperationalDate = getOperationalDateForShift(assignedShift);
     const shouldShow = shouldPromptAttendance({
       currentUser: loggedInUser,
       isPreviewMode: isPreviewMode || previewRole !== null,
       attendanceLoaded,
       shiftAttendances: state.shiftAttendances,
-      todayDate,
-      alternateTodayDate: calendarToday,
+      todayDate: shiftOperationalDate,
       handledSessionKeys: handledAttendancePromptKeys,
     });
 
@@ -5913,10 +5921,14 @@ export default function App() {
 
   const handleSkipDailyCheckIn = () => {
     if (loggedInUser) {
-      const todayDate = getLocalTodayIsoDate();
+      const assignedShift = getEmployeeAssignedShift(loggedInUser);
+      const shiftOperationalDate = getOperationalDateForShift(assignedShift);
       const userKey = loggedInUser.id || loggedInUser.loginId || '';
       if (userKey) {
-        const promptKey = buildAttendancePromptKey(userKey, todayDate);
+        const promptKey = buildAttendancePromptKey(
+          userKey,
+          shiftOperationalDate
+        );
         setHandledAttendancePromptKeys((prev) => ({
           ...prev,
           [promptKey]: 'skipped',
@@ -5964,7 +5976,6 @@ export default function App() {
 
       const targetShift: ShiftType = autoAttendance.shift;
       const todayDate = autoAttendance.operationalDate;
-      const calendarToday = getMakkahTodayDateStr(now);
       const userKey = loggedInUser.id || loggedInUser.loginId || '';
       const promptKey = userKey
         ? buildAttendancePromptKey(userKey, todayDate)
@@ -5973,8 +5984,7 @@ export default function App() {
       const alreadyConfirmedToday = hasConfirmedAttendanceForToday(
         stateRef.current.shiftAttendances,
         loggedInUser,
-        todayDate,
-        calendarToday
+        todayDate
       );
 
       if (alreadyConfirmedToday) {
@@ -7226,6 +7236,143 @@ export default function App() {
       updateLocalState,
     ]
   );
+
+  const handleRecompileDailyReport = useCallback(
+    async (
+      existingReport: SupervisorDailyReport,
+      options?: { silent?: boolean }
+    ) => {
+      if (!activeUser || previewRole !== null || isPreviewMode) return;
+      if (
+        existingReport.status === 'approved' ||
+        existingReport.managerApprovedAt ||
+        existingReport.locked
+      ) {
+        if (!options?.silent) {
+          pushToast(
+            state.lang === 'ar'
+              ? 'هذا التقرير معتمد نهائياً ومقفل ولا يمكن تعديل إحصائياته.'
+              : 'This daily report is approved and locked.',
+            'warning'
+          );
+        }
+        return;
+      }
+
+      const snapshot = stateRef.current;
+      const recompiled = compileDailyUnifiedReportFromRecords({
+        targetDate: existingReport.date,
+        reportId: existingReport.id,
+        shiftAttendances: snapshot.shiftAttendances || [],
+        reports: snapshot.reports || [],
+        medicalCases: snapshot.medicalCases || [],
+        shiftHandovers: snapshot.shiftHandovers || [],
+        users: snapshot.users || [],
+        inspectionAxes: effectiveDailyInspectionAxes,
+      });
+
+      const mergedReport: SupervisorDailyReport = {
+        ...existingReport,
+        sections: recompiled.sections,
+        shiftContributions: recompiled.shiftContributions,
+        generalNotes: recompiled.generalNotes,
+        completedShifts: recompiled.completedShifts,
+        axesSnapshot: recompiled.axesSnapshot,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const next = updateLocalState((prev) => ({
+        ...prev,
+        supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
+          d.id === mergedReport.id ? mergedReport : d
+        ),
+      }));
+
+      await trackCloudWrite(
+        saveSupervisorDailyReportToFirestore(
+          mergedReport,
+          next,
+          activeUser.id
+        ).then(({ result }) => result),
+        false
+      );
+
+      if (!options?.silent) {
+        pushToast(
+          state.lang === 'ar'
+            ? `تم تحديث إحصائيات التقرير اليومي (${mergedReport.reportNumber || mergedReport.id}) بنجاح من أحدث سجلات التحضير والعمليات.`
+            : `Daily report (${mergedReport.reportNumber || mergedReport.id}) statistics refreshed from live records.`,
+          'success'
+        );
+      }
+    },
+    [
+      activeUser,
+      previewRole,
+      isPreviewMode,
+      effectiveDailyInspectionAxes,
+      state.lang,
+      updateLocalState,
+      trackCloudWrite,
+      pushToast,
+    ]
+  );
+
+  // One-time-per-session automatic sync for unapproved auto-compiled daily reports whose
+  // stored attendance/operations digest is stale compared to live Firestore records.
+  useEffect(() => {
+    if (!activeUser || previewRole !== null || isPreviewMode) return;
+    if (!isDailyAutoCompileReady) return;
+    if (
+      effectiveRoute !== 'final_reports' &&
+      effectiveRoute !== 'supervisor_daily_report'
+    ) {
+      return;
+    }
+
+    const pendingAutoReports = (state.supervisorDailyReports || []).filter(
+      (dr) =>
+        dr.supervisorId === 'system-auto-daily' &&
+        dr.status !== 'approved' &&
+        !dr.managerApprovedAt &&
+        !dr.locked &&
+        !autoRefreshedDailyIdsRef.current.has(dr.id) &&
+        Boolean(
+          dr.generalNotes?.startsWith('ملخص التجميع الآلي لدورة العمليات اليومية')
+        )
+    );
+
+    if (pendingAutoReports.length === 0) return;
+
+    const snapshot = stateRef.current;
+    for (const dr of pendingAutoReports) {
+      autoRefreshedDailyIdsRef.current.add(dr.id);
+      const fresh = compileDailyUnifiedReportFromRecords({
+        targetDate: dr.date,
+        reportId: dr.id,
+        shiftAttendances: snapshot.shiftAttendances || [],
+        reports: snapshot.reports || [],
+        medicalCases: snapshot.medicalCases || [],
+        shiftHandovers: snapshot.shiftHandovers || [],
+        users: snapshot.users || [],
+        inspectionAxes: effectiveDailyInspectionAxes,
+      });
+      if (fresh.generalNotes.trim() !== (dr.generalNotes || '').trim()) {
+        void handleRecompileDailyReport(dr, { silent: true });
+      }
+    }
+  }, [
+    activeUser,
+    previewRole,
+    isPreviewMode,
+    isDailyAutoCompileReady,
+    effectiveRoute,
+    state.supervisorDailyReports,
+    state.shiftAttendances,
+    state.shiftHandovers,
+    effectiveDailyInspectionAxes,
+    handleRecompileDailyReport,
+  ]);
 
   // Background 60-second daily report auto-compile/auto-route interval removed
   // to prevent Firestore write quota exhaustion (writes now occur ONLY on explicit user submit/approve).
@@ -9415,6 +9562,7 @@ export default function App() {
                   onManagerReturnDailyReport={handleSupervisorReturnDailyReport}
                   onUnlockReport={handleUnlockReport}
                   onUnlockDailyReport={handleUnlockDailyReport}
+                  onRecompileDailyReport={(dr) => handleRecompileDailyReport(dr)}
                   onPrintDailyReport={handlePrintDailyReport}
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
                   canBatchApprove={canStampOfficialManagerApproval}
@@ -9818,18 +9966,23 @@ export default function App() {
             lang={state.lang}
             user={activeUser}
             submitting={submittingDailyCheckIn}
-            isRestDayToday={
-              isEmployeeOnWeeklyRestDay(activeUser, getLocalTodayIsoDate()) ||
-              (state.shiftAttendances || []).some(
-                (rec) =>
-                  rec.date === getLocalTodayIsoDate() &&
-                  (rec.entries || []).some(
-                    (e) =>
-                      matchesAttendanceEntryUser(e, activeUser) &&
-                      e.status === 'day_off'
-                  )
-              )
-            }
+            isRestDayToday={(() => {
+              const userShiftDate = getOperationalDateForShift(
+                getEmployeeAssignedShift(activeUser)
+              );
+              return (
+                isEmployeeOnWeeklyRestDay(activeUser, userShiftDate) ||
+                (state.shiftAttendances || []).some(
+                  (rec) =>
+                    rec.date === userShiftDate &&
+                    (rec.entries || []).some(
+                      (e) =>
+                        matchesAttendanceEntryUser(e, activeUser) &&
+                        e.status === 'day_off'
+                    )
+                )
+              );
+            })()}
             onConfirmCheckIn={handleConfirmDailyCheckIn}
             onSkip={handleSkipDailyCheckIn}
           />

@@ -13,12 +13,12 @@ import {
   SHIFT_SCHEDULE,
   getEmployeeAssignedShift,
   getMakkahWeekdayKey,
+  getOperationalDateForShift,
   getWeekdayLabelAr,
   isEmployeeOnWeeklyRestDay,
 } from '../utils/makkahTime';
 import {
   detectActiveShift,
-  getLocalTodayIsoDate,
   getMakkahCurrentHHMM,
 } from '../views/ShiftAttendanceView';
 
@@ -86,7 +86,7 @@ export function DailyAttendancePromptModal({
     getMakkahCurrentHHMM()
   );
   const [todayDate, setTodayDate] = useState<string>(() =>
-    getLocalTodayIsoDate()
+    getOperationalDateForShift(assignedShift || detectActiveShift())
   );
 
   useEffect(() => {
@@ -95,14 +95,20 @@ export function DailyAttendancePromptModal({
     setSuggestedShift(effectiveShift);
     setSelectedShift(effectiveShift);
     setCurrentTime(getMakkahCurrentHHMM());
-    setTodayDate(getLocalTodayIsoDate());
+    setTodayDate(getOperationalDateForShift(effectiveShift));
     const timer = window.setInterval(() => {
-      setSuggestedShift(assignedShift || detectActiveShift());
+      const activeShift = assignedShift || detectActiveShift();
+      setSuggestedShift(activeShift);
       setCurrentTime(getMakkahCurrentHHMM());
-      setTodayDate(getLocalTodayIsoDate());
+      setTodayDate(getOperationalDateForShift(activeShift));
     }, 15000);
     return () => window.clearInterval(timer);
   }, [open, user.id, assignedShift]);
+
+  useEffect(() => {
+    if (!open) return;
+    setTodayDate(getOperationalDateForShift(selectedShift));
+  }, [open, selectedShift]);
 
   if (!open) return null;
 

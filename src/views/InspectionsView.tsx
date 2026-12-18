@@ -10,6 +10,7 @@ import {
   DoorOpen,
   Download,
   Eye,
+  HeartPulse,
   Lock,
   MapPin,
   MessageCircle,
@@ -21,6 +22,7 @@ import {
   Send,
   ShieldCheck,
   Trash2,
+  UtensilsCrossed,
   X,
   Zap,
 } from 'lucide-react';
@@ -65,20 +67,71 @@ import { getDefaultInspectionTemplatesConfig } from '../utils/inspectionTemplate
 import { isRecordLockedAfterApproval } from '../utils/permissions';
 import { downloadReportCardPng } from '../utils/reportExport';
 
-type GuestRoomsSubMode = 'rooms' | 'corridors';
-
 const CUSTOM_DEPARTMENT_VALUE = '__custom__';
 
-const INSPECTION_QUICK_ACTIONS_AR: string[] = [
+const DEFAULT_INSPECTION_QUICK_ACTIONS_AR: string[] = [
   'تمت إزالة الخطر وتأمين الموقع فوراً',
   'تم وضع لوحات تحذيرية وتطويق الموقع',
   'تم الإبلاغ والمتابعة لحين الإصلاح',
 ];
 
+const INSPECTION_QUICK_ACTIONS_BY_TEMPLATE: Record<string, string[]> = {
+  corridors_floors: [
+    'تمت إزالة العوائق وفتح الممر/مخرج الطوارئ فوراً',
+    'تم إحكام إغلاق وقفل باب الرايزر أو غرفة القمامة فوراً',
+    'تم التنسيق مع الإشراف الداخلي لإزالة عربات الخدمة والمخلفات',
+    'تم وضع لوحات تحذيرية وتطويق الموقع',
+    'تم الإبلاغ وفتح بلاغ صيانة للمتابعة لحين الإصلاح',
+  ],
+  guest_rooms: [
+    'تم إزالة الغطاء عن كاشف الدخان وإعادة تأمينه فوراً',
+    'تم فصل الجهاز الكهربائي المعيب وتأمين الغرفة',
+    'تم التنسيق مع الإشراف الداخلي لمعالجة الملاحظة فوراً',
+    'تم إشعار الصيانة الهندسية لإصلاح القفل أو الهاتف أو التسرب',
+    'تم إيقاف تسكين الغرفة مؤقتاً لحين استكمال الإصلاح',
+  ],
+  admin_offices: [
+    'تم إزالة الورقيات والكراتين وتأمين مسار الخروج فوراً',
+    'تم تنظيم الكابلات وفصل التوصيلات المحملة فوق طاقتها',
+    'تم توفير أو تحديث خريطة الهروب أو طفاية الحريق بالموقع',
+    'تم توجيه مسؤول القسم بالمعالجة الفورية والمتابعة',
+    'تم الإبلاغ وفتح بلاغ صيانة للمتابعة لحين الإصلاح',
+  ],
+  mep_rooms: [
+    'تم إخلاء الغرفة فوراً من جميع المواد القابلة للاشتعال والكراتين',
+    'تم إحكام إغلاق وقفل باب غرفة الكهرباء والرايزر فوراً',
+    'تم إشعار الصيانة الهندسية وشركة البرج لفحص نظام FM-200 أو اللوحة',
+    'تم تطويق الموقع ووضع لوحة تحذيرية ومنع الدخول',
+    'تم الإبلاغ العاجل والمتابعة لحين المعالجة الكاملة',
+  ],
+  warehouse: [
+    'تم خفض تكدس البضائع واستعادة مسافة الأمان أسفل المرشات فوراً',
+    'تم إزالة العوائق عن الممرات ومخارج الطوارئ والطفايات فوراً',
+    'تم نقل وفصل المواد الكيميائية في خزانة مخصصة وتأمينها',
+    'تم تنظيف وتجفيف الانسكاب وتطويق الموقع بلوحة تحذيرية',
+    'تم إشعار مسؤول المستودع والصيانة لإصلاح الأرفف أو الإضاءة',
+  ],
+  kitchens_restaurants: [
+    'تم تنظيف وتجفيف الزيوت والانسكابات وتأمين الأرضية فوراً',
+    'تم إزالة العوائق عن ممرات المطبخ ومخارج الطوارئ والطفايات',
+    'تم نقل المواد الكيميائية بعيداً عن الأغذية ومصادر الحرارة',
+    'تم توجيه الطاقم بالالتزام بأحذية السلامة وتجهيز حقيبة الإسعافات',
+    'تم إشعار المطبخ والصيانة الهندسية للمتابعة والإصلاح',
+  ],
+  first_aid_kits: [
+    'تم استبعاد المواد منتهية الصلاحية من الحقيبة فوراً',
+    'تم تعويض النواقص واستكمال المستلزمات الأساسية للحقيبة',
+    'تم تنظيف الحقيبة وإعادتها إلى موقعها المعتمد والواضح',
+    'تم تحديث بطاقة الفحص الدوري داخل الحقيبة',
+    'تم رفع طلب توريد عاجل لاستكمال المستلزمات الناقصة',
+  ],
+};
+
 const INSPECTION_RESPONSIBLE_DEPTS_AR: string[] = [
   'الصيانة الهندسية',
   'شركة البرج',
   'الإشراف الداخلي',
+  'المطبخ / الأغذية والمشروبات',
   'الأمن والسلامة',
   'الدفاع المدني',
 ];
@@ -106,6 +159,8 @@ interface InspectionsViewProps {
       locationZone: string;
       area: string;
       notes: string;
+      immediateAction?: string;
+      responsibleDept?: string;
       photos: string[];
       severity?: SeverityLevel;
       deliveryChannel?: NoteDeliveryChannel;
@@ -131,12 +186,28 @@ const NON_COMPLIANT_QUICK_REASONS_AR: string[] = [
   'توجيه القسم المختص للمعالجة العاجلة',
 ];
 
+const ALLOWED_TECH_PARENTHETICALS = new Set([
+  'EXIT',
+  'Riser Doors',
+  'Garbage Chute',
+  'Pantry',
+  'MEP',
+  'FM-200',
+  'Auto / Normal',
+  'SDS',
+]);
+
 /**
- * Strips any English parentheticals EXCEPT `(EXIT)` which is explicitly allowed.
+ * Strips non-approved English parentheticals while keeping approved safety acronyms/terms.
  */
 function stripEnglishKeepExit(text: string): string {
   return text
-    .replace(/\s*\((?!EXIT\))[A-Za-z0-9\s/&_-]+\)/g, '')
+    .replace(/\s*\(([A-Za-z0-9\s/&_.-]+)\)/g, (_match, inner: string) => {
+      const normalized = inner.trim();
+      return ALLOWED_TECH_PARENTHETICALS.has(normalized)
+        ? ` (${normalized})`
+        : '';
+    })
     .replace(/\s*\|\s*[A-Za-z][^|]*$/g, '')
     .trim();
 }
@@ -169,19 +240,64 @@ function formatCompactTitleAndLocation(item: HseReport): string {
 
 function getTemplateIcon(templateId: string) {
   switch (templateId) {
-    case 'warehouse':
-      return Package;
+    case 'corridors_floors':
+      return DoorOpen;
     case 'guest_rooms':
       return BedDouble;
     case 'admin_offices':
       return Building2;
     case 'mep_rooms':
       return Zap;
-    case 'general_floor':
-      return ShieldCheck;
+    case 'warehouse':
+      return Package;
+    case 'kitchens_restaurants':
+      return UtensilsCrossed;
+    case 'first_aid_kits':
+      return HeartPulse;
     default:
       return ClipboardCheck;
   }
+}
+
+function extractInspectionComplianceCounts(item: HseReport): {
+  compCount: number;
+  nonCompCount: number;
+} {
+  const notesText = item.notes || '';
+  const explicitNonComp = (notesText.match(/✗\s*\[غير\s*مطابق\]/g) || [])
+    .length;
+  const explicitComp = (notesText.match(/✓\s*\[مطابق\]/g) || []).length;
+
+  if (explicitNonComp > 0 || explicitComp > 0) {
+    return { compCount: explicitComp, nonCompCount: explicitNonComp };
+  }
+
+  const summaryNonCompMatch = notesText.match(
+    /وجود\s*\(?([0-9]+)\)?\s*بنود\s*غير\s*مطابقة/i
+  );
+  const summaryCompMatch = notesText.match(
+    /مطابقة[^0-9\n]*\(?([0-9]+)\)?\s*بند/i
+  );
+
+  if (
+    /الموقع\s*سليم|لا\s*توجد\s*ملاحظات|عدم\s*وجود\s*أي\s*ملاحظات/i.test(
+      notesText
+    )
+  ) {
+    return {
+      compCount: summaryCompMatch ? Number(summaryCompMatch[1]) : 0,
+      nonCompCount: 0,
+    };
+  }
+
+  const nonCompCount = summaryNonCompMatch
+    ? Number(summaryNonCompMatch[1])
+    : item.severity === 'high' || item.severity === 'medium'
+      ? 1
+      : 0;
+  const compCount = summaryCompMatch ? Number(summaryCompMatch[1]) : 0;
+
+  return { compCount, nonCompCount };
 }
 
 export function InspectionsView({
@@ -218,7 +334,7 @@ export function InspectionsView({
 
   const templates = localTemplatesConfig.templates;
   const [templateId, setTemplateId] = useState<string>(
-    () => localTemplatesConfig.templates[0]?.id || 'daily_inspection'
+    () => localTemplatesConfig.templates[0]?.id || 'corridors_floors'
   );
 
   useEffect(() => {
@@ -257,9 +373,7 @@ export function InspectionsView({
       : 'M1'
   );
 
-  // Guest Rooms & Corridors split mode specific fields
-  const [guestRoomsMode, setGuestRoomsMode] =
-    useState<GuestRoomsSubMode>('rooms');
+  // Guest Rooms template specific field
   const [roomNumber, setRoomNumber] = useState<string>('');
 
   // Per-item compliance: itemId -> 'compliant' | 'non_compliant'
@@ -268,8 +382,10 @@ export function InspectionsView({
   >({});
   const [itemNotes, setItemNotes] = useState<Record<string, string>>({});
 
-  // Quick action/department choices and collapsed extra note
-  const [selectedQuickAction, setSelectedQuickAction] = useState<string>('');
+  // Multi-select quick actions, responsible department, and collapsed extra note
+  const [selectedQuickActions, setSelectedQuickActions] = useState<string[]>(
+    []
+  );
   const [selectedRespDept, setSelectedRespDept] = useState<string>('');
   const [showOptionalExtraNote, setShowOptionalExtraNote] = useState(false);
   const [optionalExtraNote, setOptionalExtraNote] = useState('');
@@ -326,20 +442,17 @@ export function InspectionsView({
     return [...numeric, ...others];
   }, [floors]);
 
-  const allItems = useMemo<StoredInspectionChecklistItem[]>(() => {
-    if (isGuestRoomsTemplate) {
-      return guestRoomsMode === 'rooms'
-        ? localTemplatesConfig.guestRoomsChecklistItems
-        : localTemplatesConfig.corridorsChecklistItems;
-    }
-    return activeTemplate.items;
-  }, [
-    activeTemplate.items,
-    isGuestRoomsTemplate,
-    guestRoomsMode,
-    localTemplatesConfig.guestRoomsChecklistItems,
-    localTemplatesConfig.corridorsChecklistItems,
-  ]);
+  const allItems = useMemo<StoredInspectionChecklistItem[]>(
+    () => activeTemplate.items,
+    [activeTemplate.items]
+  );
+
+  const activeQuickActions = useMemo<string[]>(
+    () =>
+      INSPECTION_QUICK_ACTIONS_BY_TEMPLATE[activeTemplate.id] ||
+      DEFAULT_INSPECTION_QUICK_ACTIONS_AR,
+    [activeTemplate.id]
+  );
 
   const resolvedDepartmentName =
     selectedDepartment === CUSTOM_DEPARTMENT_VALUE
@@ -353,11 +466,8 @@ export function InspectionsView({
       return `${dept} — الدور ${adminFloor}`;
     }
     if (isGuestRoomsTemplate) {
-      if (guestRoomsMode === 'rooms') {
-        const cleanRoom = roomNumber.trim();
-        return `الدور ${floor} — غرفة رقم ${cleanRoom || '___'}`;
-      }
-      return `ممرات الدور ${floor}`;
+      const cleanRoom = roomNumber.trim();
+      return `جولة غرف النزلاء — الدور ${floor} — غرفة رقم ${cleanRoom || '___'}`;
     }
     const zoneAr = localizeZoneLabel('ar', locationZone);
     return `${stripEnglishKeepExit(activeTemplate.ar)} — الدور ${floor} (${zoneAr})`;
@@ -366,7 +476,6 @@ export function InspectionsView({
     resolvedDepartmentName,
     adminFloor,
     isGuestRoomsTemplate,
-    guestRoomsMode,
     floor,
     roomNumber,
     locationZone,
@@ -380,19 +489,19 @@ export function InspectionsView({
     setArea(nextTpl.defaultAreaValue);
     setItemStatuses({});
     setItemNotes({});
+    setSelectedQuickActions([]);
+    setSelectedRespDept('');
     setEditingItemId(null);
     setConfirmDeleteItemId(null);
     setErrorMsg(null);
   };
 
-  const handleSwitchGuestRoomsMode = (nextMode: GuestRoomsSubMode) => {
-    if (nextMode === guestRoomsMode) return;
-    setGuestRoomsMode(nextMode);
-    setItemStatuses({});
-    setItemNotes({});
-    setEditingItemId(null);
-    setConfirmDeleteItemId(null);
-    setErrorMsg(null);
+  const toggleQuickAction = (action: string) => {
+    setSelectedQuickActions((prev) =>
+      prev.includes(action)
+        ? prev.filter((item) => item !== action)
+        : [...prev, action]
+    );
   };
 
   const setItemCompliance = (
@@ -424,15 +533,24 @@ export function InspectionsView({
     .filter(({ item }) => itemStatuses[item.id] === 'non_compliant');
   const nonCompliantCount = nonCompliantEntries.length;
   const evaluatedItemsCount = compliantCount + nonCompliantCount;
+  const isFullyCompliant = evaluatedItemsCount > 0 && nonCompliantCount === 0;
+
+  // Automatically clear immediate action and responsible dept whenever there are no non-compliant items
+  useEffect(() => {
+    if (nonCompliantCount === 0) {
+      setSelectedQuickActions([]);
+      setSelectedRespDept('');
+    }
+  }, [nonCompliantCount]);
+
+  const joinedQuickActions = selectedQuickActions.join(' · ');
 
   const autoGeneratedSummary =
     evaluatedItemsCount === 0
       ? 'حدد حالة بنود الفحص أعلاه (مطابق / غير مطابق) لتوليد ملخص الجولة والتوصيات إلكترونياً.'
       : nonCompliantCount === 0
         ? [
-            `تم تنفيذ الجولة التفتيشية في (${dynamicTitleAndLocation})، وتبيّن مطابقة جميع بنود السلامة المعتمدة (${compliantCount} بند) وعدم وجود أي ملاحظات أو مخالفات.`,
-            ...(selectedQuickAction ? [`الإجراء الفوري: ${selectedQuickAction}`] : []),
-            ...(selectedRespDept ? [`الجهة المعنية: ${selectedRespDept}`] : []),
+            `تم تنفيذ الجولة التفتيشية في (${dynamicTitleAndLocation}) — الموقع سليم — جميع البنود مطابقة (${compliantCount} بند) ولا توجد ملاحظات أو إجراءات فورية مطلوبة.`,
             ...(optionalExtraNote.trim()
               ? [`ملاحظة إضافية: ${optionalExtraNote.trim()}`]
               : []),
@@ -444,7 +562,9 @@ export function InspectionsView({
               const cleanItemAr = stripEnglishKeepExit(item.ar);
               return `${index}. ${cleanItemAr}${reason ? ` — (${reason})` : ''}`;
             }),
-            ...(selectedQuickAction ? [`الإجراء الفوري المتخذ: ${selectedQuickAction}`] : []),
+            ...(joinedQuickActions
+              ? [`الإجراء الفوري المتخذ: ${joinedQuickActions}`]
+              : []),
             ...(selectedRespDept ? [`الجهة المسؤولة: ${selectedRespDept}`] : []),
             ...(optionalExtraNote.trim()
               ? [`ملاحظة إضافية: ${optionalExtraNote.trim()}`]
@@ -458,6 +578,8 @@ export function InspectionsView({
       allComp[item.id] = 'compliant';
     });
     setItemStatuses(allComp);
+    setSelectedQuickActions([]);
+    setSelectedRespDept('');
     setErrorMsg(null);
   };
 
@@ -467,25 +589,6 @@ export function InspectionsView({
     ) => StoredInspectionChecklistItem[]
   ) => {
     if (!canEditTemplates) return;
-    if (isGuestRoomsTemplate) {
-      if (guestRoomsMode === 'rooms') {
-        persistTemplatesConfig({
-          ...localTemplatesConfig,
-          guestRoomsChecklistItems: updater(
-            localTemplatesConfig.guestRoomsChecklistItems
-          ),
-        });
-      } else {
-        persistTemplatesConfig({
-          ...localTemplatesConfig,
-          corridorsChecklistItems: updater(
-            localTemplatesConfig.corridorsChecklistItems
-          ),
-        });
-      }
-      return;
-    }
-
     persistTemplatesConfig({
       ...localTemplatesConfig,
       templates: localTemplatesConfig.templates.map((tpl) =>
@@ -642,11 +745,7 @@ export function InspectionsView({
       return;
     }
 
-    if (
-      isGuestRoomsTemplate &&
-      guestRoomsMode === 'rooms' &&
-      !roomNumber.trim()
-    ) {
+    if (isGuestRoomsTemplate && !roomNumber.trim()) {
       setErrorMsg('يرجى إدخال رقم الغرفة لإتمام جولة تفتيش غرف النزلاء.');
       return;
     }
@@ -671,22 +770,26 @@ export function InspectionsView({
       return;
     }
 
+    const hasFindings = nonCompliantList.length > 0;
+    const resolvedImmediateAction =
+      hasFindings && selectedQuickActions.length > 0
+        ? selectedQuickActions.join(' · ')
+        : undefined;
+    const resolvedResponsibleDept =
+      hasFindings && selectedRespDept.trim()
+        ? selectedRespDept.trim()
+        : undefined;
+
     const resolvedFloor = isAdminOffices ? adminFloor : floor;
     const resolvedZone =
       isAdminOffices || isGuestRoomsTemplate ? '' : locationZone;
     const resolvedArea = isAdminOffices
       ? resolvedDepartmentName
       : isGuestRoomsTemplate
-        ? guestRoomsMode === 'rooms'
-          ? `غرفة رقم ${roomNumber.trim()}`
-          : 'الممرات'
+        ? `غرفة رقم ${roomNumber.trim()}`
         : area;
 
-    const templateLabelAr = isGuestRoomsTemplate
-      ? guestRoomsMode === 'rooms'
-        ? 'غرف النزلاء'
-        : 'الممرات'
-      : stripEnglishKeepExit(activeTemplate.ar);
+    const templateLabelAr = stripEnglishKeepExit(activeTemplate.ar);
 
     const templateHeader = `النموذج المعتمد: ${templateLabelAr} · ${dynamicTitleAndLocation}`;
     const noteSections = [templateHeader, autoGeneratedSummary];
@@ -701,18 +804,20 @@ export function InspectionsView({
     }
 
     onSubmitInspection({
-      inspectionTemplate: isGuestRoomsTemplate
-        ? guestRoomsMode === 'rooms'
-          ? 'guest_rooms'
-          : 'corridors'
-        : activeTemplate.id,
+      inspectionTemplate: activeTemplate.id,
       title: dynamicTitleAndLocation,
       floor: resolvedFloor,
       locationZone: resolvedZone,
       area: resolvedArea,
       notes: noteSections.join('\n\n'),
+      ...(resolvedImmediateAction
+        ? { immediateAction: resolvedImmediateAction }
+        : {}),
+      ...(resolvedResponsibleDept
+        ? { responsibleDept: resolvedResponsibleDept }
+        : {}),
       photos: [],
-      severity: nonCompliantList.length > 0 ? 'medium' : 'low',
+      severity: hasFindings ? 'medium' : 'low',
       deliveryChannel: 'not_sent',
     });
 
@@ -720,7 +825,7 @@ export function InspectionsView({
     setItemNotes({});
     setRoomNumber('');
     setCustomDepartment('');
-    setSelectedQuickAction('');
+    setSelectedQuickActions([]);
     setSelectedRespDept('');
     setOptionalExtraNote('');
     setShowOptionalExtraNote(false);
@@ -897,8 +1002,8 @@ export function InspectionsView({
             </div>
           )}
 
-          {/* Clean Inspection Template Cards (Technical Support `0000` can rename/delete templates) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+          {/* Clean Inspection Template Cards (7 Independent Templates) */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
             {templates.map((tpl) => {
               const selected = tpl.id === activeTemplate.id;
               const IconComponent = getTemplateIcon(tpl.id);
@@ -1060,62 +1165,6 @@ export function InspectionsView({
             })}
           </div>
 
-          {/* Guest Rooms vs Corridors Split Mode Selector */}
-          {isGuestRoomsTemplate && (
-            <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8]">
-              <span className="text-xs font-extrabold text-[#3B443B]">
-                نوع الفحص ضمن غرف النزلاء والممرات:
-              </span>
-              <div
-                role="tablist"
-                aria-label="نوع فحص غرف النزلاء والممرات"
-                className="inline-grid grid-cols-2 p-1 rounded-xl bg-white border border-[#D8DFD8] min-w-[230px]"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={guestRoomsMode === 'rooms'}
-                  onClick={() => handleSwitchGuestRoomsMode('rooms')}
-                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition whitespace-nowrap cursor-pointer ${
-                    guestRoomsMode === 'rooms'
-                      ? 'bg-[#3B443B] text-white'
-                      : 'text-[#525E54] hover:text-[#3B443B]'
-                  }`}
-                >
-                  <BedDouble
-                    className={`w-3.5 h-3.5 ${
-                      guestRoomsMode === 'rooms'
-                        ? 'text-[#4ADE80]'
-                        : 'text-[#525E54]'
-                    }`}
-                  />
-                  <span>غرف النزلاء</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={guestRoomsMode === 'corridors'}
-                  onClick={() => handleSwitchGuestRoomsMode('corridors')}
-                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition whitespace-nowrap cursor-pointer ${
-                    guestRoomsMode === 'corridors'
-                      ? 'bg-[#3B443B] text-white'
-                      : 'text-[#525E54] hover:text-[#3B443B]'
-                  }`}
-                >
-                  <DoorOpen
-                    className={`w-3.5 h-3.5 ${
-                      guestRoomsMode === 'corridors'
-                        ? 'text-[#4ADE80]'
-                        : 'text-[#525E54]'
-                    }`}
-                  />
-                  <span>الممرات</span>
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Dynamic Location & Title Fields by Template */}
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             {isAdminOffices ? (
@@ -1200,7 +1249,7 @@ export function InspectionsView({
                   </div>
                 </div>
               </>
-            ) : isGuestRoomsTemplate && guestRoomsMode === 'rooms' ? (
+            ) : isGuestRoomsTemplate ? (
               <>
                 <div className="md:col-span-3">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
@@ -1237,35 +1286,6 @@ export function InspectionsView({
                 </div>
 
                 <div className="md:col-span-6">
-                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
-                    عنوان وموقع الجولة (تلقائي)
-                  </label>
-                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
-                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
-                    <span className="truncate">{dynamicTitleAndLocation}</span>
-                  </div>
-                </div>
-              </>
-            ) : isGuestRoomsTemplate && guestRoomsMode === 'corridors' ? (
-              <>
-                <div className="md:col-span-4">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    الدور
-                  </label>
-                  <select
-                    value={floor}
-                    onChange={(e) => setFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {guestFloorOptions.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {`الدور ${fl}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-8">
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
                     عنوان وموقع الجولة (تلقائي)
                   </label>
@@ -1563,65 +1583,83 @@ export function InspectionsView({
             />
           </div>
 
-          {/* Quick Action & Responsible Dept Chips + Optional Photo & Optional Note */}
+          {/* Compliance Status OR Quick Actions & Responsible Dept + Optional Extra Note */}
           <div className="space-y-3 rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 sm:p-4">
-            <div className="space-y-2">
-              <span className="block text-xs font-extrabold text-[#3B443B]">
-                الإجراء الفوري المتخذ (اختيار سريع)
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {INSPECTION_QUICK_ACTIONS_AR.map((act) => {
-                  const picked = selectedQuickAction === act;
-                  return (
-                    <button
-                      key={act}
-                      type="button"
-                      onClick={() =>
-                        setSelectedQuickAction((prev) =>
-                          prev === act ? '' : act
-                        )
-                      }
-                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                        picked
-                          ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
-                          : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
-                      }`}
-                    >
-                      {act}
-                    </button>
-                  );
-                })}
+            {isFullyCompliant && (
+              <div className="flex items-center gap-2.5 px-3.5 py-3 rounded-xl bg-[#EEFBF2] border border-[#86EFAC] text-[#166534]">
+                <ShieldCheck className="w-5 h-5 text-[#16A34A] shrink-0" />
+                <p className="text-xs sm:text-sm font-extrabold leading-snug">
+                  الموقع سليم — جميع البنود مطابقة ولا توجد ملاحظات أو إجراءات فورية مطلوبة
+                </p>
               </div>
-            </div>
+            )}
 
-            <div className="space-y-2">
-              <span className="block text-xs font-extrabold text-[#3B443B]">
-                الجهة المسؤولة / المعنية (اختيار سريع)
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {INSPECTION_RESPONSIBLE_DEPTS_AR.map((dept) => {
-                  const picked = selectedRespDept === dept;
-                  return (
-                    <button
-                      key={dept}
-                      type="button"
-                      onClick={() =>
-                        setSelectedRespDept((prev) =>
-                          prev === dept ? '' : dept
-                        )
-                      }
-                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
-                        picked
-                          ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
-                          : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
-                      }`}
-                    >
-                      {dept}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            {nonCompliantCount > 0 && (
+              <>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="block text-xs font-extrabold text-[#3B443B]">
+                      الإجراء الفوري المتخذ (اختيار متعدد سريع)
+                    </span>
+                    {selectedQuickActions.length > 0 && (
+                      <span className="text-[11px] font-extrabold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2 py-0.5 rounded-md font-mono-tabular">
+                        تم تحديد {selectedQuickActions.length}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeQuickActions.map((act) => {
+                      const picked = selectedQuickActions.includes(act);
+                      return (
+                        <button
+                          key={act}
+                          type="button"
+                          onClick={() => toggleQuickAction(act)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                            picked
+                              ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                              : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
+                          }`}
+                        >
+                          {picked && <Check className="w-3 h-3 shrink-0" />}
+                          <span>{act}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="block text-xs font-extrabold text-[#3B443B]">
+                    الجهة المسؤولة / المعنية (اختيار سريع)
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {INSPECTION_RESPONSIBLE_DEPTS_AR.map((dept) => {
+                      const picked = selectedRespDept === dept;
+                      return (
+                        <button
+                          key={dept}
+                          type="button"
+                          onClick={() =>
+                            setSelectedRespDept((prev) =>
+                              prev === dept ? '' : dept
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                            picked
+                              ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                              : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
+                          }`}
+                        >
+                          {picked && <Check className="w-3 h-3 shrink-0" />}
+                          <span>{dept}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Optional Collapsed Extra Note Toggle */}
             <div className="rounded-xl border border-[#DCE3DC] bg-white px-3 py-2">
@@ -1959,19 +1997,8 @@ export function InspectionsView({
                       const inspectorNameAr = cleanArabicInspectorName(
                         item.createdByName
                       );
-                      const notesText = item.notes || '';
-                      const nonCompMatch = notesText.match(
-                        /(?:غير\s*مطابق|ملاحظات|مخالفة)[^0-9]*([0-9]+)/i
-                      );
-                      const nonCompCount = nonCompMatch
-                        ? Number(nonCompMatch[1])
-                        : item.severity === 'high' || item.severity === 'medium'
-                          ? 1
-                          : 0;
-                      const compMatch = notesText.match(
-                        /(?:مطابق|سليم)[^0-9]*([0-9]+)/i
-                      );
-                      const compCount = compMatch ? Number(compMatch[1]) : 0;
+                      const { compCount, nonCompCount } =
+                        extractInspectionComplianceCounts(item);
 
                       return (
                         <tr
@@ -2025,6 +2052,20 @@ export function InspectionsView({
                               <p className="text-[11px] font-semibold text-[#5A655A] mt-0.5">
                                 الطابق {item.floor}
                               </p>
+                            )}
+                            {(item.immediateAction || item.responsibleDept) && (
+                              <div className="mt-1 space-y-0.5 text-[11px]">
+                                {item.immediateAction && (
+                                  <p className="font-semibold text-[#3B443B] line-clamp-1">
+                                    الإجراء الفوري: {item.immediateAction}
+                                  </p>
+                                )}
+                                {item.responsibleDept && (
+                                  <p className="font-bold text-[#5A655A]">
+                                    الجهة المعنية: {item.responsibleDept}
+                                  </p>
+                                )}
+                              </div>
                             )}
                           </td>
 
@@ -2173,15 +2214,8 @@ export function InspectionsView({
                 const inspectorNameAr = cleanArabicInspectorName(
                   item.createdByName
                 );
-                const notesText = item.notes || '';
-                const nonCompMatch = notesText.match(
-                  /(?:غير\s*مطابق|ملاحظات|مخالفة)[^0-9]*([0-9]+)/i
-                );
-                const nonCompCount = nonCompMatch
-                  ? Number(nonCompMatch[1])
-                  : item.severity === 'high' || item.severity === 'medium'
-                    ? 1
-                    : 0;
+                const { nonCompCount } =
+                  extractInspectionComplianceCounts(item);
 
                 return (
                   <article
@@ -2242,6 +2276,25 @@ export function InspectionsView({
                     <p className="font-extrabold text-sm text-[#1E251E] leading-snug">
                       {compactTitle}
                     </p>
+
+                    {(item.immediateAction || item.responsibleDept) && (
+                      <div className="space-y-1 rounded-xl bg-[#F4F6F4] px-3 py-2 border border-[#DCE3DC] text-[11px]">
+                        {item.immediateAction && (
+                          <p className="font-semibold text-[#3B443B]">
+                            <span className="font-extrabold">الإجراء الفوري:</span>{' '}
+                            {item.immediateAction}
+                          </p>
+                        )}
+                        {item.responsibleDept && (
+                          <p className="font-semibold text-[#5A655A]">
+                            <span className="font-extrabold text-[#3B443B]">
+                              الجهة المعنية:
+                            </span>{' '}
+                            {item.responsibleDept}
+                          </p>
+                        )}
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-[#F8FAF8] rounded-xl px-3 py-2 border border-[#E6ECE7]">
                       <span className="font-bold text-[#3B443B]">
@@ -2354,15 +2407,8 @@ export function InspectionsView({
             { key: 'status', label: 'الحالة', align: 'center' },
           ]}
           rows={filtered.map<PrintLogRow>((item) => {
-            const notesText = item.notes || '';
-            const nonCompMatch = notesText.match(
-              /(?:غير\s*مطابق|ملاحظات|مخالفة)[^0-9]*([0-9]+)/i
-            );
-            const nonComp = nonCompMatch
-              ? Number(nonCompMatch[1])
-              : item.severity === 'high' || item.severity === 'medium'
-                ? 1
-                : 0;
+            const { nonCompCount: nonComp } =
+              extractInspectionComplianceCounts(item);
             const isManagerFinal =
               item.status === 'approved' || Boolean(item.managerApprovedAt);
             const isSupervisorApproved =

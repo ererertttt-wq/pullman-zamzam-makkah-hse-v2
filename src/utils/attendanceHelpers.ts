@@ -4,13 +4,19 @@ import type {
   ShiftAttendanceEntry,
   ShiftAttendanceRecord,
   ShiftAttendanceSummary,
+  ShiftType,
   UserAccount,
 } from '../types';
 import {
   getEmployeeAssignedShift,
+  getOperationalDateForShift,
   isWithinShiftWindow,
 } from './makkahTime';
-import { isQaTestAccount, isTechSupport } from './permissions';
+import {
+  isQaTestAccount,
+  isSafetyManagerAccount,
+  isTechSupport,
+} from './permissions';
 
 export type CanonicalAttendanceStatus =
   | 'auto_present'
@@ -444,20 +450,90 @@ export function buildAttendancePromptKey(
 }
 
 /**
+ * Merges and deduplicates multiple `ShiftAttendanceRecord` documents for the same
+ * `(targetDate, shift)` (e.g. legacy `ATT-YYYY-MM-DD-{shift}` alongside canonical
+ * `ATT-YYYYMMDD-{shift}`) into a single clean list of entries per employee.
+ * Prefers newer `updatedAt`/`submittedAt`, canonical compact IDs, and confirmed statuses over `unmarked`.
+ */
+export function getDeduplicatedShiftEntries(
+  shiftAttendances: ShiftAttendanceRecord[] | null | undefined,
+  targetDate: string,
+  shift: ShiftType,
+  excludedUserIds?: Set<string>
+): ShiftAttendanceEntry[] {
+  const cleanTargetDate = String(targetDate || '').trim().slice(0, 10);
+  if (!cleanTargetDate || !Array.isArray(shiftAttendances) || shiftAttendances.length === 0) {
+    return [];
+  }
+
+  const canonicalId = `ATT-${cleanTargetDate.replace(/-/g, '')}-${shift}`;
+  const matching = shiftAttendances
+    .filter((rec) => {
+      const recDate = String(rec?.date || '').trim().slice(0, 10);
+      return recDate === cleanTargetDate && rec.shift === shift;
+    })
+    .sort((a, b) => {
+      const tsA = Date.parse(a.updatedAt || a.submittedAt || '') || 0;
+      const tsB = Date.parse(b.updatedAt || b.submittedAt || '') || 0;
+      if (tsA !== tsB) return tsA - tsB;
+      const aCanonical = a.id === canonicalId ? 1 : 0;
+      const bCanonical = b.id === canonicalId ? 1 : 0;
+      return aCanonical - bCanonical;
+    });
+
+  if (matching.length === 0) return [];
+
+  const byEmployeeKey = new Map<string, ShiftAttendanceEntry>();
+  for (const rec of matching) {
+    for (const ent of rec.entries || []) {
+      if (!ent || isAttendanceExcludedEntry(ent)) continue;
+      if (
+        excludedUserIds &&
+        (excludedUserIds.has(ent.userId) ||
+          (ent.loginId && excludedUserIds.has(ent.loginId)))
+      ) {
+        continue;
+      }
+      const key =
+        normalizeAttendanceToken(ent.userId) ||
+        normalizeAttendanceToken(ent.loginId) ||
+        normalizeAttendanceToken(ent.userName);
+      if (!key) continue;
+
+      const existing = byEmployeeKey.get(key);
+      if (!existing) {
+        byEmployeeKey.set(key, ent);
+        continue;
+      }
+
+      const existingCanonical = resolveCanonicalAttendanceStatus(existing);
+      const nextCanonical = resolveCanonicalAttendanceStatus(ent);
+      if (existingCanonical !== 'unmarked' && nextCanonical === 'unmarked') {
+        continue;
+      }
+      byEmployeeKey.set(key, ent);
+    }
+  }
+
+  return Array.from(byEmployeeKey.values());
+}
+
+/**
  * Exact post-login Shift Attendance prompt evaluator:
  * 1. Waits until live Firestore attendance sync has finished (`attendanceLoaded === true`).
  * 2. Excludes ONLY Technical Support (`isTechSupport(currentUser)` — account `0000` / `الدعم الفني`)
  *    and Role Preview mode (`isPreviewMode`).
- * 3. Uses React-state per-session tracking (`handledSessionKeys[userId + todayDate]`) — never stale localStorage.
- * 4. Returns `true` if the user does NOT already have a confirmed attendance status for today
- *    (`حاضر` / `Present`, `متأخر` / `Late`, `راحة أسبوعية` / `Off`, or `إجازة` / `Leave`).
+ * 3. Uses React-state per-session tracking (`handledSessionKeys[userId + shiftOperationalDate]`) — never stale localStorage.
+ * 4. Computes `shiftOperationalDate` strictly from `getOperationalDateForShift(assignedShift, now)` so
+ *    morning shift employees arriving at 06:00–07:59 AM are checked against TODAY's morning roster
+ *    and are NEVER falsely blocked by yesterday's confirmed morning attendance.
  */
 export function shouldPromptAttendance(params: {
   currentUser: AttendanceMatchUser | null | undefined;
   isPreviewMode: boolean;
   attendanceLoaded: boolean;
   shiftAttendances: ShiftAttendanceRecord[] | null | undefined;
-  todayDate: string;
+  todayDate?: string;
   alternateTodayDate?: string;
   handledSessionKeys: Record<string, 'skipped' | 'checked_in'>;
   now?: Date;
@@ -467,15 +543,22 @@ export function shouldPromptAttendance(params: {
     isPreviewMode,
     attendanceLoaded,
     shiftAttendances,
-    todayDate,
-    alternateTodayDate,
     handledSessionKeys,
     now = new Date(),
   } = params;
 
   if (!currentUser || isPreviewMode) return false;
   if (String(currentUser.id || '').startsWith('preview-')) return false;
-  if (isTechSupport(currentUser) || isQaTestAccount(currentUser)) return false;
+  if (
+    isTechSupport(currentUser) ||
+    isQaTestAccount(currentUser) ||
+    isSafetyManagerAccount(
+      currentUser as Pick<UserAccount, 'id' | 'loginId' | 'username'>
+    ) ||
+    currentUser.role === 'manager'
+  ) {
+    return false;
+  }
   if (!attendanceLoaded) return false;
 
   const userKey = currentUser.id || currentUser.loginId || currentUser.employeeId || '';
@@ -487,7 +570,10 @@ export function shouldPromptAttendance(params: {
     return false;
   }
 
-  const promptKey = buildAttendancePromptKey(userKey, todayDate);
+  // Always anchor check-in deduplication strictly to the employee's assigned shift operational date
+  const shiftOperationalDate = getOperationalDateForShift(assignedShift, now);
+
+  const promptKey = buildAttendancePromptKey(userKey, shiftOperationalDate);
   if (handledSessionKeys[promptKey]) {
     return false;
   }
@@ -495,8 +581,7 @@ export function shouldPromptAttendance(params: {
   const alreadyConfirmed = hasConfirmedAttendanceForToday(
     shiftAttendances,
     currentUser,
-    todayDate,
-    alternateTodayDate
+    shiftOperationalDate
   );
 
   return !alreadyConfirmed;

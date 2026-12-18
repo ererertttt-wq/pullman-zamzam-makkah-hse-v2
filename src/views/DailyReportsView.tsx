@@ -14,7 +14,10 @@ import type {
   SupervisorDailyReport,
   UserAccount,
 } from '../types';
-import { computeAttendanceSummary } from '../utils/attendanceHelpers';
+import {
+  computeAttendanceSummary,
+  getDeduplicatedShiftEntries,
+} from '../utils/attendanceHelpers';
 import { getOperationalShiftDate } from '../utils/makkahTime';
 import { SupervisorDailyReportView } from './SupervisorDailyReportView';
 
@@ -67,12 +70,16 @@ export function DailyReportsView({
   const operationalDate = getOperationalShiftDate();
 
   const todaySummary = useMemo(() => {
-    const todayAtt = shiftAttendances.filter((a) => a.date === operationalDate);
     let presentCount = 0;
     let totalStaff = 0;
-    for (const rec of todayAtt) {
-      const sum = computeAttendanceSummary(rec.entries || []);
-      presentCount += sum.present;
+    for (const sh of ['morning', 'evening', 'night'] as const) {
+      const entries = getDeduplicatedShiftEntries(
+        shiftAttendances,
+        operationalDate,
+        sh
+      );
+      const sum = computeAttendanceSummary(entries);
+      presentCount += sum.present + (sum.substitute || 0);
       totalStaff += sum.total;
     }
 
