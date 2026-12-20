@@ -28,7 +28,7 @@ import {
   type UserAccount,
   type UserRole,
 } from '../types';
-import { isSystemAdmin } from '../utils/permissions';
+import { hasSupervisorRole, isSystemAdmin } from '../utils/permissions';
 
 interface FloorsDirectoryViewProps {
   lang: Language;
@@ -74,7 +74,9 @@ export function FloorsDirectoryView({
   const [selectedFloor, setSelectedFloor] = useState<string | null>(null);
 
   const isManagementOrSupervisor =
-    isSystemAdmin(currentUser) || isSupervisorTier(userRole);
+    isSystemAdmin(currentUser) ||
+    hasSupervisorRole(currentUser) ||
+    isSupervisorTier(userRole);
   const canAssignFromFloor = isManagementOrSupervisor;
 
   const taskMatchesFloor = (task: HseTask, fl: string) => {

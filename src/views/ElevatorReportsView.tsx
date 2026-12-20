@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowUpDown,
@@ -161,6 +161,7 @@ export const ElevatorAndEntrapmentReport: React.FC<
   const [copied, setCopied] = useState(false);
   const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [savedMsg, setSavedMsg] = useState('');
 
   const handleCategoryChange = (cat: ElevatorCategory) => {
@@ -220,7 +221,8 @@ ${personCondition}.`;
   };
 
   const handleSave = async () => {
-    if (saving) return;
+    if (savingRef.current || saving) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const whatsappText = generateWhatsAppText();
@@ -285,6 +287,7 @@ ${personCondition}.`;
       }
       setTimeout(() => setSavedMsg(''), 4000);
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

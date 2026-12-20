@@ -970,8 +970,13 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
       const managerApprovedAt = r.managerApprovedAt
         ? normalizeInput(r.managerApprovedAt)
         : undefined;
+      const approvedAt = r.approvedAt
+        ? normalizeInput(r.approvedAt)
+        : managerApprovedAt ||
+          (r.status === 'approved' && reviewedAt ? reviewedAt : undefined);
       const updatedAt =
         normalizeInput(r.updatedAt) ||
+        approvedAt ||
         managerApprovedAt ||
         reviewedAt ||
         createdAt;
@@ -980,6 +985,11 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
         ...r,
         id: normalizeInput(r.id) || `RPT-${Date.now()}`,
         category: sanitizeCategory(r.category),
+        approvalTrack:
+          r.approvalTrack === 'routine' ||
+          r.approvalTrack === 'emergency_entrapment'
+            ? r.approvalTrack
+            : undefined,
         inspectionTemplate: r.inspectionTemplate
           ? normalizeInput(r.inspectionTemplate)
           : undefined,
@@ -992,13 +1002,21 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
         notes: String(r.notes ?? '').trim(),
         photos: sanitizePhotosArray(r.photos),
         createdById: normalizeInput(r.createdById),
+        createdByLoginId: r.createdByLoginId
+          ? normalizeInput(r.createdByLoginId)
+          : undefined,
         createdByName: normalizeSupportDisplayName(normalizeInput(r.createdByName)),
         createdAt,
         updatedAt,
         supervisorNotes: String(r.supervisorNotes ?? '').trim(),
         supervisorSignature: sanitizeImageDataUrl(r.supervisorSignature) || undefined,
+        reviewedById: r.reviewedById ? normalizeInput(r.reviewedById) : undefined,
+        reviewedByLoginId: r.reviewedByLoginId
+          ? normalizeInput(r.reviewedByLoginId)
+          : undefined,
         reviewedByName: normalizeSupportDisplayName(normalizeInput(r.reviewedByName)),
         reviewedAt,
+        approvedAt,
         managerNotified: Boolean(r.managerNotified),
         managerNotifiedAt: normalizeInput(r.managerNotifiedAt),
         managerSignature: sanitizeImageDataUrl(r.managerSignature) || undefined,
@@ -1010,7 +1028,7 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
         locked:
           typeof r.locked === 'boolean'
             ? r.locked
-            : Boolean(managerApprovedAt),
+            : r.status === 'approved' || Boolean(managerApprovedAt),
         unlockedById: r.unlockedById ? normalizeInput(r.unlockedById) : undefined,
         unlockedByName: r.unlockedByName
           ? normalizeSupportDisplayName(normalizeInput(r.unlockedByName))
@@ -1025,7 +1043,9 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
           ? String(r.cancellationReason).trim()
           : undefined,
         workflowTrack:
-          r.workflowTrack === 'report_issue' || r.workflowTrack === 'fire_maintenance'
+          r.workflowTrack === 'report_issue' ||
+          r.workflowTrack === 'fire_maintenance' ||
+          r.workflowTrack === 'inspection_status'
             ? r.workflowTrack
             : undefined,
         fireComponent: r.fireComponent || undefined,
@@ -1035,7 +1055,9 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
         reportReceiver: r.reportReceiver || undefined,
         executingParty: r.executingParty || undefined,
         actionStatus:
-          r.actionStatus === 'repair' || r.actionStatus === 'follow_up'
+          r.actionStatus === 'repair' ||
+          r.actionStatus === 'follow_up' ||
+          r.actionStatus === 'resolved'
             ? r.actionStatus
             : undefined,
         automatedDispatchMessage: r.automatedDispatchMessage
@@ -1212,7 +1234,23 @@ export function sanitizeTasks(rawTasks: unknown, fallback: HseTask[] = []): HseT
         completionNotes: String(tk.completionNotes ?? '').trim(),
         photos: sanitizePhotosArray(tk.photos),
         supervisorNotes: String(tk.supervisorNotes ?? '').trim(),
+        reviewedById: tk.reviewedById ? normalizeInput(tk.reviewedById) : undefined,
+        reviewedByLoginId: tk.reviewedByLoginId
+          ? normalizeInput(tk.reviewedByLoginId)
+          : undefined,
         reviewedByName: normalizeSupportDisplayName(normalizeInput(tk.reviewedByName)),
+        reviewedAt: tk.reviewedAt ? normalizeInput(tk.reviewedAt) : undefined,
+        approvedAt: tk.approvedAt ? normalizeInput(tk.approvedAt) : undefined,
+        managerNotes: tk.managerNotes ? String(tk.managerNotes).trim() : undefined,
+        managerApprovedBy: tk.managerApprovedBy
+          ? normalizeSupportDisplayName(normalizeInput(tk.managerApprovedBy))
+          : undefined,
+        managerApprovedAt: tk.managerApprovedAt
+          ? normalizeInput(tk.managerApprovedAt)
+          : undefined,
+        locked: typeof tk.locked === 'boolean' ? tk.locked : undefined,
+        supervisorStamp: sanitizeOfficialStamp(tk.supervisorStamp),
+        managerStamp: sanitizeOfficialStamp(tk.managerStamp),
         createdAt,
         updatedAt,
       });
@@ -1308,6 +1346,7 @@ export function sanitizeShiftAttendances(
           typeof s.locked === 'boolean'
             ? s.locked
             : Boolean(s.managerApprovedAt),
+        unlockedById: s.unlockedById ? normalizeInput(s.unlockedById) : undefined,
         unlockedByName: s.unlockedByName
           ? normalizeSupportDisplayName(normalizeInput(s.unlockedByName))
           : undefined,
@@ -1861,6 +1900,8 @@ export function sanitizeMedicalCases(rawCases: unknown): MedicalCase[] {
         normalizeInput(mc.dutyManagerApprovedAt) ||
         createdAt;
       const sanitizedSig = sanitizeImageDataUrl(mc.dutyManagerSignature) || undefined;
+      const sanitizedEmpSig = sanitizeImageDataUrl(mc.employeeSignature) || undefined;
+      const sanitizedSupSig = sanitizeImageDataUrl(mc.supervisorSignature) || undefined;
       return stripUndefinedDeep({
         ...mc,
         id: normalizeInput(mc.id),
@@ -1917,7 +1958,30 @@ export function sanitizeMedicalCases(rawCases: unknown): MedicalCase[] {
         details: String(mc.details ?? '').trim(),
         photos: sanitizePhotosArray(mc.photos),
         createdById: normalizeInput(mc.createdById),
+        createdByLoginId: mc.createdByLoginId
+          ? normalizeInput(mc.createdByLoginId)
+          : undefined,
         createdByName: normalizeSupportDisplayName(normalizeInput(mc.createdByName)),
+        employeeSignature: sanitizedEmpSig,
+        employeeSignedByName: mc.employeeSignedByName
+          ? normalizeSupportDisplayName(normalizeInput(mc.employeeSignedByName))
+          : undefined,
+        employeeSignedById: mc.employeeSignedById
+          ? normalizeInput(mc.employeeSignedById)
+          : undefined,
+        employeeSignedAt: mc.employeeSignedAt
+          ? normalizeInput(mc.employeeSignedAt)
+          : undefined,
+        supervisorSignature: sanitizedSupSig,
+        supervisorSignedByName: mc.supervisorSignedByName
+          ? normalizeSupportDisplayName(normalizeInput(mc.supervisorSignedByName))
+          : undefined,
+        supervisorSignedById: mc.supervisorSignedById
+          ? normalizeInput(mc.supervisorSignedById)
+          : undefined,
+        supervisorSignedAt: mc.supervisorSignedAt
+          ? normalizeInput(mc.supervisorSignedAt)
+          : undefined,
         dutyManagerName: normalizeInput(mc.dutyManagerName),
         dutyManagerConfirmed:
           typeof mc.dutyManagerConfirmed === 'boolean'

@@ -30,7 +30,12 @@ import {
   isSupportAccount,
   matchesEmployeeIdentifier,
 } from './permissions';
-import { hasUserConfirmedTask } from './taskConfirmations';
+import {
+  extractMonthKey,
+  getCurrentMonthKey,
+  getReportApprovalDateIso,
+  getTaskApprovalDateIso,
+} from './kpiMetrics';
 
 export const PERFORMANCE_ALERT_CATEGORIES: Array<{
   id: PerformanceAlertCategory;
@@ -156,26 +161,15 @@ export interface EmployeeMonthlyEvaluation {
 
 function isDateInMonth(dateOrIso: string | undefined, monthKey: string): boolean {
   if (!dateOrIso) return false;
-  return dateOrIso.trim().slice(0, 7) === monthKey;
+  return extractMonthKey(dateOrIso) === monthKey;
 }
 
 function isClosedStatus(status: string): boolean {
   return status === 'approved' || status === 'approved_by_supervisor';
 }
 
-function isCompletedTaskStatus(status: string): boolean {
-  return (
-    status === 'completed_by_staff' ||
-    status === 'approved_by_supervisor' ||
-    status === 'approved'
-  );
-}
-
 export function getDefaultEvaluationMonth(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+  return getCurrentMonthKey();
 }
 
 export function getEvaluableStaffUsers(users: UserAccount[]): UserAccount[] {
@@ -225,11 +219,14 @@ export function evaluateEmployeeMonthlyPerformance(params: {
       !r.cancelledAt &&
       isDateInMonth(r.createdAt, monthKey)
   );
-  const monthTasks = tasks.filter(
-    (t) =>
-      t.status !== 'cancelled' &&
-      (isDateInMonth(t.createdAt, monthKey) || isDateInMonth(t.dueDate, monthKey))
-  );
+  const monthTasks = tasks.filter((t) => {
+    if (t.status === 'cancelled') return false;
+    const approvalIso = getTaskApprovalDateIso(t);
+    if (approvalIso) {
+      return isDateInMonth(approvalIso, monthKey);
+    }
+    return isDateInMonth(t.createdAt, monthKey) || isDateInMonth(t.dueDate, monthKey);
+  });
   const monthDailyReports = supervisorDailyReports.filter(
     (d) =>
       d.status !== 'cancelled' &&
@@ -278,19 +275,24 @@ export function evaluateEmployeeMonthlyPerformance(params: {
   // Officer Field Execution metrics
   const assignedTasks = monthTasks.filter((tk) => isTaskAssignedToUser(tk, user));
   const tasksAssigned = assignedTasks.length;
-  const tasksCompleted = assignedTasks.filter(
-    (tk) => isCompletedTaskStatus(tk.status) || hasUserConfirmedTask(tk, user)
+  const tasksCompleted = assignedTasks.filter((tk) =>
+    Boolean(getTaskApprovalDateIso(tk))
   ).length;
   const taskCompletionRate =
     tasksAssigned > 0 ? Math.round((tasksCompleted / tasksAssigned) * 100) : 0;
 
-  const myMonthReports = monthReports.filter((r) =>
-    matchesEmployeeIdentifier([r.createdById], user)
+  // Count approved reports strictly by their APPROVAL DATE in `monthKey` (auto-resets every month)
+  const myApprovedMonthReports = reports.filter(
+    (r) =>
+      r.status !== 'cancelled' &&
+      !r.cancelledAt &&
+      matchesEmployeeIdentifier([r.createdById], user) &&
+      isDateInMonth(getReportApprovalDateIso(r), monthKey)
   );
-  const inspectionsConducted = myMonthReports.filter(
+  const inspectionsConducted = myApprovedMonthReports.filter(
     (r) => r.category === 'inspection'
   ).length;
-  const incidentReportsSubmitted = myMonthReports.filter(
+  const incidentReportsSubmitted = myApprovedMonthReports.filter(
     (r) => r.category === 'incident' || r.category === 'report'
   ).length;
 
@@ -327,8 +329,17 @@ export function evaluateEmployeeMonthlyPerformance(params: {
 
   const reviewedTasksCount = monthTasks.filter(
     (t) =>
-      Boolean(t.reviewedByName) &&
-      userNameTokens.has(t.reviewedByName.trim().toLowerCase())
+      Boolean(t.reviewedAt || t.approvedAt || t.reviewedByName) &&
+      (matchesEmployeeIdentifier(
+        [t.reviewedById, t.reviewedByLoginId, t.supervisorStamp?.approverId],
+        user
+      ) ||
+        (t.reviewedByName &&
+          userNameTokens.has(t.reviewedByName.trim().toLowerCase()))) &&
+      isDateInMonth(
+        t.reviewedAt || t.approvedAt || t.updatedAt || t.createdAt,
+        monthKey
+      )
   ).length;
 
   const supervisorReviewsCompleted = reviewedReportsCount + reviewedTasksCount;

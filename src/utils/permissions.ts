@@ -1,6 +1,7 @@
 import {
   isManagerTier,
   isSupervisorTier,
+  type RouteId,
   type ShiftAttendanceEntry,
   type ShiftHandoverRecord,
   type UserAccount,
@@ -480,46 +481,28 @@ export function isUserPresentInShift(
 }
 
 /**
- * Roster card edit, delete (permanent cloud removal), status change, and shift transfer (`نقل للشفت الصحيح`):
- * - Always allowed for Safety Manager (`3569` / `manager` / `deputy_manager`), Technical Support (`0000`),
- *   and Safety Supervisors (`supervisor`, `lead_supervisor`).
- * - Automatically unlocked for any Safety Officer (`موظف سلامة`) / Control Room monitor marked `حاضر` (`Present`)
- *   in the same shift whenever `isShiftWithoutSupervisor` is `true` (no active supervisor marked `حاضر`,
- *   including when scheduled supervisors are on `راحة`, `إجازة`, `غائب`, or `unmarked`).
- * - Automatically re-locks colleague controls for regular officers as soon as ANY supervisor is marked `حاضر` on that shift.
+ * Roster card editing, status updates, and shift transfer (`نقل للشفت الصحيح`):
+ * - Allowed for all operational roles with shift roster access (`canManageShiftRoster`:
+ *   Safety Manager, Deputy Manager, Lead Supervisor, Supervisor, Safety Monitor, Safety Officer,
+ *   and Technical Support `0000`) on unlocked rosters.
+ * - Locked/approved rosters remain strictly protected by `isRecordLockedAfterApproval` and
+ *   `canUnlockApprovedRecord` (Safety Manager & Technical Support only), and deleting historical
+ *   attendance records remains restricted to Safety Manager & Technical Support (`canManageRecords`).
  */
 export function canEditOrDeleteShiftRosterEntry(
   viewer?: Pick<UserAccount, 'id' | 'loginId' | 'username' | 'role' | 'roles'> | null,
-  record?: {
+  _record?: {
     supervisorId?: string;
     editedById?: string;
     entries?: ShiftAttendanceEntry[];
   } | null,
-  options?: {
+  _options?: {
     entries?: ShiftAttendanceEntry[];
     users?: UserAccount[];
   }
 ): boolean {
   if (!viewer) return false;
-  if (canEditEmployeeShiftSchedule(viewer)) return true;
-
-  const effectiveEntries = options?.entries ?? record?.entries ?? [];
-  const withoutSupervisor = isShiftWithoutSupervisor(
-    effectiveEntries,
-    options?.users
-  );
-
-  // As soon as any supervisor is marked `حاضر` on this shift, re-lock colleague controls for non-supervisors.
-  if (!withoutSupervisor) {
-    return false;
-  }
-
-  // Fallback unlock for any on-duty Safety Officer marked `حاضر` in this same shift.
-  if (isUserPresentInShift(viewer, effectiveEntries)) {
-    return true;
-  }
-
-  return false;
+  return canManageShiftRoster(viewer);
 }
 
 /**
@@ -538,12 +521,28 @@ export function canAccessAdminMenu(
 /**
  * Returns true when a record has received Safety Manager final approval
  * and has not been explicitly unlocked for amendment.
+ *
+ * For workflow records with a `status` field (reports, inspections, daily reports,
+ * tasks, admin minutes), a record is ONLY considered permanently locked when
+ * `status === 'approved'` (and `locked !== false`). Records still in `pending_supervisor`
+ * or other non-approved stages are NEVER treated as locked by the Safety Manager,
+ * even if carrying a legacy `locked` / `isLocked` flag or `actionStatus: 'resolved'`.
  */
 export function isRecordLockedAfterApproval(
-  record?: { managerApprovedAt?: string; locked?: boolean } | null
+  record?: {
+    status?: string;
+    managerApprovedAt?: string;
+    locked?: boolean;
+    isLocked?: boolean;
+  } | null
 ): boolean {
   if (!record) return false;
   if (record.locked === false) return false;
+
+  if (typeof record.status === 'string' && record.status.trim().length > 0) {
+    return record.status.trim() === 'approved';
+  }
+
   return Boolean(record.managerApprovedAt || record.locked === true);
 }
 
@@ -738,4 +737,186 @@ export function isIncidentInvestigationReport(
       (typeof report.id === 'string' && report.id.toUpperCase().startsWith('INV-'))
   );
 }
+
+/**
+ * Returns true when the active user is an individual field/control-room employee
+ * (`officer` / `safety_monitor`) who MUST remain strictly isolated to their own
+ * individual tasks, rounds, reports, violation minutes, and performance metrics.
+ * Returns false for Safety Manager, Deputy Manager, Supervisors, and Support (unless previewing officer/monitor).
+ */
+export function isIsolatedEmployeeRole(
+  user?: UserAccount | null
+): boolean {
+  if (!user) return false;
+  if (isSystemAdmin(user)) return false;
+  if (isSupervisorTier(user.role)) return false;
+  const roles = user.roles && user.roles.length > 0 ? user.roles : [user.role];
+  if (roles.some((r) => isManagerTier(r) || isSupervisorTier(r))) {
+    return false;
+  }
+  return true;
+}
+
+export const EMPLOYEE_ALLOWED_ROUTES: ReadonlyArray<RouteId> = [
+  'dashboard',
+  'tasks',
+  'inspections',
+  'reports',
+  'elevator_reports',
+  'reports_archive',
+  'admin_minutes',
+  'medical_cases',
+  'shift_attendance',
+  'shift_handover',
+];
+
+export const SUPERVISOR_ALLOWED_ROUTES: ReadonlyArray<RouteId> = [
+  'dashboard',
+  'kpi',
+  'medical_cases',
+  'incident_investigation',
+  'shift_attendance',
+  'shift_handover',
+  'reports',
+  'elevator_reports',
+  'reports_archive',
+  'admin_minutes',
+  'supervisor_daily_report',
+  'supervisor_review',
+  'inspections',
+  'tasks',
+  'floors',
+];
+
+export const MANAGER_ALLOWED_ROUTES: ReadonlyArray<RouteId> = [
+  'dashboard',
+  'kpi',
+  'medical_cases',
+  'incident_investigation',
+  'final_reports',
+  'oversight',
+  'reports',
+  'elevator_reports',
+  'reports_archive',
+  'admin_minutes',
+  'employee_performance',
+  'supervisor_daily_report',
+  'shift_attendance',
+  'shift_handover',
+  'inspections',
+  'tasks',
+  'floors',
+  'users',
+];
+
+/**
+ * Returns true if the account has supervisor-tier authority via primary `role` OR multi-role `roles[]`.
+ */
+export function hasSupervisorRole(user?: UserAccount | null): boolean {
+  if (!user) return false;
+  if (isSupervisorTier(user.role)) return true;
+  return Array.isArray(user.roles) && user.roles.some((r) => isSupervisorTier(r));
+}
+
+/**
+ * Unified mandatory approval routing rule for ALL operational submissions
+ * (Field Reports, Elevator Reports, Floor Inspections, Staff Task Completions, Incident Investigations):
+ * - Safety Manager (3569 / exclusive manager): auto-approved immediately (`'approved'`).
+ * - Supervisor / Lead Supervisor / Deputy Manager / Support: moves directly to Manager Approval (`'pending_manager'`).
+ * - Safety Officer / Safety Monitor: MUST NEVER bypass approval or auto-close (`'pending_supervisor'`).
+ */
+export function resolveSubmissionApprovalStage(
+  user?: UserAccount | null,
+  isPreviewMode = false
+): 'pending_supervisor' | 'pending_manager' | 'approved' {
+  if (!user) return 'pending_supervisor';
+  if (isExclusiveSafetyManager(user, isPreviewMode)) {
+    return 'approved';
+  }
+  if (
+    hasSupervisorRole(user) ||
+    isManagerTier(user.role) ||
+    isSupportAccount(user)
+  ) {
+    return 'pending_manager';
+  }
+  return 'pending_supervisor';
+}
+
+/**
+ * Strict role-based route guard used for both navigation and direct URL interception.
+ * Guarantees that isolated employees cannot open admin/supervision/users/hotel-wide pages.
+ */
+export function canAccessRouteForUser(
+  route: RouteId,
+  user?: UserAccount | null
+): boolean {
+  if (!user) return false;
+  if (isSystemAdmin(user)) {
+    return MANAGER_ALLOWED_ROUTES.includes(route);
+  }
+  if (hasSupervisorRole(user)) {
+    return SUPERVISOR_ALLOWED_ROUTES.includes(route);
+  }
+  return EMPLOYEE_ALLOWED_ROUTES.includes(route);
+}
+
+const URL_SEGMENT_TO_ROUTE: Record<string, RouteId> = {
+  '': 'dashboard',
+  dashboard: 'dashboard',
+  employee: 'dashboard',
+  admin: 'oversight',
+  supervision: 'oversight',
+  manager: 'oversight',
+  oversight: 'oversight',
+  users: 'users',
+  kpi: 'kpi',
+  'final-reports': 'final_reports',
+  final_reports: 'final_reports',
+  'employee-performance': 'employee_performance',
+  employee_performance: 'employee_performance',
+  'supervisor-review': 'supervisor_review',
+  supervisor_review: 'supervisor_review',
+  'supervisor-daily-report': 'supervisor_daily_report',
+  supervisor_daily_report: 'supervisor_daily_report',
+  'daily-reports': 'supervisor_daily_report',
+  'incident-investigation': 'incident_investigation',
+  incident_investigation: 'incident_investigation',
+  'shift-attendance': 'shift_attendance',
+  shift_attendance: 'shift_attendance',
+  'shift-handover': 'shift_handover',
+  shift_handover: 'shift_handover',
+  'medical-cases': 'medical_cases',
+  medical_cases: 'medical_cases',
+  'elevator-reports': 'elevator_reports',
+  elevator_reports: 'elevator_reports',
+  'reports-archive': 'reports_archive',
+  reports_archive: 'reports_archive',
+  'admin-minutes': 'admin_minutes',
+  admin_minutes: 'admin_minutes',
+  inspections: 'inspections',
+  tasks: 'tasks',
+  reports: 'reports',
+  floors: 'floors',
+};
+
+/**
+ * Resolves a browser URL pathname (or hash path) into a known RouteId for URL route guarding.
+ * Returns null if the path is the root `/` or does not match a known route segment.
+ */
+export function resolveRouteFromPathname(pathname: string): RouteId | null {
+  const cleaned = String(pathname || '')
+    .replace(/^#/, '')
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
+  if (!cleaned) return null;
+  const firstSeg = cleaned.split('/')[0];
+  return URL_SEGMENT_TO_ROUTE[firstSeg] ?? null;
+}
+
+export function getPathnameForRoute(route: RouteId): string {
+  if (route === 'dashboard') return '/';
+  return `/${route.replace(/_/g, '-')}`;
+}
+
 

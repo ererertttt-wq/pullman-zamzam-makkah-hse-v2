@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { type ChangeEvent, useMemo, useState } from 'react';
+import { type ChangeEvent, useMemo, useRef, useState } from 'react';
 import { OfficialIncidentInvestigationCard } from '../components/OfficialIncidentInvestigationCard';
 import { SignaturePad } from '../components/SignaturePad';
 import { getLocalizedUserName, getRoleLabel } from '../i18n';
@@ -659,7 +659,10 @@ export function IncidentInvestigationView({
     setFormError('');
   };
 
+  const submittingRef = useRef(false);
+
   const handleSubmit = async () => {
+    if (submittingRef.current || submitting) return;
     setFormError('');
     if (!incidentLocation.trim()) {
       setFormError('يرجى إدخال موقع الحادثة في القسم (1).');
@@ -708,6 +711,7 @@ export function IncidentInvestigationView({
     const fullLocation = formatInvestigationFullLocationAr(invData);
     const title = `تقرير التحقيق في الحادث — ${catLabel} — ${fullLocation}`;
 
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const created = await onSubmitInvestigation({
@@ -728,6 +732,7 @@ export function IncidentInvestigationView({
         resetForm();
       }
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };

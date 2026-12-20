@@ -12,6 +12,7 @@ import { useState } from 'react';
 import type { HseReport, Language } from '../types';
 import { downloadIncidentInvestigationPng } from '../utils/incidentInvestigationExport';
 import { isRecordLockedAfterApproval } from '../utils/permissions';
+import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
 import { downloadReportCardPng } from '../utils/reportExport';
 import {
   ManagerSealedBadge,
@@ -52,6 +53,7 @@ export function ReportDetailModal({
 
   if (!report) return null;
   const isLocked = isRecordLockedAfterApproval(report);
+  const isRoutineDirectApproved = isDirectSupervisorApprovedRoutineReport(report);
 
   const handleSavePng = async () => {
     setExportingPng(true);
@@ -78,9 +80,10 @@ export function ReportDetailModal({
             <span className="text-xs font-extrabold text-white truncate">
               معاينة البطاقة الرسمية ({report.id})
             </span>
-            {(report.status === 'approved' || Boolean(report.managerApprovedAt)) && (
-              <ManagerSealedBadge lang={lang} compact />
-            )}
+            {!isRoutineDirectApproved &&
+              (report.status === 'approved' || Boolean(report.managerApprovedAt)) && (
+                <ManagerSealedBadge lang={lang} compact />
+              )}
           </div>
           <button
             type="button"
@@ -98,17 +101,29 @@ export function ReportDetailModal({
               className={`rounded-xl p-3 border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
                 canUnlock
                   ? 'bg-[#3B443B] text-white border-[#2E362E]'
-                  : 'bg-[#FEE2E2] text-[#991B1B] border-[#FCA5A5]'
+                  : isRoutineDirectApproved
+                    ? 'bg-[#EEFBF2] text-[#166534] border-[#BBF7D0]'
+                    : 'bg-[#FEE2E2] text-[#991B1B] border-[#FCA5A5]'
               }`}
             >
               <div className="flex items-center gap-2 font-extrabold">
                 <Lock
                   className={`w-4 h-4 shrink-0 ${
-                    canUnlock ? 'text-[#4ADE80]' : 'text-[#991B1B]'
+                    canUnlock
+                      ? 'text-[#4ADE80]'
+                      : isRoutineDirectApproved
+                        ? 'text-[#166534]'
+                        : 'text-[#991B1B]'
                   }`}
                 />
                 <span>
-                  تم الاعتماد النهائي من مدير السلامة — السجل مقفل للقراءة فقط
+                  {isRoutineDirectApproved
+                    ? `تم الاعتماد المباشر للبلاغ الروتيني بتدوين الموظف (${report.createdByName}${
+                        report.createdByLoginId ? ` #${report.createdByLoginId}` : ''
+                      }) والمشرف (${report.reviewedByName}${
+                        report.reviewedByLoginId ? ` #${report.reviewedByLoginId}` : ''
+                      }) دون تصعيد`
+                    : 'تم الاعتماد والختم النهائي من مدير السلامة — السجل مقفل للقراءة فقط'}
                 </span>
               </div>
               {canUnlock && onUnlockReport && (

@@ -1,0 +1,199 @@
+import type {
+  HseReport,
+  HseTask,
+  ReportApprovalTrack,
+  SupervisorDailyReport,
+  UserAccount,
+} from '../types';
+import { hasPassedMakkahMorningCutoff } from './makkahTime';
+import { getTaskConfirmationProgress } from './taskConfirmations';
+
+const EMERGENCY_ENTRAPMENT_PATTERN =
+  /احتجاز|عالق|بلاغ\s*احتجاز|حالة\s*طوارئ|بلاغ\s*طوارئ|نشوب\s*حريق|حريق\s*فعلي|حريق\s*داخل|حريق\s*في|دخان\s*كثيف|إخلاء|اخلاء|تسرب\s*غاز|تماس\s*كهربائي|إصابة\s*بليغة|اصابة\s*بليغة|حالة\s*حرجة|entrapment|trapped|emergency\s*report|active\s*fire|evacuation/i;
+
+/**
+ * Classifies a report into its mandatory approval track:
+ * - 'routine': Routine reports & floor inspections — approved directly by Supervisor recording Employee & Supervisor name + badge ID (NO escalation to Safety Manager).
+ * - 'emergency_entrapment': Emergency reports, elevator entrapments, and incident investigations — flows Employee -> Supervisor -> Final official seal by Safety Manager.
+ */
+export function classifyReportApprovalTrack(
+  report?: Partial<HseReport> | null
+): ReportApprovalTrack {
+  if (!report) return 'routine';
+  // Incident Investigations ALWAYS require Safety Manager final seal
+  if (
+    Boolean(report.investigationData) ||
+    String(report.id || '').toUpperCase().startsWith('INV-')
+  ) {
+    return 'emergency_entrapment';
+  }
+  // Pure routine floor inspections (no emergency workflow track) NEVER escalate to Safety Manager
+  if (report.category === 'inspection' && !report.workflowTrack) {
+    return 'routine';
+  }
+  if (report.approvalTrack === 'emergency_entrapment') {
+    return 'emergency_entrapment';
+  }
+  if (report.approvalTrack === 'routine') {
+    return 'routine';
+  }
+  // High-severity incidents / emergency reports escalate to Safety Manager
+  if (report.severity === 'high' && report.category !== 'inspection') {
+    return 'emergency_entrapment';
+  }
+  const combinedText = [
+    report.title || '',
+    report.notes || '',
+  ].join(' ');
+  if (EMERGENCY_ENTRAPMENT_PATTERN.test(combinedText)) {
+    return 'emergency_entrapment';
+  }
+  return 'routine';
+}
+
+export function requiresManagerFinalSeal(
+  report?: Partial<HseReport> | null
+): boolean {
+  return classifyReportApprovalTrack(report) === 'emergency_entrapment';
+}
+
+export function isDirectSupervisorApprovedRoutineReport(
+  report?: HseReport | null
+): boolean {
+  if (!report) return false;
+  return (
+    report.status === 'approved' &&
+    !report.managerApprovedAt &&
+    !report.managerStamp &&
+    classifyReportApprovalTrack(report) === 'routine'
+  );
+}
+
+/**
+ * Strictly matches reports truly awaiting Supervisor review & confirmation.
+ * NEVER includes reports whose status is already `pending_manager`,
+ * `approved_by_supervisor`, `approved`, `returned`, `open`, `completed_by_staff`, or `cancelled`.
+ */
+export function isReportPendingSupervisorReview(
+  report?: HseReport | null
+): boolean {
+  if (!report || Boolean(report.cancelledAt)) return false;
+  return report.status === 'pending_supervisor';
+}
+
+/**
+ * Strictly matches Daily HSE Reports truly awaiting Supervisor review & confirmation.
+ * Only `status === 'pending_supervisor'` (never `pending_manager`, `approved_by_supervisor`,
+ * `approved`, `returned`, `open`, or `cancelled`, and never past the 07:00 AM Makkah auto-escalation cutoff).
+ */
+export function isDailyReportPendingSupervisorQueue(
+  rep?: SupervisorDailyReport | null
+): boolean {
+  if (!rep || Boolean(rep.cancelledAt)) return false;
+  if (rep.status !== 'pending_supervisor') return false;
+  if (
+    rep.supervisorApproved ||
+    rep.supervisorTimestamp ||
+    rep.supervisorReviewedAt ||
+    rep.supervisorStamp
+  ) {
+    return false;
+  }
+  if (hasPassedMakkahMorningCutoff(rep.date)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Strictly matches staff tasks truly awaiting Supervisor review & confirmation.
+ */
+export function isTaskPendingSupervisorReview(
+  task?: HseTask | null,
+  users: UserAccount[] = []
+): boolean {
+  if (!task) return false;
+  if (
+    task.status === 'cancelled' ||
+    task.status === 'approved' ||
+    task.status === 'pending_manager' ||
+    task.status === 'approved_by_supervisor'
+  ) {
+    return false;
+  }
+  if (
+    task.status === 'pending_supervisor' ||
+    task.status === 'completed_by_staff'
+  ) {
+    return true;
+  }
+  if (task.status === 'open') {
+    return getTaskConfirmationProgress(task, users).hasAnyConfirmed;
+  }
+  return false;
+}
+
+export interface SupervisorPendingReviewSummary {
+  pendingReports: HseReport[];
+  pendingTasks: HseTask[];
+  pendingDailyReports: SupervisorDailyReport[];
+  pendingReportsCount: number;
+  pendingTasksCount: number;
+  pendingDailyReportsCount: number;
+  totalPendingCount: number;
+}
+
+/**
+ * Single source of truth for Supervisor pending review items and counters across:
+ * - Sidebar badge ("اعتماد تقارير الموظفين")
+ * - Top supervisor alert banner
+ * - Supervisor Dashboard cards & action button
+ * - SupervisorReviewView ("مراجعة وتأكيد المشرف")
+ */
+export function getSupervisorPendingReviewSummary(params: {
+  reports?: HseReport[] | null;
+  tasks?: HseTask[] | null;
+  dailyReports?: SupervisorDailyReport[] | null;
+  users?: UserAccount[] | null;
+}): SupervisorPendingReviewSummary {
+  const users = params.users || [];
+
+  const pendingReports = [...(params.reports || [])]
+    .filter((r) => isReportPendingSupervisorReview(r))
+    .sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    });
+
+  const pendingTasks = [...(params.tasks || [])]
+    .filter((tk) => isTaskPendingSupervisorReview(tk, users))
+    .sort((a, b) => {
+      const ta = new Date(a.updatedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.updatedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    });
+
+  const pendingDailyReports = [...(params.dailyReports || [])]
+    .filter((dr) => isDailyReportPendingSupervisorQueue(dr))
+    .sort((a, b) => {
+      const ta = new Date(a.submittedAt || a.date || 0).getTime();
+      const tb = new Date(b.submittedAt || b.date || 0).getTime();
+      return tb - ta;
+    });
+
+  const pendingReportsCount = pendingReports.length;
+  const pendingTasksCount = pendingTasks.length;
+  const pendingDailyReportsCount = pendingDailyReports.length;
+
+  return {
+    pendingReports,
+    pendingTasks,
+    pendingDailyReports,
+    pendingReportsCount,
+    pendingTasksCount,
+    pendingDailyReportsCount,
+    totalPendingCount:
+      pendingReportsCount + pendingTasksCount + pendingDailyReportsCount,
+  };
+}

@@ -1,5 +1,4 @@
 import {
-  isSupervisorTier,
   type Language,
   type ShiftAttendanceRecord,
   type ShiftType,
@@ -11,6 +10,8 @@ import {
   getOperationalShiftDate,
 } from './makkahTime';
 import {
+  hasSupervisorRole,
+  isQaTestAccount,
   isSafetyManagerAccount,
   isSupportAccount,
   SAFETY_MANAGER_BADGE_ID,
@@ -189,8 +190,9 @@ export function resolveActiveShiftSupervisors(
   const supervisors = users.filter(
     (u) =>
       !isSupportAccount(u) &&
+      !isQaTestAccount(u) &&
       !isSafetyManagerAccount(u) &&
-      (u.role === 'supervisor' || u.role === 'lead_supervisor')
+      hasSupervisorRole(u)
   );
   if (supervisors.length === 0) return [];
 
@@ -200,14 +202,16 @@ export function resolveActiveShiftSupervisors(
     (rec) => rec.date === today && rec.shift === activeShift
   );
 
+  // Prioritize on-duty shift supervisors first, then ALWAYS include all remaining
+  // supervisor-tier accounts so shift overlaps or unsubmitted rosters never block bell notifications.
+  const ordered = new Map<string, UserAccount>();
   if (todayShiftRecord) {
-    const matched = new Map<string, UserAccount>();
     const byRecSup = supervisors.find(
       (s) =>
         s.id === todayShiftRecord.supervisorId ||
         s.loginId === todayShiftRecord.supervisorId
     );
-    if (byRecSup) matched.set(byRecSup.id, byRecSup);
+    if (byRecSup) ordered.set(byRecSup.id, byRecSup);
 
     for (const entry of todayShiftRecord.entries || []) {
       if (!isPresentEntry(entry)) continue;
@@ -216,15 +220,17 @@ export function resolveActiveShiftSupervisors(
           s.id === entry.userId ||
           (entry.loginId && s.loginId === entry.loginId)
       );
-      if (sup) matched.set(sup.id, sup);
-    }
-
-    if (matched.size > 0) {
-      return Array.from(matched.values());
+      if (sup) ordered.set(sup.id, sup);
     }
   }
 
-  return supervisors;
+  for (const sup of supervisors) {
+    if (!ordered.has(sup.id)) {
+      ordered.set(sup.id, sup);
+    }
+  }
+
+  return Array.from(ordered.values());
 }
 
 /**
@@ -265,7 +271,10 @@ export function resolveManagementApprovalRecipientTokens(
 ): string[] {
   const tokens = new Set<string>(resolveSafetyManagerRecipientTokens(users));
   for (const u of users) {
-    if (u.role === 'deputy_manager') {
+    if (
+      u.role === 'deputy_manager' ||
+      (Array.isArray(u.roles) && u.roles.includes('deputy_manager'))
+    ) {
       if (cleanIdToken(u.id)) tokens.add(cleanIdToken(u.id));
       if (cleanIdToken(u.loginId)) tokens.add(cleanIdToken(u.loginId));
     }
@@ -324,7 +333,7 @@ export function findSupervisorByName(
   if (!cleanName) return undefined;
   return users.find(
     (u) =>
-      isSupervisorTier(u.role) &&
+      hasSupervisorRole(u) &&
       (cleanIdToken(u.name).toLowerCase() === cleanName ||
         cleanIdToken(u.nameAr).toLowerCase() === cleanName ||
         cleanIdToken(u.nameEn).toLowerCase() === cleanName)

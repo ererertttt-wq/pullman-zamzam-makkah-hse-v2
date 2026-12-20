@@ -44,6 +44,7 @@ import {
   isManagerTier,
   type DailyInspectionAxis,
   type HseReport,
+  type HseTask,
   type Language,
   type MedicalCase,
   type OfficialApprovalStamp,
@@ -61,6 +62,10 @@ import {
   isSystemAdmin,
 } from '../utils/permissions';
 import {
+  isDirectSupervisorApprovedRoutineReport,
+  requiresManagerFinalSeal,
+} from '../utils/supervisorReview';
+import {
   getDailyReportEffectiveStage,
   isSupervisorReviewedDailyReport,
 } from './SupervisorDailyReportView';
@@ -75,6 +80,7 @@ interface FinalReportsViewProps {
   userRole: UserRole;
   currentUser?: UserAccount;
   reports: HseReport[];
+  tasks?: HseTask[];
   dailyReports?: SupervisorDailyReport[];
   inspectionAxes?: DailyInspectionAxis[];
   initialApprovalFilter?: FinalReportApprovalFilter | null;
@@ -90,6 +96,8 @@ interface FinalReportsViewProps {
     managerStamp?: OfficialApprovalStamp
   ) => void;
   onManagerReturnToSupervisor: (reportId: string, managerNotes: string) => void;
+  onManagerApproveTask?: (taskId: string, managerNotes: string) => void | Promise<void>;
+  onManagerReturnTask?: (taskId: string, managerNotes: string) => void | Promise<void>;
   onManagerApproveDailyReport?: (
     reportId: string,
     managerNotes: string,
@@ -131,6 +139,7 @@ export function FinalReportsView({
   userRole,
   currentUser,
   reports,
+  tasks = [],
   dailyReports = [],
   inspectionAxes = DEFAULT_DAILY_INSPECTION_AXES,
   initialApprovalFilter,
@@ -141,6 +150,8 @@ export function FinalReportsView({
   onShareWhatsApp,
   onManagerApproveReport,
   onManagerReturnToSupervisor,
+  onManagerApproveTask,
+  onManagerReturnTask,
   onManagerApproveDailyReport,
   onManagerReturnDailyReport,
   onUnlockReport,
@@ -196,13 +207,28 @@ export function FinalReportsView({
     null
   );
 
-  const confirmedList = reports.filter(
-    (r) =>
-      r.status === 'approved_by_supervisor' ||
-      r.status === 'pending_manager' ||
-      r.status === 'approved' ||
-      Boolean(r.managerApprovedAt)
-  );
+  const [taskManagerNotesMap, setTaskManagerNotesMap] = useState<
+    Record<string, string>
+  >({});
+
+  // Exclusively escalate Emergency reports, Elevator Entrapment reports, and Incident Investigations
+  // to Safety Manager Final Approval (excluding routine reports, routine inspections, and field tasks).
+  const confirmedList = [...reports]
+    .filter(
+      (r) =>
+        !r.cancelledAt &&
+        !isDirectSupervisorApprovedRoutineReport(r) &&
+        requiresManagerFinalSeal(r) &&
+        (r.status === 'approved_by_supervisor' ||
+          r.status === 'pending_manager' ||
+          r.status === 'approved' ||
+          Boolean(r.managerApprovedAt))
+    )
+    .sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    });
 
   const filtered = confirmedList.filter((r) => {
     const isManagerApproved =
@@ -222,33 +248,16 @@ export function FinalReportsView({
     );
   });
 
-  const escalatedDailyList = dailyReports.filter((dr) => {
-    const stage = getDailyReportEffectiveStage(dr);
-    return stage === 'pending_manager' || stage === 'approved';
-  });
+  // Routine field tasks are approved directly by the Supervisor and NEVER appear in Safety Manager Final Approval.
+  void tasks;
+  const filteredTasks: HseTask[] = [];
 
-  const filteredDaily = escalatedDailyList.filter((dr) => {
-    const stage = getDailyReportEffectiveStage(dr);
-    if (approvalFilter === 'awaiting_manager' && stage !== 'pending_manager') {
-      return false;
-    }
-    if (approvalFilter === 'manager_approved' && stage !== 'approved') {
-      return false;
-    }
+  // Consolidated Daily Reports are managed in their own dedicated "التقارير اليومية الموحدة" view,
+  // keeping Safety Manager Final Approval strictly limited to emergencies, entrapments, and investigations.
+  void dailyReports;
+  const filteredDaily: SupervisorDailyReport[] = [];
 
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      dr.id.toLowerCase().includes(q) ||
-      (dr.reportNumber || '').toLowerCase().includes(q) ||
-      dr.date.toLowerCase().includes(q) ||
-      dr.supervisorName.toLowerCase().includes(q) ||
-      (dr.supervisorReviewedByName || '').toLowerCase().includes(q) ||
-      (dr.generalNotes || '').toLowerCase().includes(q)
-    );
-  });
-
-  const totalMatchingCount = filtered.length + filteredDaily.length;
+  const totalMatchingCount = filtered.length;
 
   const isManager = isSystemAdmin(currentUser) || isManagerTier(userRole);
   // Exclusive Safety Manager official approval & batch stamping guard (blocked for 0000, 9999, preview mode, supervisors, officers)
@@ -364,8 +373,8 @@ export function FinalReportsView({
             </h2>
             <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
               {isManager
-                ? 'مراجعة التقارير اليومية والميدانية، إضافة الاعتماد والختم الإلكتروني الرسمي لمدير السلامة، أو إعادتها للتعديل، وطباعة النسخة المعتمدة.'
-                : 'سجل التقارير التي تم تأكيدها ورفعها لمدير السلامة مع متابعة حالة الاعتماد النهائي للمدير.'}
+                ? 'مراجعة بلاغات الطوارئ والاحتجاز وتقارير التحقيق في الحوادث، إضافة الاعتماد والختم الإلكتروني الرسمي لمدير السلامة، أو إعادتها للتعديل، وطباعة النسخة المعتمدة.'
+                : 'سجل بلاغات الطوارئ والاحتجاز وتقارير التحقيق المرفوعة لمدير السلامة مع متابعة حالة الاعتماد والختم النهائي.'}
             </p>
           </div>
 
@@ -803,6 +812,154 @@ export function FinalReportsView({
                       />
                     </div>
                   </div>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {filteredTasks.length > 0 && (
+        <section className="space-y-3">
+          <h3 className="text-base font-extrabold text-[#1E251E] flex items-center gap-2">
+            <CheckCircle2 className="w-5 h-5 text-[#3B443B]" />
+            <span>
+              {lang === 'ar'
+                ? `المهام الميدانية المؤكدة من المشرف للاعتماد النهائي (${filteredTasks.length})`
+                : `Supervisor-Confirmed Tasks for Manager Sign-Off (${filteredTasks.length})`}
+            </span>
+          </h3>
+          <div className="space-y-3">
+            {filteredTasks.map((tk) => {
+              const isTaskFinalApproved =
+                tk.status === 'approved' ||
+                Boolean(tk.managerApprovedAt) ||
+                Boolean(tk.locked);
+              const noteDraft = taskManagerNotesMap[tk.id] || '';
+              return (
+                <article
+                  key={tk.id}
+                  className={`rounded-2xl p-5 border space-y-3 ${
+                    isTaskFinalApproved
+                      ? 'bg-white border-[#4ADE80]/60'
+                      : 'bg-white border-[#D8DFD8]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563]">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono-tabular font-extrabold text-[#3B443B]">
+                        {tk.id}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-bold text-[#3B443B]">
+                        {lang === 'ar' ? `الطابق ${tk.floor}` : `Floor ${tk.floor}`}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <StatusIndicator
+                        status={isTaskFinalApproved ? 'approved' : 'pending_manager'}
+                        lang={lang}
+                      />
+                      {isTaskFinalApproved && <ManagerSealedBadge lang={lang} compact />}
+                    </div>
+                    <span>
+                      {lang === 'ar' ? 'المكلفون: ' : 'Assignees: '}
+                      <strong className="text-[#1E251E]">
+                        {Array.isArray(tk.assignedToNames) && tk.assignedToNames.length > 0
+                          ? tk.assignedToNames.join('، ')
+                          : tk.assignedToName}
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div>
+                    <h4 className="font-extrabold text-base text-[#1E251E]">
+                      {tk.title}
+                    </h4>
+                    {tk.completionNotes && (
+                      <p className="text-xs sm:text-sm text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-100 mt-2 whitespace-pre-line">
+                        {tk.completionNotes}
+                      </p>
+                    )}
+                    {tk.supervisorNotes && (
+                      <p className="text-xs text-emerald-900 bg-emerald-50 p-2.5 rounded-xl border border-emerald-200 mt-2">
+                        <strong>
+                          {lang === 'ar' ? 'ملاحظة المشرف: ' : 'Supervisor Note: '}
+                        </strong>
+                        {tk.supervisorNotes}
+                        {tk.reviewedByName ? ` (${tk.reviewedByName})` : ''}
+                      </p>
+                    )}
+                  </div>
+
+                  {(tk.supervisorStamp || tk.managerStamp) && (
+                    <OfficialApprovalStampsRow
+                      supervisorStamp={tk.supervisorStamp || null}
+                      executiveStamp={tk.managerStamp || null}
+                      lang={lang}
+                      compact
+                    />
+                  )}
+
+                  {!isTaskFinalApproved && canOfficialManagerStamp && onManagerApproveTask && (
+                    <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100">
+                      <input
+                        type="text"
+                        value={noteDraft}
+                        onChange={(e) =>
+                          setTaskManagerNotesMap((prev) => ({
+                            ...prev,
+                            [tk.id]: e.target.value,
+                          }))
+                        }
+                        placeholder={
+                          lang === 'ar'
+                            ? 'ملاحظة اعتماد مدير السلامة (اختياري)...'
+                            : 'Safety Manager approval note (optional)...'
+                        }
+                        className="flex-1 px-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                      />
+                      {onManagerReturnTask && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void onManagerReturnTask(
+                              tk.id,
+                              noteDraft ||
+                                (lang === 'ar'
+                                  ? 'أُعيدت المهمة من مدير السلامة لاستكمال التنفيذ.'
+                                  : 'Returned by Safety Manager for follow-up.')
+                            );
+                            setTaskManagerNotesMap((prev) => ({
+                              ...prev,
+                              [tk.id]: '',
+                            }));
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-[#EEF2EE] hover:bg-[#E2EAE3] text-[#3B443B] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>{lang === 'ar' ? 'إعادة' : 'Return'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onManagerApproveTask(tk.id, noteDraft);
+                          setTaskManagerNotesMap((prev) => ({
+                            ...prev,
+                            [tk.id]: '',
+                          }));
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        <Stamp className="w-3.5 h-3.5" />
+                        <span>
+                          {lang === 'ar'
+                            ? 'اعتماد وختم مدير السلامة'
+                            : 'Approve & Stamp Task'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </article>
               );
             })}

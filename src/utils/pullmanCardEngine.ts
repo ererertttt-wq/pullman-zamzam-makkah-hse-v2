@@ -101,6 +101,8 @@ export interface CardSignatureBox {
   signerName: string;
   signatureImage?: HTMLImageElement | null;
   timestamp?: string;
+  textOnly?: boolean;
+  subtitleAr?: string;
 }
 
 export type CardSection =
@@ -139,6 +141,8 @@ export interface PullmanCardBlueprint {
   statusPillText: string;
   statusTone?: 'ok' | 'warn' | 'danger' | 'info';
   sections: CardSection[];
+  signaturesTitleAr?: string;
+  signaturesTitleEn?: string;
   signatures: CardSignatureBox[];
 }
 
@@ -1033,8 +1037,8 @@ export async function renderPullmanCardBlob(
     drawUnifiedSectionFrame(
       y,
       sigSectionH,
-      'التوقيعات والاعتماد',
-      'Signatures & Approvals'
+      blueprint.signaturesTitleAr || 'التوقيعات والاعتماد',
+      blueprint.signaturesTitleEn || 'Signatures & Approvals'
     );
 
     const count = blueprint.signatures.length;
@@ -1086,6 +1090,22 @@ export async function renderPullmanCardBlob(
           dw,
           dh
         );
+      } else if (sig.textOnly && sig.signerName) {
+        // Automated system text attribution (no manual cursive signature)
+        ctx.direction = 'rtl';
+        ctx.fillStyle = PULLMAN_COLORS.emeraldBanner;
+        ctx.font = `800 18px ${fontStackAr}`;
+        ctx.fillText(
+          sig.signerName,
+          centerX,
+          sig.subtitleAr ? by + 84 : by + 95,
+          boxW - 28
+        );
+        if (sig.subtitleAr) {
+          ctx.fillStyle = '#2D6A42';
+          ctx.font = `600 12.5px ${fontStackAr}`;
+          ctx.fillText(sig.subtitleAr, centerX, by + 109, boxW - 28);
+        }
       } else if (sig.signerName) {
         // Blue cursive calligraphic signature + graceful pen underline flourish
         ctx.direction = 'rtl';
@@ -1868,7 +1888,11 @@ export async function generateUnifiedMedicalCaseCardBlob(
   mc: MedicalCase,
   _lang: Language = 'ar'
 ): Promise<Blob> {
-  const loadedSig = await loadCanvasImageSafe(mc.dutyManagerSignature);
+  const [loadedSig, loadedEmpSig, loadedSupSig] = await Promise.all([
+    loadCanvasImageSafe(mc.dutyManagerSignature),
+    loadCanvasImageSafe(mc.employeeSignature),
+    loadCanvasImageSafe(mc.supervisorSignature),
+  ]);
   const specificCaseTypeAr = getMedicalCaseTypeLabel(
     mc.medicalCaseType,
     mc.medicalCaseTypeOther,
@@ -2046,11 +2070,19 @@ export async function generateUnifiedMedicalCaseCardBlob(
             en: 'Floor & Room',
           },
           {
-            labelAr: 'مُعد البلاغ',
-            labelEn: 'Reporting Officer',
-            value: mc.createdByName || 'فريق السلامة',
-            ar: mc.createdByName || 'فريق السلامة',
-            en: 'Reporting Officer',
+            labelAr: 'مُعد البلاغ (الاسم والرقم)',
+            labelEn: 'Reporting Officer & ID',
+            value: `${mc.employeeSignedByName || mc.createdByName || 'فريق السلامة'}${
+              mc.employeeSignedById || mc.createdByLoginId
+                ? ` (#${mc.employeeSignedById || mc.createdByLoginId})`
+                : ''
+            }`,
+            ar: `${mc.employeeSignedByName || mc.createdByName || 'فريق السلامة'}${
+              mc.employeeSignedById || mc.createdByLoginId
+                ? ` (#${mc.employeeSignedById || mc.createdByLoginId})`
+                : ''
+            }`,
+            en: 'Reporting Officer & ID',
           },
           {
             labelAr: 'المدير المناوب',
@@ -2108,25 +2140,61 @@ export async function generateUnifiedMedicalCaseCardBlob(
         rows,
       },
     ],
-    signatures: [
-      {
-        titleAr: 'مُعد البلاغ (إدارة السلامة)',
-        titleEn: 'Reporting Officer',
-        signerName: mc.createdByName || 'موظف السلامة',
-        timestamp: makkahMedicalDateTime,
-      },
-      {
-        titleAr: 'اعتماد وتأكيد المدير المناوب',
-        titleEn: 'Duty Manager Confirmation',
-        signerName: mc.dutyManagerName || (mc.dutyManagerConfirmed ? 'المدير المناوب' : ''),
+    signatures: (() => {
+      const empId = mc.employeeSignedById || mc.createdByLoginId;
+      const empDisplay = `${mc.employeeSignedByName || mc.createdByName || 'موظف السلامة'}${
+        empId ? ` (#${empId})` : ''
+      }`;
+      const list: CardSignatureBox[] = [
+        {
+          titleAr: loadedEmpSig
+            ? 'الموظف (مُعد الحالة)'
+            : 'الموظف مُعد الحالة (توثيق تلقائي)',
+          titleEn: loadedEmpSig
+            ? 'Reporting Officer'
+            : 'Reporting Officer (Auto-Recorded)',
+          signerName: empDisplay,
+          signatureImage: loadedEmpSig,
+          textOnly: !loadedEmpSig,
+          subtitleAr: loadedEmpSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          timestamp: mc.employeeSignedAt
+            ? formatMakkahTimestamp(mc.employeeSignedAt)
+            : makkahMedicalDateTime,
+        },
+      ];
+      if (mc.supervisorSignedByName || loadedSupSig) {
+        list.push({
+          titleAr: loadedSupSig
+            ? 'مشرف السلامة'
+            : 'مشرف السلامة (توثيق تلقائي)',
+          titleEn: loadedSupSig
+            ? 'Safety Supervisor'
+            : 'Safety Supervisor (Auto-Recorded)',
+          signerName: `${mc.supervisorSignedByName || 'مشرف السلامة'}${
+            mc.supervisorSignedById ? ` (#${mc.supervisorSignedById})` : ''
+          }`,
+          signatureImage: loadedSupSig,
+          textOnly: !loadedSupSig,
+          subtitleAr: loadedSupSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          timestamp: mc.supervisorSignedAt
+            ? formatMakkahTimestamp(mc.supervisorSignedAt)
+            : makkahMedicalDateTime,
+        });
+      }
+      list.push({
+        titleAr: 'التوقيع الإلكتروني للمدير المناوب (للاستلام والإغلاق)',
+        titleEn: 'Duty Manager Receipt & Closure E-Signature',
+        signerName:
+          mc.dutyManagerName || (mc.dutyManagerConfirmed ? 'المدير المناوب' : ''),
         signatureImage: loadedSig,
         timestamp: mc.dutyManagerApprovedAt
           ? formatMakkahTimestamp(mc.dutyManagerApprovedAt)
           : mc.dutyManagerConfirmed
             ? makkahMedicalDateTime
             : 'بانتظار التوقيع',
-      },
-    ],
+      });
+      return list;
+    })(),
   });
 }
 
@@ -2137,11 +2205,6 @@ export async function generateShiftHandoverCardBlob(
   rec: ShiftHandoverRecord,
   _lang: Language = 'ar'
 ): Promise<Blob> {
-  const [loadedSenderSig, loadedReceiverSig] = await Promise.all([
-    loadCanvasImageSafe(rec.senderSignature),
-    loadCanvasImageSafe(rec.receiverSignature),
-  ]);
-
   const shiftAr = translateSystemKey(rec.shift, 'ar');
   const defaultHours = getDefaultShiftHours(rec.shift);
   const mobileAr = getEquipmentCustodyLabel(rec.departmentMobileStatus, 'ar');
@@ -2213,18 +2276,18 @@ export async function generateShiftHandoverCardBlob(
           en: 'Date & Time',
         },
         {
-          labelAr: 'الموظف المُسلِّم',
-          labelEn: 'Outgoing Officer',
-          value: rec.senderName,
-          ar: rec.senderName,
-          en: 'Outgoing Officer',
+          labelAr: 'الموظف المُسلِّم (الاسم والرقم)',
+          labelEn: 'Outgoing Officer & ID',
+          value: `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`,
+          ar: `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`,
+          en: 'Outgoing Officer & ID',
         },
         {
-          labelAr: 'الموظف المُستلِم',
-          labelEn: 'Incoming Officer',
-          value: rec.receiverName,
-          ar: rec.receiverName,
-          en: 'Incoming Officer',
+          labelAr: 'الموظف المُستلِم (الاسم والرقم)',
+          labelEn: 'Incoming Officer & ID',
+          value: `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`,
+          ar: `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`,
+          en: 'Incoming Officer & ID',
         },
         {
           labelAr: 'الموظفون الحاضرون',
@@ -2305,20 +2368,26 @@ export async function generateShiftHandoverCardBlob(
       : 'بانتظار تأكيد المستلم | PENDING RECEIVER',
     statusTone: isConfirmed ? 'ok' : 'warn',
     sections,
-    // Strictly TWO-PARTY signatures ONLY (Outgoing Staff + Incoming Staff)
+    signaturesTitleAr: 'توثيق تسليم واستلام العهدة (تلقائي من النظام)',
+    signaturesTitleEn: 'Automated Handover & Custody Attribution',
+    // Automated Two-Party Attribution ONLY (No manual signatures)
     signatures: [
       {
-        titleAr: 'توقيع الموظف المُسلِّم',
+        titleAr: 'الموظف المُسلِّم (الاسم والرقم الوظيفي)',
         titleEn: 'Outgoing Officer',
-        signerName: rec.senderName,
-        signatureImage: loadedSenderSig,
+        signerName: `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`,
+        textOnly: true,
+        subtitleAr: `العهدة: جوال القسم (${mobileAr}) · اللاسلكي (${radioAr})`,
         timestamp: formatMakkahTimestamp(rec.senderSignedAt || rec.createdAt),
       },
       {
-        titleAr: 'توقيع واعتماد المُستلِم',
-        titleEn: 'Incoming Officer Confirmation',
-        signerName: isConfirmed ? rec.receiverName : '',
-        signatureImage: loadedReceiverSig,
+        titleAr: 'الموظف المُستلِم (الاسم والرقم الوظيفي)',
+        titleEn: 'Incoming Officer',
+        signerName: `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`,
+        textOnly: true,
+        subtitleAr: isConfirmed
+          ? `تم تأكيد الاستلام — جوال القسم (${mobileAr}) · اللاسلكي (${radioAr})`
+          : 'بانتظار تأكيد استلام العهدة في النظام',
         timestamp: rec.receiverConfirmedAt
           ? formatMakkahTimestamp(rec.receiverConfirmedAt)
           : 'بانتظار تأكيد المستلم',

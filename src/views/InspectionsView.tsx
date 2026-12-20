@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   HeartPulse,
+  Loader2,
   Lock,
   MapPin,
   MessageCircle,
@@ -30,6 +31,7 @@ import {
   type FormEvent,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { DeliveryChannelBadge } from '../components/DeliveryChannelField';
@@ -356,6 +358,8 @@ export function InspectionsView({
   };
 
   // Dynamic template fields
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [floor, setFloor] = useState(preselectedFloor || '01');
   const [locationZone, setLocationZone] = useState(FLOOR_ZONES[0].value);
   const [area, setArea] = useState(
@@ -736,8 +740,9 @@ export function InspectionsView({
     setErrorMsg(null);
   };
 
-  const handleSubmit = (ev: FormEvent) => {
+  const handleSubmit = async (ev: FormEvent) => {
     ev.preventDefault();
+    if (submittingRef.current) return;
     setErrorMsg(null);
 
     if (isAdminOffices && !resolvedDepartmentName) {
@@ -803,50 +808,59 @@ export function InspectionsView({
       );
     }
 
-    onSubmitInspection({
-      inspectionTemplate: activeTemplate.id,
-      title: dynamicTitleAndLocation,
-      floor: resolvedFloor,
-      locationZone: resolvedZone,
-      area: resolvedArea,
-      notes: noteSections.join('\n\n'),
-      ...(resolvedImmediateAction
-        ? { immediateAction: resolvedImmediateAction }
-        : {}),
-      ...(resolvedResponsibleDept
-        ? { responsibleDept: resolvedResponsibleDept }
-        : {}),
-      photos: [],
-      severity: hasFindings ? 'medium' : 'low',
-      deliveryChannel: 'not_sent',
-    });
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      await onSubmitInspection({
+        inspectionTemplate: activeTemplate.id,
+        title: dynamicTitleAndLocation,
+        floor: resolvedFloor,
+        locationZone: resolvedZone,
+        area: resolvedArea,
+        notes: noteSections.join('\n\n'),
+        ...(resolvedImmediateAction
+          ? { immediateAction: resolvedImmediateAction }
+          : {}),
+        ...(resolvedResponsibleDept
+          ? { responsibleDept: resolvedResponsibleDept }
+          : {}),
+        photos: [],
+        severity: hasFindings ? 'medium' : 'low',
+        deliveryChannel: 'not_sent',
+      });
 
-    setItemStatuses({});
-    setItemNotes({});
-    setRoomNumber('');
-    setCustomDepartment('');
-    setSelectedQuickActions([]);
-    setSelectedRespDept('');
-    setOptionalExtraNote('');
-    setShowOptionalExtraNote(false);
-    setShowCreateForm(false);
+      setItemStatuses({});
+      setItemNotes({});
+      setRoomNumber('');
+      setCustomDepartment('');
+      setSelectedQuickActions([]);
+      setSelectedRespDept('');
+      setOptionalExtraNote('');
+      setShowOptionalExtraNote(false);
+      setShowCreateForm(false);
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   const filtered = useMemo(() => {
-    return inspections.filter((item) => {
+    const matched = inspections.filter((item) => {
+      if (item.cancelledAt) return false;
       if (statusFilter !== 'all') {
         const isManagerFinal =
           item.status === 'approved' || Boolean(item.managerApprovedAt);
+        const isAwaitingManager =
+          (item.status === 'approved_by_supervisor' ||
+            item.status === 'pending_manager') &&
+          !isManagerFinal;
         if (statusFilter === 'approved' && !isManagerFinal) return false;
-        if (
-          statusFilter === 'approved_by_supervisor' &&
-          (item.status !== 'approved_by_supervisor' || isManagerFinal)
-        ) {
+        if (statusFilter === 'approved_by_supervisor' && !isAwaitingManager) {
           return false;
         }
         if (
           statusFilter === 'pending_supervisor' &&
-          (isManagerFinal || item.status === 'approved_by_supervisor')
+          (isManagerFinal || isAwaitingManager)
         ) {
           return false;
         }
@@ -861,6 +875,11 @@ export function InspectionsView({
         (item.createdByName || '').toLowerCase().includes(q) ||
         (item.notes || '').toLowerCase().includes(q)
       );
+    });
+    return [...matched].sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
     });
   }, [inspections, statusFilter, searchQuery]);
 
@@ -1728,10 +1747,19 @@ export function InspectionsView({
               </button>
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white font-extrabold text-xs sm:text-sm whitespace-nowrap cursor-pointer"
+                disabled={isSubmitting}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white font-extrabold text-xs sm:text-sm whitespace-nowrap cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                <Send className="w-4 h-4 text-[#4ADE80]" />
-                <span>حفظ ورفع جولة التفتيش</span>
+                {isSubmitting ? (
+                  <Loader2 className="w-4 h-4 text-[#4ADE80] animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4 text-[#4ADE80]" />
+                )}
+                <span>
+                  {isSubmitting
+                    ? 'جاري الحفظ والرفع...'
+                    : 'حفظ ورفع جولة التفتيش'}
+                </span>
               </button>
             </div>
           </div>
@@ -1984,13 +2012,12 @@ export function InspectionsView({
                   </thead>
                   <tbody className="divide-y divide-[#E8EEE9]">
                     {filtered.map((item, idx) => {
-                      const isManagerFinal =
-                        item.status === 'approved' ||
-                        Boolean(item.managerApprovedAt);
+                      const isManagerFinal = item.status === 'approved';
                       const locked =
                         isManagerFinal || isRecordLockedAfterApproval(item);
                       const isSupervisorApproved =
-                        item.status === 'approved_by_supervisor' &&
+                        (item.status === 'approved_by_supervisor' ||
+                          item.status === 'pending_manager') &&
                         !isManagerFinal;
                       const isSelected = activeSelectedSet.has(item.id);
                       const compactTitle = formatCompactTitleAndLocation(item);
@@ -2203,12 +2230,13 @@ export function InspectionsView({
             {/* عرض البطاقات المنظمة للجوال */}
             <div className="grid grid-cols-1 gap-3 lg:hidden">
               {filtered.map((item) => {
-                const isManagerFinal =
-                  item.status === 'approved' || Boolean(item.managerApprovedAt);
+                const isManagerFinal = item.status === 'approved';
                 const locked =
                   isManagerFinal || isRecordLockedAfterApproval(item);
                 const isSupervisorApproved =
-                  item.status === 'approved_by_supervisor' && !isManagerFinal;
+                  (item.status === 'approved_by_supervisor' ||
+                    item.status === 'pending_manager') &&
+                  !isManagerFinal;
                 const isSelected = activeSelectedSet.has(item.id);
                 const compactTitle = formatCompactTitleAndLocation(item);
                 const inspectorNameAr = cleanArabicInspectorName(
@@ -2409,10 +2437,11 @@ export function InspectionsView({
           rows={filtered.map<PrintLogRow>((item) => {
             const { nonCompCount: nonComp } =
               extractInspectionComplianceCounts(item);
-            const isManagerFinal =
-              item.status === 'approved' || Boolean(item.managerApprovedAt);
+            const isManagerFinal = item.status === 'approved';
             const isSupervisorApproved =
-              item.status === 'approved_by_supervisor' && !isManagerFinal;
+              (item.status === 'approved_by_supervisor' ||
+                item.status === 'pending_manager') &&
+              !isManagerFinal;
             return {
               id: item.id,
               cells: {

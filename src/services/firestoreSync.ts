@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -18,13 +19,19 @@ import {
   writeBatch,
   type DocumentData,
 } from 'firebase/firestore';
-import { OfflineQueueService, type QueueItem } from './OfflineQueueService';
+import {
+  OfflineQueueService,
+  isNonRetryableQueueError,
+  type OfflineQueueFlushOutcome,
+  type QueueItem,
+} from './OfflineQueueService';
 import { DEFAULT_DAILY_INSPECTION_AXES, getCoreSeedUsers } from '../constants';
 import {
   addLocalDeletedBadges,
   buildDeletedUserSet,
   clearLegacyWindowBackup,
   hasLocalPersistedData,
+  isTaskAssignedToUser,
   isUserDeleted,
   loadLocalDeletedBadges,
   mergeUsers,
@@ -53,6 +60,10 @@ import {
   matchesAttendanceEntryUser,
 } from '../utils/attendanceHelpers';
 import {
+  canAccessHandoverRecord,
+  isIncidentInvestigationReport,
+  isIsolatedEmployeeRole,
+  matchesEmployeeIdentifier,
   SUPPORT_DISPLAY_NAME_AR,
   SUPPORT_DISPLAY_NAME_EN,
   SUPPORT_DISPLAY_NAME_FULL,
@@ -427,6 +438,104 @@ async function clearStaleShiftAttendanceTombstonesInFirestore(
   }
 }
 
+// Short-lived in-flight deletion guard (only hides a doc on the deleting device
+// while deleteDoc is actively committing; never hides live Firestore documents
+// whose sequential ID was later re-created).
+const inFlightDeletedRecordIds = new Map<string, number>();
+const IN_FLIGHT_DELETE_TTL_MS = 15_000;
+
+function markRecordIdsInFlightDeleted(ids: string[]): void {
+  const expiresAt = Date.now() + IN_FLIGHT_DELETE_TTL_MS;
+  for (const rawId of ids) {
+    const clean = normalizeInput(rawId);
+    if (clean && !isDeterministicShiftAttendanceId(clean)) {
+      inFlightDeletedRecordIds.set(clean, expiresAt);
+    }
+  }
+}
+
+function isRecordDeletedInFlight(record: {
+  id?: string;
+  reportNumber?: string;
+}): boolean {
+  const now = Date.now();
+  const check = (tok: string): boolean => {
+    if (!tok || isDeterministicShiftAttendanceId(tok)) return false;
+    const exp = inFlightDeletedRecordIds.get(tok);
+    if (!exp) return false;
+    if (exp <= now) {
+      inFlightDeletedRecordIds.delete(tok);
+      return false;
+    }
+    return true;
+  };
+  const id = normalizeInput(record.id);
+  const reportNumber = normalizeInput(record.reportNumber);
+  return check(id) || check(reportNumber);
+}
+
+// Active in-flight write tracker + short post-commit grace window so real-time
+// onSnapshot listeners never overwrite a freshly committed record with a stale snapshot.
+const inFlightWriteKeys = new Map<string, number>();
+const recentCommittedWriteUntil = new Map<string, number>();
+const POST_COMMIT_GRACE_MS = 6_000;
+
+function beginInFlightWrite(collectionName: string, docId: string): void {
+  const cleanId = normalizeInput(docId);
+  if (!collectionName || !cleanId) return;
+  const key = `${collectionName}/${cleanId}`;
+  inFlightWriteKeys.set(key, (inFlightWriteKeys.get(key) || 0) + 1);
+  recentCommittedWriteUntil.set(key, Date.now() + POST_COMMIT_GRACE_MS);
+}
+
+function endInFlightWrite(collectionName: string, docId: string): void {
+  const cleanId = normalizeInput(docId);
+  if (!collectionName || !cleanId) return;
+  const key = `${collectionName}/${cleanId}`;
+  const current = inFlightWriteKeys.get(key) || 0;
+  if (current <= 1) {
+    inFlightWriteKeys.delete(key);
+  } else {
+    inFlightWriteKeys.set(key, current - 1);
+  }
+  recentCommittedWriteUntil.set(key, Date.now() + POST_COMMIT_GRACE_MS);
+}
+
+/**
+ * Returns document IDs that currently have an in-flight cloud write, just committed
+ * within the short grace window, or are queued in OfflineQueueService for the given
+ * collection so snapshot callbacks preserve newer local versions.
+ */
+export function getPendingLocalWriteDocIds(collectionName: string): Set<string> {
+  const ids = new Set<string>();
+  const prefix = `${collectionName}/`;
+  const now = Date.now();
+  for (const key of inFlightWriteKeys.keys()) {
+    if (key.startsWith(prefix)) {
+      ids.add(key.slice(prefix.length));
+    }
+  }
+  for (const [key, expiresAt] of recentCommittedWriteUntil.entries()) {
+    if (expiresAt <= now) {
+      recentCommittedWriteUntil.delete(key);
+      continue;
+    }
+    if (key.startsWith(prefix)) {
+      ids.add(key.slice(prefix.length));
+    }
+  }
+  for (const item of OfflineQueueService.getQueue()) {
+    if (item.collection === collectionName) {
+      const id =
+        (item.docId && item.docId.trim()) ||
+        (typeof item.data?.id === 'string' && item.data.id.trim()) ||
+        '';
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 function isRecordDeleted(record: { id?: string; reportNumber?: string }): boolean {
   const id = normalizeInput(record.id);
   const reportNumber = normalizeInput(record.reportNumber);
@@ -677,8 +786,9 @@ function quotaBlockedResult(): FirestoreWriteResult {
 }
 
 /**
- * Probes Firestore REST API when an SDK write hangs in silent backoff (e.g. HTTP 429 RESOURCE_EXHAUSTED).
- * Returns true if the backend confirms daily write quota is exceeded.
+ * Read-only probe against Firestore REST API when an SDK write times out.
+ * Strictly uses HTTP GET on `test/connection` (NEVER writes a `quota_probe` document)
+ * so probing consumes zero Spark write units.
  */
 async function probeFirestoreWriteQuotaExceeded(): Promise<boolean> {
   try {
@@ -693,22 +803,21 @@ async function probeFirestoreWriteQuotaExceeded(): Promise<boolean> {
         activeFirebaseProjectId
       )}/databases/${encodeURIComponent(
         activeFirestoreDatabaseId
-      )}/documents/test/quota_probe?key=${encodeURIComponent(apiKey)}`;
+      )}/documents/test/connection?key=${encodeURIComponent(apiKey)}`;
       const resp = await fetch(url, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fields: { ts: { stringValue: new Date().toISOString() } } }),
+        method: 'GET',
         signal: controller.signal,
       });
       if (resp.status === 429) {
         return true;
       }
-      if (!resp.ok) {
+      if (!resp.ok && resp.status !== 404) {
         const text = await resp.text().catch(() => '');
+        const lower = text.toLowerCase();
         if (
-          text.toLowerCase().includes('resource_exhausted') ||
-          text.toLowerCase().includes('quota exceeded') ||
-          text.toLowerCase().includes('free daily write units')
+          lower.includes('resource_exhausted') ||
+          lower.includes('quota exceeded') ||
+          lower.includes('free daily write units')
         ) {
           return true;
         }
@@ -951,20 +1060,37 @@ async function prepareDailyReportMedia(
 async function prepareMedicalCaseMedia(
   medicalCase: MedicalCase
 ): Promise<MedicalCase> {
-  const [photos, dutyManagerSignature] = await Promise.all([
-    uploadImagesToStorage(medicalCase.photos, `medical_cases/${medicalCase.id}`),
-    medicalCase.dutyManagerSignature
-      ? uploadImageToStorage(
-          medicalCase.dutyManagerSignature,
-          `signatures/medical_${medicalCase.id}/duty_manager`,
-          true
-        )
-      : Promise.resolve(undefined),
-  ]);
+  const [photos, employeeSignature, supervisorSignature, dutyManagerSignature] =
+    await Promise.all([
+      uploadImagesToStorage(medicalCase.photos, `medical_cases/${medicalCase.id}`),
+      medicalCase.employeeSignature
+        ? uploadImageToStorage(
+            medicalCase.employeeSignature,
+            `signatures/medical_${medicalCase.id}/employee`,
+            true
+          )
+        : Promise.resolve(undefined),
+      medicalCase.supervisorSignature
+        ? uploadImageToStorage(
+            medicalCase.supervisorSignature,
+            `signatures/medical_${medicalCase.id}/supervisor`,
+            true
+          )
+        : Promise.resolve(undefined),
+      medicalCase.dutyManagerSignature
+        ? uploadImageToStorage(
+            medicalCase.dutyManagerSignature,
+            `signatures/medical_${medicalCase.id}/duty_manager`,
+            true
+          )
+        : Promise.resolve(undefined),
+    ]);
 
   return stripUndefinedDeep({
     ...medicalCase,
     photos,
+    employeeSignature: employeeSignature || undefined,
+    supervisorSignature: supervisorSignature || undefined,
     dutyManagerSignature: dutyManagerSignature || undefined,
     updatedAt: medicalCase.updatedAt || new Date().toISOString(),
   });
@@ -1112,6 +1238,7 @@ async function commitSingleSet(
     if (
       !isQuotaExceededError(err) &&
       !isPermissionDeniedError(err) &&
+      !isNonRetryableQueueError(err) &&
       isTransientOfflineOrNetworkError(err)
     ) {
       OfflineQueueService.enqueue('create', collectionName, data, docId);
@@ -1152,6 +1279,7 @@ async function commitSingleUpdate(
         if (
           !isQuotaExceededError(fallbackErr) &&
           !isPermissionDeniedError(fallbackErr) &&
+          !isNonRetryableQueueError(fallbackErr) &&
           isTransientOfflineOrNetworkError(fallbackErr)
         ) {
           OfflineQueueService.enqueue('update', collectionName, data, docId);
@@ -1162,6 +1290,7 @@ async function commitSingleUpdate(
     } else if (
       !isQuotaExceededError(err) &&
       !isPermissionDeniedError(err) &&
+      !isNonRetryableQueueError(err) &&
       isTransientOfflineOrNetworkError(err)
     ) {
       OfflineQueueService.enqueue('update', collectionName, data, docId);
@@ -1174,8 +1303,9 @@ async function commitSingleUpdate(
 }
 
 /**
- * Flushes all queued offline writes from `OfflineQueueService` into Cloud Firestore
- * using atomic batched writes (`writeBatch`) upon reconnect.
+ * Flushes pending offline writes from `OfflineQueueService` into Cloud Firestore
+ * one document at a time (no bulk `writeBatch`), immediately discarding permission
+ * or validation failures and respecting the 3-attempt retry limit.
  */
 export async function flushOfflineWriteQueueToFirestore(): Promise<{
   ok: boolean;
@@ -1191,16 +1321,31 @@ export async function flushOfflineWriteQueueToFirestore(): Promise<{
 
   let committedCount = 0;
   const ok = await OfflineQueueService.flushQueue(async (items: QueueItem[]) => {
-    // Coalesce items by collection/docId so only the latest merged payload is written
+    const outcome: OfflineQueueFlushOutcome = {
+      succeededIds: [],
+      droppedIds: [],
+      retryableErrors: {},
+    };
+
+    // Coalesce items by collection/docId so only the latest merged payload is written once
     const deduped = new Map<
       string,
-      { collectionName: string; docId: string; data: Record<string, unknown> }
+      {
+        collectionName: string;
+        docId: string;
+        data: Record<string, unknown>;
+        sourceItemIds: string[];
+      }
     >();
     for (const item of items) {
       const targetDocId =
         (item.docId && item.docId.trim()) ||
         (typeof item.data?.id === 'string' && item.data.id.trim()) ||
         item.id;
+      if (!item.collection || !targetDocId) {
+        outcome.droppedIds.push(item.id);
+        continue;
+      }
       const mapKey = docCacheKey(item.collection, targetDocId);
       const prev = deduped.get(mapKey);
       const mergedData =
@@ -1211,34 +1356,53 @@ export async function flushOfflineWriteQueueToFirestore(): Promise<{
         collectionName: item.collection,
         docId: targetDocId,
         data: mergedData,
+        sourceItemIds: prev ? [...prev.sourceItemIds, item.id] : [item.id],
       });
     }
 
-    const operations = Array.from(deduped.values());
-    if (operations.length === 0) return true;
-
-    for (let i = 0; i < operations.length; i += MAX_BATCH_OPS) {
-      const chunk = operations.slice(i, i + MAX_BATCH_OPS);
-      const batch = writeBatch(firestoreDb);
-      for (const op of chunk) {
-        const cleanData = stripUndefinedDeep(op.data) as Record<string, unknown>;
-        batch.set(doc(firestoreDb, op.collectionName, op.docId), cleanData, {
-          merge: true,
-        });
+    for (const op of deduped.values()) {
+      if (writeQuotaExhausted || isBrowserOffline()) {
+        outcome.stoppedEarlyForQuota = writeQuotaExhausted;
+        break;
       }
-      await withWriteTimeout(batch.commit());
-      for (const op of chunk) {
+      try {
         const cleanData = stripUndefinedDeep(op.data) as Record<string, unknown>;
+        await withWriteTimeout(
+          setDoc(doc(firestoreDb, op.collectionName, op.docId), cleanData, {
+            merge: true,
+          })
+        );
         recordSyncedDoc(op.collectionName, op.docId, cleanData);
+        outcome.succeededIds.push(...op.sourceItemIds);
+        committedCount += 1;
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          outcome.stoppedEarlyForQuota = true;
+          break;
+        }
+        if (isPermissionDeniedError(err) || isNonRetryableQueueError(err)) {
+          console.warn(
+            `Dropping non-retryable offline write for ${op.collectionName}/${op.docId}:`,
+            err
+          );
+          outcome.droppedIds.push(...op.sourceItemIds);
+          continue;
+        }
+        const errMsg = toErrorMessage(err);
+        for (const srcId of op.sourceItemIds) {
+          outcome.retryableErrors![srcId] = errMsg;
+        }
       }
-      committedCount += chunk.length;
     }
 
-    activeStorageMode = 'collections';
-    return true;
+    if (committedCount > 0) {
+      activeStorageMode = 'collections';
+    }
+    return outcome;
   });
 
-  return { ok, flushedCount: ok ? committedCount : 0 };
+  return { ok, flushedCount: committedCount };
 }
 
 const COLLECTION_TO_LEGACY_ARRAY_KEY: Record<string, string> = {
@@ -1302,6 +1466,7 @@ async function commitSingleDelete(
   if (tokens.length === 0) return;
 
   // Record deletion tombstones locally immediately so no listener/refresh can resurrect the item
+  markRecordIdsInFlightDeleted(tokens);
   markRecordIdsDeleted(tokens);
 
   // 1. Direct delete by Firestore document ID for every candidate token
@@ -1666,6 +1831,10 @@ export function mergeStates(
           ...existing,
           ...localCase,
           photos: preferBestPhotos(localCase.photos, existing.photos),
+          employeeSignature:
+            localCase.employeeSignature || existing.employeeSignature,
+          supervisorSignature:
+            localCase.supervisorSignature || existing.supervisorSignature,
           dutyManagerSignature:
             localCase.dutyManagerSignature || existing.dutyManagerSignature,
         });
@@ -1830,32 +1999,50 @@ export function mergeStates(
   });
 }
 
+let lastReadOnlyConnectionOkAt = 0;
+let inFlightConnectionCheck: Promise<boolean> | null = null;
+
 /**
- * Health check endpoint for verifying Firestore connectivity.
+ * Strictly READ-ONLY connectivity & quota check (`getDocFromServer` on `test/connection`).
+ * Never issues any Firestore write and caches a healthy result briefly to save read quota.
  */
 export async function testFirestoreConnection(): Promise<boolean> {
-  try {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), 8000);
-    });
-    try {
-      await Promise.race([
-        getDocFromServer(doc(firestoreDb, 'test', 'connection')),
-        timeout,
-      ]);
-      return true;
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    } else if (isPermissionDeniedError(error)) {
-      logFirestoreError(error, OperationType.GET, 'test/connection');
-    }
-    return false;
+  if (Date.now() - lastReadOnlyConnectionOkAt < 30000) {
+    return true;
   }
+  if (inFlightConnectionCheck) {
+    return inFlightConnectionCheck;
+  }
+  inFlightConnectionCheck = (async () => {
+    try {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timeout')), 8000);
+      });
+      try {
+        await Promise.race([
+          getDocFromServer(doc(firestoreDb, 'test', 'connection')),
+          timeout,
+        ]);
+        lastReadOnlyConnectionOkAt = Date.now();
+        return true;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    } catch (error) {
+      if (isQuotaExceededError(error)) {
+        setWriteQuotaExhausted(true);
+      } else if (error instanceof Error && error.message.includes('the client is offline')) {
+        console.error('Please check your Firebase configuration.');
+      } else if (isPermissionDeniedError(error)) {
+        logFirestoreError(error, OperationType.GET, 'test/connection');
+      }
+      return false;
+    } finally {
+      inFlightConnectionCheck = null;
+    }
+  })();
+  return inFlightConnectionCheck;
 }
 
 async function loadLegacyAppStateDoc(): Promise<HseState | null> {
@@ -1871,7 +2058,9 @@ async function loadLegacyAppStateDoc(): Promise<HseState | null> {
     }
 
     try {
-      const usersSnap = await getDocs(collection(firestoreDb, USERS_COLLECTION));
+      const usersSnap = await getDocs(
+        query(collection(firestoreDb, USERS_COLLECTION), limit(MAX_COLLECTION_DOCS))
+      );
       const remoteUsers: UserAccount[] = [];
       usersSnap.forEach((docSnap) => {
         const u = docSnap.data() as UserAccount;
@@ -2039,31 +2228,21 @@ export async function findUserInFirestoreByIdentifier(rawIdentifier: string): Pr
     return { user: null };
   }
 
+  if (isWriteQuotaExhausted()) {
+    return { user: null, quotaExceeded: true, error: quotaBlockedResult().error };
+  }
+
   try {
     const usersRef = collection(firestoreDb, USERS_COLLECTION);
-    const isNumericBadge = /^\d+$/.test(cleanExact);
-    const lookupQueries = isNumericBadge
-      ? [
-          getDocs(query(usersRef, where('loginId', '==', cleanExact), limit(5))),
-          getDocs(
-            query(usersRef, where('loginId', '==', Number(cleanExact)), limit(5))
-          ),
-        ]
-      : [
-          getDocs(query(usersRef, where('loginId', '==', cleanExact), limit(5))),
-          getDocs(query(usersRef, where('username', '==', cleanLower), limit(5))),
-          getDocs(query(usersRef, where('email', '==', cleanLower), limit(5))),
-        ];
-    if (!isNumericBadge && cleanLower !== cleanExact) {
-      lookupQueries.push(
-        getDocs(query(usersRef, where('loginId', '==', cleanLower), limit(5)))
-      );
-    }
+    const primaryQuery = cleanLower.includes('@')
+      ? getDocs(query(usersRef, where('email', '==', cleanLower), limit(5)))
+      : getDocs(query(usersRef, where('loginId', '==', cleanExact), limit(5)));
 
-    const [settingsSnap, ...querySnaps] = await Promise.all([
+    const [settingsSnap, primarySnap] = await Promise.all([
       getDoc(doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC)).catch(() => null),
-      ...lookupQueries,
+      primaryQuery,
     ]);
+    const querySnaps = [primarySnap];
 
     const deletedUserIds = saveLocalDeletedBadges([
       ...loadLocalDeletedBadges(),
@@ -2151,13 +2330,16 @@ function normalizeNotificationForFirestore(n: HseNotification): HseNotification 
   const isAttendanceNotif =
     n.type === 'attendance' || n.id.startsWith('NTF-CHK');
 
+  const isMedicalNotif =
+    Boolean(n.medicalCaseId) ||
+    n.targetRoute === 'medical_cases' ||
+    n.id.startsWith('NTF-MED');
+
   const isGlobalEmergency =
     !isPerfAlert &&
     !isAttendanceNotif &&
-    (n.isGlobalEmergency === true ||
-      Boolean(n.medicalCaseId) ||
-      n.targetRoute === 'medical_cases' ||
-      n.id.startsWith('NTF-MED'));
+    !isMedicalNotif &&
+    n.isGlobalEmergency === true;
 
   const recipientIds = Array.from(
     new Set(
@@ -2238,9 +2420,12 @@ async function fetchTargetedNotificationsFromFirestore(
     }
   };
 
+  const isSafetyManagerViewer =
+    cleanTokens.includes('3569') || cleanTokens.includes('core-mgr-3569');
+
   const [targetedSnap, emergencySnap] = await Promise.all([
     runTargetedQuery(),
-    runEmergencyQuery(),
+    isSafetyManagerViewer ? runEmergencyQuery() : Promise.resolve(null),
   ]);
 
   const merged = new Map<string, HseNotification>();
@@ -2275,6 +2460,7 @@ export async function loadStateFromFirestore(
       dailyAxesSnap,
       usersSnap,
       reportsSnap,
+      pendingReportsSnap,
       tasksSnap,
       targetedNotifications,
       shiftsSnap,
@@ -2297,6 +2483,18 @@ export async function loadStateFromFirestore(
       ).catch(() =>
         getDocs(query(collection(firestoreDb, REPORTS_COLLECTION), limit(MAX_REPORTS_DOCS)))
       ),
+      getDocs(
+        query(
+          collection(firestoreDb, REPORTS_COLLECTION),
+          where('status', 'in', [
+            'pending_supervisor',
+            'completed_by_staff',
+            'approved_by_supervisor',
+            'pending_manager',
+          ]),
+          limit(100)
+        )
+      ).catch(() => null),
       getDocs(
         query(
           collection(firestoreDb, TASKS_COLLECTION),
@@ -2435,18 +2633,28 @@ export async function loadStateFromFirestore(
     // Enforce deletion permanently: prune any /users doc whose badge or ID is in deletedBadges
     const users = await pruneDeletedUsersFromFirestore(rawUsers, deletedSet);
 
-    const reports: HseReport[] = reportsSnap.docs
-      .map((d) => ({
-        ...(d.data() as HseReport),
-        id: d.id,
-      }))
-      .filter((r) => !isRecordDeleted(r));
+    const reportsById = new Map<string, HseReport>();
+    for (const d of reportsSnap.docs) {
+      const rep: HseReport = { ...(d.data() as HseReport), id: d.id };
+      if (!isRecordDeletedInFlight(rep)) {
+        reportsById.set(rep.id, rep);
+      }
+    }
+    if (pendingReportsSnap) {
+      for (const d of pendingReportsSnap.docs) {
+        const rep: HseReport = { ...(d.data() as HseReport), id: d.id };
+        if (!isRecordDeletedInFlight(rep)) {
+          reportsById.set(rep.id, rep);
+        }
+      }
+    }
+    const reports: HseReport[] = Array.from(reportsById.values());
     const tasks: HseTask[] = tasksSnap.docs
       .map((d) => ({
         ...(d.data() as HseTask),
         id: d.id,
       }))
-      .filter((tk) => !isRecordDeleted(tk))
+      .filter((tk) => !isRecordDeletedInFlight(tk))
       .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
     const notifications: HseNotification[] = targetedNotifications.filter(
       (n) => !deletedNotificationIdsCache.has(n.id)
@@ -2456,34 +2664,34 @@ export async function loadStateFromFirestore(
         ...(d.data() as ShiftAttendanceRecord),
         id: d.id,
       }))
-      .filter((s) => !isRecordDeleted(s));
+      .filter((s) => !isRecordDeletedInFlight(s));
     const shiftHandovers: ShiftHandoverRecord[] = handoversSnap
       ? handoversSnap.docs
           .map((d) => ({
             ...(d.data() as ShiftHandoverRecord),
             id: d.id,
           }))
-          .filter((h) => !isRecordDeleted(h))
+          .filter((h) => !isRecordDeletedInFlight(h))
       : [];
     const supervisorDailyReports: SupervisorDailyReport[] = dailySnap.docs
       .map((d) => ({
         ...(d.data() as SupervisorDailyReport),
         id: d.id,
       }))
-      .filter((dr) => !isRecordDeleted(dr));
+      .filter((dr) => !isRecordDeletedInFlight(dr));
     const medicalCases: MedicalCase[] = medicalSnap.docs
       .map((d) => ({
         ...(d.data() as MedicalCase),
         id: d.id,
       }))
-      .filter((mc) => !isRecordDeleted(mc));
+      .filter((mc) => !isRecordDeletedInFlight(mc));
     const performanceAlerts: PerformanceAlert[] = alertsSnap
       ? alertsSnap.docs
           .map((d) => ({
             ...(d.data() as PerformanceAlert),
             id: d.id,
           }))
-          .filter((al) => !isRecordDeleted(al))
+          .filter((al) => !isRecordDeletedInFlight(al))
       : [];
     const adminMinutes: AdminViolationMinute[] = adminMinutesSnap
       ? adminMinutesSnap.docs
@@ -2491,7 +2699,7 @@ export async function loadStateFromFirestore(
             ...(d.data() as AdminViolationMinute),
             id: d.id,
           }))
-          .filter((m) => !isRecordDeleted(m))
+          .filter((m) => !isRecordDeletedInFlight(m))
       : [];
 
     recordSyncedCollection(USERS_COLLECTION, users);
@@ -2658,13 +2866,25 @@ let pendingFullSave: { state: HseState; updatedBy?: string } | null = null;
 let fullSaveRunning = false;
 
 /**
- * Synchronizes the full state into dedicated Firestore collections (batched cleanly).
- * Falls back safely to /system/app_state if legacy rules are still active.
+ * Manual-only bulk backup restore helper.
+ * Blocked automatically unless `{ explicitUserAction: true }` is explicitly passed,
+ * ensuring page load, login, or background sync can NEVER trigger a bulk `saveStateToFirestore`.
  */
 export async function saveStateToFirestore(
   state: HseState,
-  updatedByUserId?: string
+  updatedByUserId?: string,
+  options?: { explicitUserAction?: boolean }
 ): Promise<FirestoreWriteResult> {
+  if (options?.explicitUserAction !== true) {
+    console.warn(
+      'Blocked automatic/background saveStateToFirestore call to protect Spark quota. Use single-document writers on explicit user action.'
+    );
+    return {
+      ok: false,
+      mode: activeStorageMode,
+      error: 'Automatic full-state Firestore writes are disabled.',
+    };
+  }
   if (writeQuotaExhausted) {
     return quotaBlockedResult();
   }
@@ -2816,36 +3036,46 @@ export async function saveStateToFirestore(
  */
 export async function saveReportToFirestore(
   report: HseReport,
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<{ result: FirestoreWriteResult; report: HseReport }> {
   if (writeQuotaExhausted) {
     return { result: quotaBlockedResult(), report };
   }
-  const prepared = await prepareReportMedia(report);
+  const normalizedTitle =
+    String(report.title || '')
+      .trim()
+      .slice(0, 290) || 'تقرير سلامة ميداني';
+  const safeInput: HseReport = {
+    ...report,
+    title: normalizedTitle,
+  };
+  beginInFlightWrite(REPORTS_COLLECTION, safeInput.id);
   try {
-    await commitSingleSet(
-      REPORTS_COLLECTION,
-      prepared.id,
-      stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
-    );
-    activeStorageMode = 'collections';
-    return { result: { ok: true, mode: 'collections' }, report: prepared };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return { result: handleWriteError(err), report: prepared };
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      const fallbackResult = await saveLegacyAppStateDoc(
-        fallbackFullState,
-        updatedByUserId
+    const prepared = await prepareReportMedia(safeInput);
+    try {
+      await commitSingleSet(
+        REPORTS_COLLECTION,
+        prepared.id,
+        stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
       );
-      return { result: fallbackResult, report: prepared };
+      unmarkRecordIdsDeletedLocally([prepared.id]);
+      activeStorageMode = 'collections';
+      return { result: { ok: true, mode: 'collections' }, report: prepared };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return { result: handleWriteError(err), report: prepared };
+      }
+      if (isPermissionDeniedError(err)) {
+        logFirestoreError(err, OperationType.WRITE, `${REPORTS_COLLECTION}/${prepared.id}`);
+      }
+      return {
+        result: handleWriteError(err),
+        report: prepared,
+      };
     }
-    return {
-      result: handleWriteError(err),
-      report: prepared,
-    };
+  } finally {
+    endInFlightWrite(REPORTS_COLLECTION, safeInput.id);
   }
 }
 
@@ -2855,39 +3085,49 @@ export async function saveReportToFirestore(
  */
 export async function saveTaskToFirestore(
   task: HseTask,
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<{ result: FirestoreWriteResult; task: HseTask }> {
   if (writeQuotaExhausted) {
     return { result: quotaBlockedResult(), task };
   }
-  const prepared = await prepareTaskMedia(task);
-  const payload = stripUndefinedDeep(prepared) as unknown as Record<string, unknown>;
+  const normalizedTitle =
+    String(task.title || '')
+      .trim()
+      .slice(0, 290) || 'مهمة سلامة ميدانية';
+  const safeInput: HseTask = {
+    ...task,
+    title: normalizedTitle,
+  };
+  beginInFlightWrite(TASKS_COLLECTION, safeInput.id);
   try {
-    await withWriteTimeout(
-      setDoc(doc(firestoreDb, TASKS_COLLECTION, prepared.id), payload, {
-        merge: true,
-      })
-    );
-    recordSyncedDoc(TASKS_COLLECTION, prepared.id, payload);
-    activeStorageMode = 'collections';
-    return { result: { ok: true, mode: 'collections' }, task: prepared };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return { result: handleWriteError(err), task: prepared };
-    }
-    console.warn('Failed to save task to Firestore /tasks collection:', err);
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      const fallbackResult = await saveLegacyAppStateDoc(
-        fallbackFullState,
-        updatedByUserId
+    const prepared = await prepareTaskMedia(safeInput);
+    const payload = stripUndefinedDeep(prepared) as unknown as Record<string, unknown>;
+    try {
+      await withWriteTimeout(
+        setDoc(doc(firestoreDb, TASKS_COLLECTION, prepared.id), payload, {
+          merge: true,
+        })
       );
-      return { result: fallbackResult, task: prepared };
+      recordSyncedDoc(TASKS_COLLECTION, prepared.id, payload);
+      unmarkRecordIdsDeletedLocally([prepared.id]);
+      activeStorageMode = 'collections';
+      return { result: { ok: true, mode: 'collections' }, task: prepared };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return { result: handleWriteError(err), task: prepared };
+      }
+      console.warn('Failed to save task to Firestore /tasks collection:', err);
+      if (isPermissionDeniedError(err)) {
+        logFirestoreError(err, OperationType.WRITE, `${TASKS_COLLECTION}/${prepared.id}`);
+      }
+      return {
+        result: handleWriteError(err),
+        task: prepared,
+      };
     }
-    return {
-      result: handleWriteError(err),
-      task: prepared,
-    };
+  } finally {
+    endInFlightWrite(TASKS_COLLECTION, safeInput.id);
   }
 }
 
@@ -2903,6 +3143,7 @@ export async function confirmTaskAssigneeInFirestore(params: {
   executionNote: string;
   confirmedAt: string;
   users: UserAccount[];
+  completedStatus?: WorkflowStatus;
   fallbackFullState?: HseState;
   updatedByUserId?: string;
 }): Promise<{ result: FirestoreWriteResult; task: HseTask }> {
@@ -2913,6 +3154,7 @@ export async function confirmTaskAssigneeInFirestore(params: {
     executionNote,
     confirmedAt,
     users,
+    completedStatus = 'pending_supervisor',
     fallbackFullState,
     updatedByUserId,
   } = params;
@@ -2932,11 +3174,8 @@ export async function confirmTaskAssigneeInFirestore(params: {
           ? (sanitizeTasks([snap.data()])[0] || prepared)
           : prepared;
 
-        // If task was already approved/locked on server, preserve locked state
-        if (
-          serverTask.status === 'approved' ||
-          serverTask.status === 'approved_by_supervisor'
-        ) {
+        // If task was already finally approved/locked on server, preserve locked state
+        if (serverTask.status === 'approved' || serverTask.locked) {
           return serverTask;
         }
 
@@ -2979,13 +3218,43 @@ export async function confirmTaskAssigneeInFirestore(params: {
         );
 
         const nextStatus: WorkflowStatus = progress.allConfirmed
-          ? 'completed_by_staff'
+          ? completedStatus
           : 'open';
 
         const committed: HseTask = {
           ...candidate,
           status: nextStatus,
           completionNotes: aggregatedNotes,
+          ...(nextStatus === 'pending_manager' && prepared.supervisorStamp
+            ? {
+                supervisorStamp: prepared.supervisorStamp,
+                reviewedById: prepared.reviewedById,
+                reviewedByLoginId: prepared.reviewedByLoginId,
+                reviewedByName: prepared.reviewedByName,
+                reviewedAt: prepared.reviewedAt,
+                supervisorNotes: prepared.supervisorNotes,
+              }
+            : {}),
+          ...(nextStatus === 'approved'
+            ? {
+                reviewedById: prepared.reviewedById,
+                reviewedByLoginId: prepared.reviewedByLoginId,
+                reviewedByName: prepared.reviewedByName,
+                reviewedAt: prepared.reviewedAt,
+                approvedAt: prepared.approvedAt || confirmedAt,
+                supervisorNotes: prepared.supervisorNotes,
+                supervisorStamp: prepared.supervisorStamp,
+                ...(prepared.managerApprovedAt
+                  ? {
+                      managerApprovedAt: prepared.managerApprovedAt,
+                      managerApprovedBy: prepared.managerApprovedBy,
+                      managerNotes: prepared.managerNotes,
+                      managerStamp: prepared.managerStamp,
+                    }
+                  : {}),
+                locked: true,
+              }
+            : {}),
         };
 
         const payload = stripUndefinedDeep(
@@ -3016,34 +3285,29 @@ export async function confirmTaskAssigneeInFirestore(params: {
 }
 
 /**
- * Granular atomic writer: saves one or more notifications.
+ * Granular single-document writer: saves notifications individually without bulk `writeBatch`
+ * or full-state fallback writes.
  */
 export async function saveNotificationsToFirestore(
   notifications: HseNotification[],
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<FirestoreWriteResult> {
   if (notifications.length === 0) return { ok: true, mode: activeStorageMode };
   if (writeQuotaExhausted) return quotaBlockedResult();
   try {
-    await commitBatchedWrites(
-      notifications.map((rawNotif) => {
-        const normalized = normalizeNotificationForFirestore(rawNotif);
-        return {
-          path: [NOTIFICATIONS_COLLECTION, normalized.id] as [string, string],
-          data: stripUndefinedDeep(normalized) as unknown as Record<string, unknown>,
-        };
-      })
-    );
+    for (const rawNotif of notifications) {
+      if (writeQuotaExhausted) return quotaBlockedResult();
+      const normalized = normalizeNotificationForFirestore(rawNotif);
+      await commitSingleSet(
+        NOTIFICATIONS_COLLECTION,
+        normalized.id,
+        stripUndefinedDeep(normalized) as unknown as Record<string, unknown>
+      );
+    }
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return handleWriteError(err);
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      return await saveLegacyAppStateDoc(fallbackFullState, updatedByUserId);
-    }
     return handleWriteError(err);
   }
 }
@@ -3127,8 +3391,15 @@ export async function saveShiftAttendanceToFirestore(
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   const nowIso = record.updatedAt || new Date().toISOString();
+  const sanitizedEntries = (record.entries || []).filter(
+    (entry) => !isAttendanceExcludedEntry(entry)
+  );
   const cleanRecord = stripUndefinedDeep({
     ...record,
+    entries: sanitizedEntries,
+    summary: computeAttendanceSummary(sanitizedEntries),
+    updatedBy:
+      record.updatedBy || record.editedByName || record.supervisorName,
     updatedAt: nowIso,
   });
   const docRef = doc(firestoreDb, SHIFT_ATTENDANCES_COLLECTION, cleanRecord.id);
@@ -3144,88 +3415,125 @@ export async function saveShiftAttendanceToFirestore(
     return { ok: true, mode: 'offline', queuedOffline: true };
   }
 
+  beginInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, cleanRecord.id);
   try {
-    const committed = await withWriteTimeout(
-      runTransaction(firestoreDb, async (tx) => {
-        const snap = await tx.get(docRef);
-        const existing = snap.exists()
-          ? (snap.data() as Partial<ShiftAttendanceRecord>)
-          : null;
+    try {
+      const committed = await withWriteTimeout(
+        runTransaction(firestoreDb, async (tx) => {
+          const snap = await tx.get(docRef);
+          const existing = snap.exists()
+            ? (snap.data() as Partial<ShiftAttendanceRecord>)
+            : null;
 
-        // Preserve any concurrent `auto_present` login that landed on another phone
-        // if the local draft still had that officer as `unmarked` or missing.
-        // Strictly strip excluded system accounts (0000 Support & 9999 QA Tester).
-        const mergedEntries: ShiftAttendanceEntry[] = (cleanRecord.entries || []).filter(
-          (entry) => !isAttendanceExcludedEntry(entry)
-        );
-        if (Array.isArray(existing?.entries)) {
-          for (const remoteEnt of existing.entries) {
-            if (!remoteEnt || remoteEnt.status !== 'auto_present') continue;
-            if (isAttendanceExcludedEntry(remoteEnt)) continue;
-            const localIdx = mergedEntries.findIndex(
-              (m) =>
-                m.userId === remoteEnt.userId ||
-                (remoteEnt.loginId && m.loginId === remoteEnt.loginId)
-            );
-            if (localIdx === -1) {
-              mergedEntries.push(stripUndefinedDeep(remoteEnt));
-            } else if (mergedEntries[localIdx].status === 'unmarked') {
-              mergedEntries[localIdx] = stripUndefinedDeep({
-                ...mergedEntries[localIdx],
-                status: 'auto_present',
-                checkInAt: remoteEnt.checkInAt,
-                checkInTimeLabel: remoteEnt.checkInTimeLabel,
-                verificationMethod: 'auto_login',
-              });
+          // Preserve any concurrent `auto_present` login that landed on another phone
+          // if the local draft still had that officer as `unmarked` or missing.
+          // Strictly strip excluded system accounts (0000 Support & 9999 QA Tester).
+          const mergedEntries: ShiftAttendanceEntry[] = (cleanRecord.entries || []).filter(
+            (entry) => !isAttendanceExcludedEntry(entry)
+          );
+          if (Array.isArray(existing?.entries)) {
+            for (const remoteEnt of existing.entries) {
+              if (!remoteEnt || remoteEnt.status !== 'auto_present') continue;
+              if (isAttendanceExcludedEntry(remoteEnt)) continue;
+              const localIdx = mergedEntries.findIndex(
+                (m) =>
+                  m.userId === remoteEnt.userId ||
+                  (remoteEnt.loginId && m.loginId === remoteEnt.loginId)
+              );
+              if (localIdx === -1) {
+                mergedEntries.push(stripUndefinedDeep(remoteEnt));
+              } else if (mergedEntries[localIdx].status === 'unmarked') {
+                mergedEntries[localIdx] = stripUndefinedDeep({
+                  ...mergedEntries[localIdx],
+                  status: 'auto_present',
+                  checkInAt: remoteEnt.checkInAt,
+                  checkInTimeLabel: remoteEnt.checkInTimeLabel,
+                  verificationMethod: 'auto_login',
+                });
+              }
             }
           }
-        }
 
-        const finalSummary = computeAttendanceSummary(mergedEntries);
-        const mergedRecord: ShiftAttendanceRecord = stripUndefinedDeep({
-          ...existing,
-          ...cleanRecord,
-          entries: mergedEntries,
-          summary: finalSummary,
-          updatedBy:
-            cleanRecord.updatedBy ||
-            cleanRecord.editedByName ||
-            cleanRecord.supervisorName,
-          updatedAt: nowIso,
-        });
+          const finalSummary = computeAttendanceSummary(mergedEntries);
+          const mergedRecord: ShiftAttendanceRecord = stripUndefinedDeep({
+            ...existing,
+            ...cleanRecord,
+            entries: mergedEntries,
+            summary: finalSummary,
+            updatedBy:
+              cleanRecord.updatedBy ||
+              cleanRecord.editedByName ||
+              cleanRecord.supervisorName,
+            updatedAt: nowIso,
+          });
 
-        tx.set(docRef, mergedRecord as unknown as Record<string, unknown>, {
-          merge: true,
-        });
-        return mergedRecord;
-      })
-    );
-
-    recordSyncedDoc(
-      SHIFT_ATTENDANCES_COLLECTION,
-      committed.id,
-      committed as unknown as Record<string, unknown>
-    );
-    void clearStaleShiftAttendanceTombstonesInFirestore([committed.id]);
-    activeStorageMode = 'collections';
-    return { ok: true, mode: 'collections' };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return handleWriteError(err);
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      return await saveLegacyAppStateDoc(fallbackFullState, updatedByUserId);
-    }
-    if (!isPermissionDeniedError(err) && isTransientOfflineOrNetworkError(err)) {
-      OfflineQueueService.enqueue(
-        'update',
-        SHIFT_ATTENDANCES_COLLECTION,
-        cleanRecord as unknown as Record<string, unknown>,
-        cleanRecord.id
+          tx.set(docRef, mergedRecord as unknown as Record<string, unknown>, {
+            merge: true,
+          });
+          return mergedRecord;
+        })
       );
-      return { ok: true, mode: 'offline', queuedOffline: true };
+
+      recordSyncedDoc(
+        SHIFT_ATTENDANCES_COLLECTION,
+        committed.id,
+        committed as unknown as Record<string, unknown>
+      );
+      void clearStaleShiftAttendanceTombstonesInFirestore([committed.id]);
+      activeStorageMode = 'collections';
+      return { ok: true, mode: 'collections' };
+    } catch (txErr) {
+      if (isQuotaExceededError(txErr)) {
+        return handleWriteError(txErr);
+      }
+      if (isPermissionDeniedError(txErr)) {
+        if (fallbackFullState) {
+          return await saveLegacyAppStateDoc(fallbackFullState, updatedByUserId);
+        }
+        return handleWriteError(txErr);
+      }
+
+      // Direct single-document fallback when runTransaction hits contention,
+      // failed-precondition, or flaky mobile connectivity so confirmed attendance
+      // is never dropped.
+      try {
+        await withWriteTimeout(
+          setDoc(docRef, cleanRecord as unknown as Record<string, unknown>, {
+            merge: true,
+          })
+        );
+        recordSyncedDoc(
+          SHIFT_ATTENDANCES_COLLECTION,
+          cleanRecord.id,
+          cleanRecord as unknown as Record<string, unknown>
+        );
+        void clearStaleShiftAttendanceTombstonesInFirestore([cleanRecord.id]);
+        activeStorageMode = 'collections';
+        return { ok: true, mode: 'collections' };
+      } catch (directErr) {
+        if (isQuotaExceededError(directErr)) {
+          return handleWriteError(directErr);
+        }
+        if (isPermissionDeniedError(directErr)) {
+          if (fallbackFullState) {
+            return await saveLegacyAppStateDoc(fallbackFullState, updatedByUserId);
+          }
+          return handleWriteError(directErr);
+        }
+        if (isTransientOfflineOrNetworkError(directErr) || isTransientOfflineOrNetworkError(txErr)) {
+          OfflineQueueService.enqueue(
+            'update',
+            SHIFT_ATTENDANCES_COLLECTION,
+            cleanRecord as unknown as Record<string, unknown>,
+            cleanRecord.id
+          );
+          return { ok: true, mode: 'offline', queuedOffline: true };
+        }
+        return handleWriteError(directErr);
+      }
     }
-    return handleWriteError(err);
+  } finally {
+    endInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, cleanRecord.id);
   }
 }
 
@@ -3247,6 +3555,7 @@ export async function updateShiftAttendanceLockInFirestore(
   }
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
+  beginInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, recordId);
   try {
     const cleanPatch = stripUndefinedDeep(patch) as unknown as Record<string, unknown>;
     await commitSingleUpdate(SHIFT_ATTENDANCES_COLLECTION, recordId, cleanPatch);
@@ -3254,6 +3563,8 @@ export async function updateShiftAttendanceLockInFirestore(
     return { ok: true, mode: 'collections' };
   } catch (err) {
     return handleWriteError(err);
+  } finally {
+    endInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, recordId);
   }
 }
 
@@ -3315,36 +3626,42 @@ export async function updateDailyReportLockInFirestore(
  */
 export async function saveShiftHandoverToFirestore(
   handover: ShiftHandoverRecord,
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<{ result: FirestoreWriteResult; handover: ShiftHandoverRecord }> {
   if (writeQuotaExhausted) {
     return { result: quotaBlockedResult(), handover };
   }
-  const prepared = await prepareShiftHandoverMedia(handover);
+  beginInFlightWrite(SHIFT_HANDOVERS_COLLECTION, handover.id);
   try {
-    await commitSingleSet(
-      SHIFT_HANDOVERS_COLLECTION,
-      prepared.id,
-      stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
-    );
-    activeStorageMode = 'collections';
-    return { result: { ok: true, mode: 'collections' }, handover: prepared };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return { result: handleWriteError(err), handover: prepared };
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      const fallbackResult = await saveLegacyAppStateDoc(
-        fallbackFullState,
-        updatedByUserId
+    const prepared = await prepareShiftHandoverMedia(handover);
+    try {
+      await commitSingleSet(
+        SHIFT_HANDOVERS_COLLECTION,
+        prepared.id,
+        stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
       );
-      return { result: fallbackResult, handover: prepared };
+      unmarkRecordIdsDeletedLocally([prepared.id]);
+      activeStorageMode = 'collections';
+      return { result: { ok: true, mode: 'collections' }, handover: prepared };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return { result: handleWriteError(err), handover: prepared };
+      }
+      if (isPermissionDeniedError(err)) {
+        logFirestoreError(
+          err,
+          OperationType.WRITE,
+          `${SHIFT_HANDOVERS_COLLECTION}/${prepared.id}`
+        );
+      }
+      return {
+        result: handleWriteError(err),
+        handover: prepared,
+      };
     }
-    return {
-      result: handleWriteError(err),
-      handover: prepared,
-    };
+  } finally {
+    endInFlightWrite(SHIFT_HANDOVERS_COLLECTION, handover.id);
   }
 }
 
@@ -3353,36 +3670,42 @@ export async function saveShiftHandoverToFirestore(
  */
 export async function saveSupervisorDailyReportToFirestore(
   report: SupervisorDailyReport,
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<{ result: FirestoreWriteResult; report: SupervisorDailyReport }> {
   if (writeQuotaExhausted) {
     return { result: quotaBlockedResult(), report };
   }
-  const prepared = await prepareDailyReportMedia(report);
+  beginInFlightWrite(SUPERVISOR_DAILY_REPORTS_COLLECTION, report.id);
   try {
-    await commitSingleSet(
-      SUPERVISOR_DAILY_REPORTS_COLLECTION,
-      prepared.id,
-      stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
-    );
-    activeStorageMode = 'collections';
-    return { result: { ok: true, mode: 'collections' }, report: prepared };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return { result: handleWriteError(err), report: prepared };
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      const fallbackResult = await saveLegacyAppStateDoc(
-        fallbackFullState,
-        updatedByUserId
+    const prepared = await prepareDailyReportMedia(report);
+    try {
+      await commitSingleSet(
+        SUPERVISOR_DAILY_REPORTS_COLLECTION,
+        prepared.id,
+        stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
       );
-      return { result: fallbackResult, report: prepared };
+      unmarkRecordIdsDeletedLocally([prepared.id]);
+      activeStorageMode = 'collections';
+      return { result: { ok: true, mode: 'collections' }, report: prepared };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return { result: handleWriteError(err), report: prepared };
+      }
+      if (isPermissionDeniedError(err)) {
+        logFirestoreError(
+          err,
+          OperationType.WRITE,
+          `${SUPERVISOR_DAILY_REPORTS_COLLECTION}/${prepared.id}`
+        );
+      }
+      return {
+        result: handleWriteError(err),
+        report: prepared,
+      };
     }
-    return {
-      result: handleWriteError(err),
-      report: prepared,
-    };
+  } finally {
+    endInFlightWrite(SUPERVISOR_DAILY_REPORTS_COLLECTION, report.id);
   }
 }
 
@@ -3435,36 +3758,50 @@ export async function findDailyReportByDateInFirestore(
  */
 export async function saveMedicalCaseToFirestore(
   medicalCase: MedicalCase,
-  fallbackFullState?: HseState,
-  updatedByUserId?: string
+  _fallbackFullState?: HseState,
+  _updatedByUserId?: string
 ): Promise<{ result: FirestoreWriteResult; medicalCase: MedicalCase }> {
   if (writeQuotaExhausted) {
     return { result: quotaBlockedResult(), medicalCase };
   }
-  const prepared = await prepareMedicalCaseMedia(medicalCase);
+  const normalizedPatient =
+    String(medicalCase.patientName || '')
+      .trim()
+      .slice(0, 195) || 'حالة إسعافية';
+  const safeInput: MedicalCase = {
+    ...medicalCase,
+    patientName: normalizedPatient,
+  };
+  beginInFlightWrite(MEDICAL_CASES_COLLECTION, safeInput.id);
   try {
-    await commitSingleSet(
-      MEDICAL_CASES_COLLECTION,
-      prepared.id,
-      stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
-    );
-    activeStorageMode = 'collections';
-    return { result: { ok: true, mode: 'collections' }, medicalCase: prepared };
-  } catch (err) {
-    if (isQuotaExceededError(err)) {
-      return { result: handleWriteError(err), medicalCase: prepared };
-    }
-    if (isPermissionDeniedError(err) && fallbackFullState) {
-      const fallbackResult = await saveLegacyAppStateDoc(
-        fallbackFullState,
-        updatedByUserId
+    const prepared = await prepareMedicalCaseMedia(safeInput);
+    try {
+      await commitSingleSet(
+        MEDICAL_CASES_COLLECTION,
+        prepared.id,
+        stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
       );
-      return { result: fallbackResult, medicalCase: prepared };
+      unmarkRecordIdsDeletedLocally([prepared.id]);
+      activeStorageMode = 'collections';
+      return { result: { ok: true, mode: 'collections' }, medicalCase: prepared };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        return { result: handleWriteError(err), medicalCase: prepared };
+      }
+      if (isPermissionDeniedError(err)) {
+        logFirestoreError(
+          err,
+          OperationType.WRITE,
+          `${MEDICAL_CASES_COLLECTION}/${prepared.id}`
+        );
+      }
+      return {
+        result: handleWriteError(err),
+        medicalCase: prepared,
+      };
     }
-    return {
-      result: handleWriteError(err),
-      medicalCase: prepared,
-    };
+  } finally {
+    endInFlightWrite(MEDICAL_CASES_COLLECTION, safeInput.id);
   }
 }
 
@@ -3844,13 +4181,97 @@ export async function migrateSupportDisplayNameInFirestore(): Promise<void> {
 }
 
 /**
+ * Optional query scope passed by App.tsx for isolated employee sessions.
+ * When `scope.user` is an isolated employee (`officer` / `safety_monitor`),
+ * Firestore subscriptions and readers restrict queries directly to that user's own records.
+ */
+export interface EmployeeQueryScope {
+  user: UserAccount;
+}
+
+function getUniqueEmployeeTokens(user: UserAccount): string[] {
+  return Array.from(
+    new Set(
+      [user.id, user.loginId]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+    )
+  );
+}
+
+/**
  * Quota-safe bounded real-time listener on Cloud Firestore `medical_cases` collection.
  * Read-only inside snapshot callback (never writes back to Firestore).
+ * When scoped to an isolated employee, queries ONLY cases created by that employee.
  */
 export function subscribeToMedicalCases(
   onUpdate: (cases: MedicalCase[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
 ): () => void {
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+  if (isolatedUser) {
+    let stopped = false;
+    const tokens = getUniqueEmployeeTokens(isolatedUser);
+    const buckets = new Map<string, MedicalCase[]>();
+    const unsubs: Array<() => void> = [];
+
+    const emitMerged = () => {
+      if (stopped) return;
+      const byId = new Map<string, MedicalCase>();
+      for (const list of buckets.values()) {
+        for (const item of list) {
+          if (matchesEmployeeIdentifier([item.createdById], isolatedUser)) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+      const sanitized = sanitizeMedicalCases(Array.from(byId.values())).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+      );
+      recordSyncedCollection(MEDICAL_CASES_COLLECTION, sanitized);
+      onUpdate(sanitized);
+    };
+
+    tokens.forEach((tok) => {
+      const q = query(
+        collection(firestoreDb, MEDICAL_CASES_COLLECTION),
+        where('createdById', '==', tok),
+        limit(MAX_MEDICAL_CASES_DOCS)
+      );
+      const unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (stopped) return;
+          const rows: MedicalCase[] = snap.docs
+            .map((d) => ({ ...(d.data() as MedicalCase), id: d.id }))
+            .filter((mc) => !isRecordDeletedInFlight(mc));
+          buckets.set(tok, rows);
+          emitMerged();
+        },
+        (err) => {
+          if (stopped) return;
+          if (isQuotaExceededError(err)) {
+            setWriteQuotaExhausted(true);
+          }
+          onError?.(err);
+        }
+      );
+      unsubs.push(unsub);
+    });
+
+    if (tokens.length === 0) {
+      onUpdate([]);
+    }
+
+    return () => {
+      stopped = true;
+      unsubs.forEach((u) => u());
+    };
+  }
+
   let activeUnsub: (() => void) | null = null;
   let stopped = false;
 
@@ -3875,7 +4296,7 @@ export function subscribeToMedicalCases(
             ...(d.data() as MedicalCase),
             id: d.id,
           }))
-          .filter((mc) => !isRecordDeleted(mc));
+          .filter((mc) => !isRecordDeletedInFlight(mc));
         const sanitized = sanitizeMedicalCases(raw).sort(
           (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
         );
@@ -4063,8 +4484,15 @@ export function subscribeToNotifications(
     );
   };
 
+  const isSafetyManagerViewer =
+    cleanTokens.includes('3569') || cleanTokens.includes('core-mgr-3569');
+
   attachTargeted(true);
-  attachEmergency(true);
+  if (isSafetyManagerViewer) {
+    attachEmergency(true);
+  } else {
+    emergencyReady = true;
+  }
 
   return () => {
     stopped = true;
@@ -4077,13 +4505,132 @@ export function subscribeToNotifications(
  * Quota-safe bounded real-time listener on Cloud Firestore `tasks` collection
  * so assigned directives appear instantaneously in "مهامي المسندة" across all phones.
  * Strictly read-only inside callback (never writes back to Firestore).
+ * When scoped to an isolated employee, queries ONLY tasks assigned to that employee
+ * (matching both single `assignedToId` and multi-assignee `assignedToIds`).
  */
 export function subscribeToTasks(
   onUpdate: (tasks: HseTask[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
 ): () => void {
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+  if (isolatedUser) {
+    let stopped = false;
+    const tokens = getUniqueEmployeeTokens(isolatedUser);
+    const buckets = new Map<string, HseTask[]>();
+    const unsubs: Array<() => void> = [];
+
+    const emitMerged = () => {
+      if (stopped) return;
+      const byId = new Map<string, HseTask>();
+      for (const list of buckets.values()) {
+        for (const tk of list) {
+          if (isTaskAssignedToUser(tk, isolatedUser)) {
+            byId.set(tk.id, tk);
+          }
+        }
+      }
+      const sanitized = sanitizeTasks(Array.from(byId.values()), []).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+      );
+      recordSyncedCollection(TASKS_COLLECTION, sanitized);
+      onUpdate(sanitized);
+    };
+
+    tokens.forEach((tok) => {
+      const qDirect = query(
+        collection(firestoreDb, TASKS_COLLECTION),
+        where('assignedToId', '==', tok),
+        limit(MAX_TASKS_DOCS)
+      );
+      const qMulti = query(
+        collection(firestoreDb, TASKS_COLLECTION),
+        where('assignedToIds', 'array-contains', tok),
+        limit(MAX_TASKS_DOCS)
+      );
+
+      unsubs.push(
+        onSnapshot(
+          qDirect,
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              `direct:${tok}`,
+              snap.docs
+                .map((d) => ({ ...(d.data() as HseTask), id: d.id }))
+                .filter((tk) => !isRecordDeletedInFlight(tk))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          qMulti,
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              `multi:${tok}`,
+              snap.docs
+                .map((d) => ({ ...(d.data() as HseTask), id: d.id }))
+                .filter((tk) => !isRecordDeletedInFlight(tk))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+    });
+
+    if (tokens.length === 0) {
+      onUpdate([]);
+    }
+
+    return () => {
+      stopped = true;
+      unsubs.forEach((u) => u());
+    };
+  }
+
   let activeUnsub: (() => void) | null = null;
+  let pendingUnsub: (() => void) | null = null;
   let stopped = false;
+  let recentTasks: HseTask[] = [];
+  let pendingTasks: HseTask[] = [];
+  let hasReceivedAny = false;
+
+  const taskFreshnessMs = (tk: HseTask): number =>
+    Math.max(getTimestampMs(tk.updatedAt), getTimestampMs(tk.createdAt));
+
+  const emitMerged = () => {
+    if (stopped || !hasReceivedAny) return;
+    const byId = new Map<string, HseTask>();
+    const put = (tk: HseTask) => {
+      const existing = byId.get(tk.id);
+      if (!existing || taskFreshnessMs(tk) >= taskFreshnessMs(existing)) {
+        byId.set(tk.id, tk);
+      }
+    };
+    for (const tk of recentTasks) put(tk);
+    for (const tk of pendingTasks) put(tk);
+    const sanitized = sanitizeTasks(Array.from(byId.values()), []).sort(
+      (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+    );
+    recordSyncedCollection(TASKS_COLLECTION, sanitized);
+    onUpdate(sanitized);
+  };
 
   const attach = (useOrdered: boolean) => {
     const q = useOrdered
@@ -4101,17 +4648,14 @@ export function subscribeToTasks(
       q,
       (snap) => {
         if (stopped) return;
-        const raw: HseTask[] = snap.docs
+        hasReceivedAny = true;
+        recentTasks = snap.docs
           .map((d) => ({
             ...(d.data() as HseTask),
             id: d.id,
           }))
-          .filter((tk) => !isRecordDeleted(tk));
-        const sanitized = sanitizeTasks(raw, []).sort(
-          (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
-        );
-        recordSyncedCollection(TASKS_COLLECTION, sanitized);
-        onUpdate(sanitized);
+          .filter((tk) => !isRecordDeletedInFlight(tk));
+        emitMerged();
       },
       (err) => {
         if (stopped) return;
@@ -4135,22 +4679,61 @@ export function subscribeToTasks(
     );
   };
 
+  // Dedicated pending-review listener so completed tasks awaiting Supervisor or Manager approval
+  // are never hidden by MAX_TASKS_DOCS archive pagination.
+  const qPending = query(
+    collection(firestoreDb, TASKS_COLLECTION),
+    where('status', 'in', [
+      'pending_supervisor',
+      'completed_by_staff',
+      'pending_manager',
+    ]),
+    limit(50)
+  );
+  pendingUnsub = onSnapshot(
+    qPending,
+    (snap) => {
+      if (stopped) return;
+      hasReceivedAny = true;
+      pendingTasks = snap.docs
+        .map((d) => ({
+          ...(d.data() as HseTask),
+          id: d.id,
+        }))
+        .filter((tk) => !isRecordDeletedInFlight(tk));
+      emitMerged();
+    },
+    (err) => {
+      if (stopped) return;
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      // Non-fatal fallback: recentTasks listener continues operating.
+    }
+  );
+
   attach(true);
 
   return () => {
     stopped = true;
     activeUnsub?.();
+    pendingUnsub?.();
   };
 }
 
 /**
  * Quota-safe bounded real-time listener on Cloud Firestore `shift_handovers` collection
  * so two-party handovers and receipt confirmations sync instantaneously between Sender and Designated Receiver.
+ * When scoped to an isolated employee, strictly filters to records where the employee is Sender or Receiver.
  */
 export function subscribeToShiftHandovers(
   onUpdate: (handovers: ShiftHandoverRecord[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
 ): () => void {
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
   let activeUnsub: (() => void) | null = null;
   let stopped = false;
 
@@ -4174,7 +4757,11 @@ export function subscribeToShiftHandovers(
             ...(d.data() as ShiftHandoverRecord),
             id: d.id,
           }))
-          .filter((h) => !isRecordDeleted(h));
+          .filter(
+            (h) =>
+              !isRecordDeletedInFlight(h) &&
+              (!isolatedUser || canAccessHandoverRecord(h, isolatedUser))
+          );
         const sanitized = sanitizeShiftHandovers(raw).sort(
           (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
         );
@@ -4213,13 +4800,113 @@ export function subscribeToShiftHandovers(
 /**
  * Quota-safe bounded real-time listener on Cloud Firestore `reports` collection
  * ordered newest-first so devices only sync recent active reports & inspections.
+ * When scoped to an isolated employee, queries ONLY reports/inspections created by that employee
+ * and strictly excludes Incident Investigations (`INV-`).
  */
 export function subscribeToReports(
   onUpdate: (reports: HseReport[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
 ): () => void {
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+  if (isolatedUser) {
+    let stopped = false;
+    const tokens = getUniqueEmployeeTokens(isolatedUser);
+    const buckets = new Map<string, HseReport[]>();
+    const unsubs: Array<() => void> = [];
+
+    const emitMerged = () => {
+      if (stopped) return;
+      const byId = new Map<string, HseReport>();
+      for (const list of buckets.values()) {
+        for (const rep of list) {
+          if (
+            !isIncidentInvestigationReport(rep) &&
+            matchesEmployeeIdentifier([rep.createdById], isolatedUser)
+          ) {
+            byId.set(rep.id, rep);
+          }
+        }
+      }
+      const sanitized = sanitizeReports(Array.from(byId.values()), []).sort(
+        (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+      );
+      recordSyncedCollection(REPORTS_COLLECTION, sanitized);
+      onUpdate(sanitized);
+    };
+
+    tokens.forEach((tok) => {
+      const q = query(
+        collection(firestoreDb, REPORTS_COLLECTION),
+        where('createdById', '==', tok),
+        limit(MAX_REPORTS_DOCS)
+      );
+      unsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              tok,
+              snap.docs
+                .map((d) => ({ ...(d.data() as HseReport), id: d.id }))
+                .filter((r) => !isRecordDeletedInFlight(r))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+    });
+
+    if (tokens.length === 0) {
+      onUpdate([]);
+    }
+
+    return () => {
+      stopped = true;
+      unsubs.forEach((u) => u());
+    };
+  }
+
   let activeUnsub: (() => void) | null = null;
+  let reviewQueueUnsub: (() => void) | null = null;
   let stopped = false;
+  let recentReports: HseReport[] = [];
+  let reviewQueueReports: HseReport[] = [];
+  let hasReceivedAny = false;
+
+  const reportFreshnessMs = (rep: HseReport): number =>
+    Math.max(
+      getTimestampMs(rep.updatedAt),
+      getTimestampMs(rep.managerApprovedAt),
+      getTimestampMs(rep.reviewedAt),
+      getTimestampMs(rep.createdAt)
+    );
+
+  const emitMerged = () => {
+    if (stopped || !hasReceivedAny) return;
+    const byId = new Map<string, HseReport>();
+    const put = (rep: HseReport) => {
+      const existing = byId.get(rep.id);
+      if (!existing || reportFreshnessMs(rep) >= reportFreshnessMs(existing)) {
+        byId.set(rep.id, rep);
+      }
+    };
+    for (const r of recentReports) put(r);
+    for (const r of reviewQueueReports) put(r);
+    const sanitized = sanitizeReports(Array.from(byId.values()), []).sort(
+      (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
+    );
+    recordSyncedCollection(REPORTS_COLLECTION, sanitized);
+    onUpdate(sanitized);
+  };
 
   const attach = (useOrdered: boolean) => {
     const q = useOrdered
@@ -4236,17 +4923,14 @@ export function subscribeToReports(
       q,
       (snap) => {
         if (stopped) return;
-        const raw: HseReport[] = snap.docs
+        hasReceivedAny = true;
+        recentReports = snap.docs
           .map((d) => ({
             ...(d.data() as HseReport),
             id: d.id,
           }))
-          .filter((r) => !isRecordDeleted(r));
-        const sanitized = sanitizeReports(raw, []).sort(
-          (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
-        );
-        recordSyncedCollection(REPORTS_COLLECTION, sanitized);
-        onUpdate(sanitized);
+          .filter((r) => !isRecordDeletedInFlight(r));
+        emitMerged();
       },
       (err) => {
         if (stopped) return;
@@ -4270,10 +4954,46 @@ export function subscribeToReports(
     );
   };
 
+  // Dedicated active review-queue listener so NO pending_supervisor, completed_by_staff,
+  // approved_by_supervisor, or pending_manager report can ever be truncated by MAX_REPORTS_DOCS
+  // or hidden when resubmitted.
+  const qReviewQueue = query(
+    collection(firestoreDb, REPORTS_COLLECTION),
+    where('status', 'in', [
+      'pending_supervisor',
+      'completed_by_staff',
+      'approved_by_supervisor',
+      'pending_manager',
+    ]),
+    limit(100)
+  );
+  reviewQueueUnsub = onSnapshot(
+    qReviewQueue,
+    (snap) => {
+      if (stopped) return;
+      hasReceivedAny = true;
+      reviewQueueReports = snap.docs
+        .map((d) => ({
+          ...(d.data() as HseReport),
+          id: d.id,
+        }))
+        .filter((r) => !isRecordDeletedInFlight(r));
+      emitMerged();
+    },
+    (err) => {
+      if (stopped) return;
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      // Non-fatal fallback: recentReports listener continues operating.
+    }
+  );
+
   attach(true);
   return () => {
     stopped = true;
     activeUnsub?.();
+    reviewQueueUnsub?.();
   };
 }
 
@@ -4308,7 +5028,7 @@ export function subscribeToShiftAttendances(
             ...(d.data() as ShiftAttendanceRecord),
             id: d.id,
           }))
-          .filter((s) => !isRecordDeleted(s));
+          .filter((s) => !isRecordDeletedInFlight(s));
         const sanitized = sanitizeShiftAttendances(raw).sort(
           (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
         );
@@ -4327,7 +5047,11 @@ export function subscribeToShiftAttendances(
           onError?.(err);
           return;
         }
-        if (useOrdered) {
+        const errCode = String((err as { code?: string })?.code || '').toLowerCase();
+        const errMsg = String((err as { message?: string })?.message || '').toLowerCase();
+        const isMissingIndexError =
+          errCode.includes('failed-precondition') && errMsg.includes('index');
+        if (useOrdered && isMissingIndexError) {
           activeUnsub?.();
           attach(false);
           return;
@@ -4373,7 +5097,7 @@ export async function loadSupervisorDailyReportsFromFirestore(): Promise<
         ...(d.data() as SupervisorDailyReport),
         id: d.id,
       }))
-      .filter((dr) => !isRecordDeleted(dr));
+      .filter((dr) => !isRecordDeletedInFlight(dr));
     const sanitized = sanitizeSupervisorDailyReports(raw).sort(
       (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
     );
@@ -4394,33 +5118,157 @@ export function subscribeToSupervisorDailyReports(
   onUpdate: (reports: SupervisorDailyReport[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
-  const q = query(
-    collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
-    orderBy('date', 'desc'),
-    limit(MAX_DAILY_REPORTS_DOCS)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const raw: SupervisorDailyReport[] = snap.docs
-        .map((d) => ({
-          ...(d.data() as SupervisorDailyReport),
-          id: d.id,
-        }))
-        .filter((dr) => !isRecordDeleted(dr));
-      const sanitized = sanitizeSupervisorDailyReports(raw).sort(
-        (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
-      );
-      recordSyncedCollection(SUPERVISOR_DAILY_REPORTS_COLLECTION, sanitized);
-      onUpdate(sanitized);
-    },
-    (err) => {
-      if (isQuotaExceededError(err)) {
-        setWriteQuotaExhausted(true);
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+          orderBy('date', 'desc'),
+          limit(MAX_DAILY_REPORTS_DOCS)
+        )
+      : query(
+          collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+          limit(MAX_DAILY_REPORTS_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw: SupervisorDailyReport[] = snap.docs
+          .map((d) => ({
+            ...(d.data() as SupervisorDailyReport),
+            id: d.id,
+          }))
+          .filter((dr) => !isRecordDeletedInFlight(dr));
+        const sanitized = sanitizeSupervisorDailyReports(raw).sort(
+          (a, b) => getTimestampMs(b.submittedAt) - getTimestampMs(a.submittedAt)
+        );
+        recordSyncedCollection(SUPERVISOR_DAILY_REPORTS_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(
+            err,
+            OperationType.LIST,
+            SUPERVISOR_DAILY_REPORTS_COLLECTION
+          );
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
       }
-      onError?.(err);
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
+}
+
+/**
+ * Lightweight on-demand single-document fetch (1 read) used as a safety net when
+ * clicking a notification whose referenced report or daily report is not yet in local memory.
+ */
+export async function fetchSingleReportOrDailyFromFirestore(
+  docId: string
+): Promise<
+  | { kind: 'report'; report: HseReport }
+  | { kind: 'daily'; dailyReport: SupervisorDailyReport }
+  | null
+> {
+  const cleanId = String(docId || '').trim();
+  if (!cleanId) return null;
+
+  const tryDaily = async (): Promise<SupervisorDailyReport | null> => {
+    try {
+      const snap = await getDoc(
+        doc(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION, cleanId)
+      );
+      if (!snap.exists()) return null;
+      const raw = {
+        ...(snap.data() as SupervisorDailyReport),
+        id: snap.id,
+      };
+      if (isRecordDeletedInFlight(raw)) return null;
+      const [sanitized] = sanitizeSupervisorDailyReports([raw]);
+      return sanitized ?? null;
+    } catch (err) {
+      if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+      return null;
     }
-  );
+  };
+
+  const tryReport = async (): Promise<HseReport | null> => {
+    try {
+      const snap = await getDoc(doc(firestoreDb, REPORTS_COLLECTION, cleanId));
+      if (!snap.exists()) return null;
+      const raw = {
+        ...(snap.data() as HseReport),
+        id: snap.id,
+      };
+      if (isRecordDeletedInFlight(raw)) return null;
+      const [sanitized] = sanitizeReports([raw], []);
+      return sanitized ?? null;
+    } catch (err) {
+      if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+      return null;
+    }
+  };
+
+  if (cleanId.startsWith('DLY-')) {
+    const daily = await tryDaily();
+    if (daily) return { kind: 'daily', dailyReport: daily };
+    const report = await tryReport();
+    if (report) return { kind: 'report', report };
+    return null;
+  }
+
+  const report = await tryReport();
+  if (report) return { kind: 'report', report };
+  const daily = await tryDaily();
+  if (daily) return { kind: 'daily', dailyReport: daily };
+  return null;
+}
+
+/**
+ * Lightweight on-demand single-task fetch (1 read) used when clicking a notification
+ * referencing a task ID that is not yet in local memory.
+ */
+export async function fetchSingleTaskFromFirestore(
+  taskId: string
+): Promise<HseTask | null> {
+  const cleanId = String(taskId || '').trim();
+  if (!cleanId) return null;
+  try {
+    const snap = await getDoc(doc(firestoreDb, TASKS_COLLECTION, cleanId));
+    if (!snap.exists()) return null;
+    const raw = {
+      ...(snap.data() as HseTask),
+      id: snap.id,
+    };
+    if (isRecordDeletedInFlight(raw)) return null;
+    const [sanitized] = sanitizeTasks([raw], []);
+    return sanitized ?? null;
+  } catch (err) {
+    if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+    return null;
+  }
 }
 
 /**
@@ -4610,6 +5458,25 @@ export async function recordAutoLoginCheckInToFirestore(params: {
       name: params.entry.userName,
     });
 
+  if (isBrowserOffline()) {
+    const offlineFallback = stripUndefinedDeep({
+      ...params.fallbackRecord,
+      id: canonicalDocId,
+      updatedAt: nowIso,
+    });
+    OfflineQueueService.enqueue(
+      'update',
+      SHIFT_ATTENDANCES_COLLECTION,
+      offlineFallback as unknown as Record<string, unknown>,
+      canonicalDocId
+    );
+    return {
+      result: { ok: true, mode: 'offline', queuedOffline: true },
+      record: offlineFallback,
+    };
+  }
+
+  beginInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, canonicalDocId);
   try {
     const txOutcome = await withWriteTimeout(
       runTransaction(firestoreDb, async (tx) => {
@@ -4701,7 +5568,7 @@ export async function recordAutoLoginCheckInToFirestore(params: {
 
         // Strictly single write to the deterministic ATT-YYYYMMDD-{shift} document
         tx.set(targetDocRef, nextRecord as unknown as Record<string, unknown>, {
-          merge: false,
+          merge: true,
         });
 
         return {
@@ -4756,6 +5623,8 @@ export async function recordAutoLoginCheckInToFirestore(params: {
       params.updatedByUserId
     );
     return { result: fallbackRes, record: params.fallbackRecord };
+  } finally {
+    endInFlightWrite(SHIFT_ATTENDANCES_COLLECTION, canonicalDocId);
   }
 }
 
@@ -5046,11 +5915,63 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
  */
 /**
  * One-time quota-safe reader for `/performance_alerts` (replaces permanent onSnapshot).
+ * When scoped to an isolated employee, queries ONLY alerts targeting that employee.
  */
-export async function loadPerformanceAlertsFromFirestore(): Promise<
-  PerformanceAlert[]
-> {
+export async function loadPerformanceAlertsFromFirestore(
+  scope?: EmployeeQueryScope
+): Promise<PerformanceAlert[]> {
   try {
+    const isolatedUser =
+      scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+    if (isolatedUser) {
+      const byId = new Map<string, PerformanceAlert>();
+      const queries = [];
+      if (isolatedUser.id) {
+        queries.push(
+          getDocs(
+            query(
+              collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+              where('targetUserId', '==', isolatedUser.id),
+              limit(MAX_PERFORMANCE_ALERTS_DOCS)
+            )
+          )
+        );
+      }
+      if (isolatedUser.loginId) {
+        queries.push(
+          getDocs(
+            query(
+              collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+              where('targetLoginId', '==', isolatedUser.loginId),
+              limit(MAX_PERFORMANCE_ALERTS_DOCS)
+            )
+          )
+        );
+      }
+      const snaps = await Promise.all(queries);
+      for (const s of snaps) {
+        for (const d of s.docs) {
+          const item = {
+            ...(d.data() as PerformanceAlert),
+            id: d.id,
+          };
+          if (
+            !isRecordDeleted(item) &&
+            matchesEmployeeIdentifier(
+              [item.targetUserId, item.targetLoginId],
+              isolatedUser
+            )
+          ) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+      const sanitized = sanitizePerformanceAlerts(Array.from(byId.values()));
+      recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, sanitized);
+      return sanitized;
+    }
+
     let snap;
     try {
       snap = await getDocs(
@@ -5073,7 +5994,7 @@ export async function loadPerformanceAlertsFromFirestore(): Promise<
         ...(d.data() as PerformanceAlert),
         id: d.id,
       }))
-      .filter((al) => !isRecordDeleted(al));
+      .filter((al) => !isRecordDeletedInFlight(al));
     const sanitized = sanitizePerformanceAlerts(raw);
     recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, sanitized);
     return sanitized;
@@ -5087,33 +6008,151 @@ export async function loadPerformanceAlertsFromFirestore(): Promise<
 
 export function subscribeToPerformanceAlerts(
   onUpdate: (alerts: PerformanceAlert[]) => void,
-  onError?: (err: unknown) => void
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
 ): () => void {
-  const q = query(
-    collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-    orderBy('issuedAt', 'desc'),
-    limit(MAX_PERFORMANCE_ALERTS_DOCS)
-  );
-  return onSnapshot(
-    q,
-    (snap) => {
-      const raw = snap.docs
-        .map((d) => ({
-          ...(d.data() as PerformanceAlert),
-          id: d.id,
-        }))
-        .filter((al) => !isRecordDeleted(al));
-      const sanitized = sanitizePerformanceAlerts(raw);
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+  if (isolatedUser) {
+    let stopped = false;
+    const buckets = new Map<string, PerformanceAlert[]>();
+    const unsubs: Array<() => void> = [];
+
+    const emitMerged = () => {
+      if (stopped) return;
+      const byId = new Map<string, PerformanceAlert>();
+      for (const list of buckets.values()) {
+        for (const item of list) {
+          if (
+            matchesEmployeeIdentifier(
+              [item.targetUserId, item.targetLoginId],
+              isolatedUser
+            )
+          ) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+      const sanitized = sanitizePerformanceAlerts(Array.from(byId.values()));
       recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, sanitized);
       onUpdate(sanitized);
-    },
-    (err) => {
-      if (isQuotaExceededError(err)) {
-        setWriteQuotaExhausted(true);
-      }
-      onError?.(err);
+    };
+
+    if (isolatedUser.id) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+            where('targetUserId', '==', isolatedUser.id),
+            limit(MAX_PERFORMANCE_ALERTS_DOCS)
+          ),
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              'id',
+              snap.docs
+                .map((d) => ({ ...(d.data() as PerformanceAlert), id: d.id }))
+                .filter((al) => !isRecordDeletedInFlight(al))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
     }
-  );
+    if (isolatedUser.loginId) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+            where('targetLoginId', '==', isolatedUser.loginId),
+            limit(MAX_PERFORMANCE_ALERTS_DOCS)
+          ),
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              'loginId',
+              snap.docs
+                .map((d) => ({ ...(d.data() as PerformanceAlert), id: d.id }))
+                .filter((al) => !isRecordDeletedInFlight(al))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+    }
+    if (unsubs.length === 0) onUpdate([]);
+    return () => {
+      stopped = true;
+      unsubs.forEach((u) => u());
+    };
+  }
+
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          orderBy('issuedAt', 'desc'),
+          limit(MAX_PERFORMANCE_ALERTS_DOCS)
+        )
+      : query(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          limit(MAX_PERFORMANCE_ALERTS_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw = snap.docs
+          .map((d) => ({
+            ...(d.data() as PerformanceAlert),
+            id: d.id,
+          }))
+          .filter((al) => !isRecordDeletedInFlight(al));
+        const sanitized = sanitizePerformanceAlerts(raw);
+        recordSyncedCollection(PERFORMANCE_ALERTS_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, PERFORMANCE_ALERTS_COLLECTION);
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
+      }
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
 }
 
 /**
@@ -5186,11 +6225,63 @@ export async function deletePerformanceAlertFromFirestore(
 
 /**
  * Loads Administrative Violation Minutes from `/admin_minutes`.
+ * When scoped to an isolated employee, queries ONLY violation minutes belonging to that employee.
  */
-export async function loadAdminMinutesFromFirestore(): Promise<
-  AdminViolationMinute[]
-> {
+export async function loadAdminMinutesFromFirestore(
+  scope?: EmployeeQueryScope
+): Promise<AdminViolationMinute[]> {
   try {
+    const isolatedUser =
+      scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+    if (isolatedUser) {
+      const byId = new Map<string, AdminViolationMinute>();
+      const queries = [];
+      if (isolatedUser.id) {
+        queries.push(
+          getDocs(
+            query(
+              collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+              where('employeeId', '==', isolatedUser.id),
+              limit(MAX_ADMIN_MINUTES_DOCS)
+            )
+          )
+        );
+      }
+      if (isolatedUser.loginId) {
+        queries.push(
+          getDocs(
+            query(
+              collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+              where('employeeLoginId', '==', isolatedUser.loginId),
+              limit(MAX_ADMIN_MINUTES_DOCS)
+            )
+          )
+        );
+      }
+      const snaps = await Promise.all(queries);
+      for (const s of snaps) {
+        for (const d of s.docs) {
+          const item = {
+            ...(d.data() as AdminViolationMinute),
+            id: d.id,
+          };
+          if (
+            !isRecordDeleted(item) &&
+            matchesEmployeeIdentifier(
+              [item.employeeId, item.employeeLoginId],
+              isolatedUser
+            )
+          ) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+      const sanitized = sanitizeAdminMinutes(Array.from(byId.values()));
+      recordSyncedCollection(ADMIN_MINUTES_COLLECTION, sanitized);
+      return sanitized;
+    }
+
     let snap;
     try {
       snap = await getDocs(
@@ -5213,7 +6304,7 @@ export async function loadAdminMinutesFromFirestore(): Promise<
         ...(d.data() as AdminViolationMinute),
         id: d.id,
       }))
-      .filter((m) => !isRecordDeleted(m));
+      .filter((m) => !isRecordDeletedInFlight(m));
     const sanitized = sanitizeAdminMinutes(raw);
     recordSyncedCollection(ADMIN_MINUTES_COLLECTION, sanitized);
     return sanitized;
@@ -5223,6 +6314,159 @@ export async function loadAdminMinutesFromFirestore(): Promise<
     }
     return [];
   }
+}
+
+/**
+ * Quota-safe bounded real-time listener on Cloud Firestore `admin_minutes` collection.
+ * When scoped to an isolated employee, queries ONLY violation minutes belonging to that employee.
+ */
+export function subscribeToAdminMinutes(
+  onUpdate: (minutes: AdminViolationMinute[]) => void,
+  onError?: (err: unknown) => void,
+  scope?: EmployeeQueryScope
+): () => void {
+  const isolatedUser =
+    scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
+
+  if (isolatedUser) {
+    let stopped = false;
+    const buckets = new Map<string, AdminViolationMinute[]>();
+    const unsubs: Array<() => void> = [];
+
+    const emitMerged = () => {
+      if (stopped) return;
+      const byId = new Map<string, AdminViolationMinute>();
+      for (const list of buckets.values()) {
+        for (const item of list) {
+          if (
+            matchesEmployeeIdentifier(
+              [item.employeeId, item.employeeLoginId],
+              isolatedUser
+            )
+          ) {
+            byId.set(item.id, item);
+          }
+        }
+      }
+      const sanitized = sanitizeAdminMinutes(Array.from(byId.values()));
+      recordSyncedCollection(ADMIN_MINUTES_COLLECTION, sanitized);
+      onUpdate(sanitized);
+    };
+
+    if (isolatedUser.id) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+            where('employeeId', '==', isolatedUser.id),
+            limit(MAX_ADMIN_MINUTES_DOCS)
+          ),
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              'id',
+              snap.docs
+                .map((d) => ({ ...(d.data() as AdminViolationMinute), id: d.id }))
+                .filter((m) => !isRecordDeletedInFlight(m))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+    }
+    if (isolatedUser.loginId) {
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+            where('employeeLoginId', '==', isolatedUser.loginId),
+            limit(MAX_ADMIN_MINUTES_DOCS)
+          ),
+          (snap) => {
+            if (stopped) return;
+            buckets.set(
+              'loginId',
+              snap.docs
+                .map((d) => ({ ...(d.data() as AdminViolationMinute), id: d.id }))
+                .filter((m) => !isRecordDeletedInFlight(m))
+            );
+            emitMerged();
+          },
+          (err) => {
+            if (stopped) return;
+            if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
+            onError?.(err);
+          }
+        )
+      );
+    }
+    if (unsubs.length === 0) onUpdate([]);
+    return () => {
+      stopped = true;
+      unsubs.forEach((u) => u());
+    };
+  }
+
+  let activeUnsub: (() => void) | null = null;
+  let stopped = false;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          orderBy('createdAt', 'desc'),
+          limit(MAX_ADMIN_MINUTES_DOCS)
+        )
+      : query(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          limit(MAX_ADMIN_MINUTES_DOCS)
+        );
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        const raw = snap.docs
+          .map((d) => ({
+            ...(d.data() as AdminViolationMinute),
+            id: d.id,
+          }))
+          .filter((m) => !isRecordDeletedInFlight(m));
+        const sanitized = sanitizeAdminMinutes(raw);
+        recordSyncedCollection(ADMIN_MINUTES_COLLECTION, sanitized);
+        onUpdate(sanitized);
+      },
+      (err) => {
+        if (stopped) return;
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+          onError?.(err);
+          return;
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, ADMIN_MINUTES_COLLECTION);
+          onError?.(err);
+          return;
+        }
+        if (useOrdered) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onError?.(err);
+      }
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
 }
 
 async function prepareAdminMinuteMedia(
@@ -5491,18 +6735,7 @@ export async function saveHotelAreasToFirestore(
         { merge: true }
       )
     );
-    // Keep legacy /system/app_state synchronized so removed zones never resurrect
-    await withWriteTimeout(
-      setDoc(
-        doc(firestoreDb, SYSTEM_COLLECTION, LEGACY_APP_STATE_DOC),
-        stripUndefinedDeep({
-          hotelAreas: cleaned,
-          updatedAt: nowIso,
-        }),
-        { merge: true }
-      ),
-      5000
-    ).catch(() => {});
+    syncedDocHashes.delete(docCacheKey(SYSTEM_COLLECTION, SETTINGS_DOC));
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
@@ -6733,14 +7966,62 @@ function writeLocalSeqCounter(counterKey: string, value: number): void {
   }
 }
 
+function getCollectionNameForReferencePrefix(
+  prefix: StandardReferencePrefix
+): string {
+  if (prefix === 'MED') return MEDICAL_CASES_COLLECTION;
+  if (prefix === 'DLY') return SUPERVISOR_DAILY_REPORTS_COLLECTION;
+  return REPORTS_COLLECTION;
+}
+
 /**
- * Allocates a standardized, sequential year-based reference number auto-incremented
+ * Finds the highest existing sequential ID for `${prefix}-${year}-XXXX` across the entire
+ * target Firestore collection (1 read via built-in `__name__` single-field index).
+ * Essential for isolated employees who only subscribe to their own records and must NEVER
+ * collide with colleagues' existing medical cases or locked approved reports.
+ */
+async function fetchCloudMaxSequentialSuffix(
+  prefix: StandardReferencePrefix,
+  year: string
+): Promise<number> {
+  if (writeQuotaExhausted || isBrowserOffline()) return 0;
+  const targetCollection = getCollectionNameForReferencePrefix(prefix);
+  const keyPrefix = `${prefix}-${year}-`;
+  try {
+    const snap = await withWriteTimeout(
+      getDocs(
+        query(
+          collection(firestoreDb, targetCollection),
+          where(documentId(), '>=', `${keyPrefix}0000`),
+          where(documentId(), '<=', `${keyPrefix}9999\uf8ff`),
+          orderBy(documentId(), 'desc'),
+          limit(5)
+        )
+      ),
+      3500
+    );
+    if (snap.empty) return 0;
+    const ids = snap.docs.map((d) => d.id);
+    return parseMaxSequentialSuffix(prefix, year, ids);
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Allocates a collision-free, sequential year-based reference number auto-incremented
  * atomically in Cloud Firestore (`/system/settings.referenceCounters`):
  * - Daily Unified Reports: `DLY-YYYY-0001`
  * - Floor & Safety Inspections: `INSP-YYYY-0001`
  * - Field Incidents & Fire Dispatch Reports: `INC-YYYY-0001`
+ * - Field Safety Reports: `RPT-YYYY-0001`
  * - Medical & Emergency Incidents: `MED-YYYY-0001`
- * Falls back cleanly to deterministic sequential increment when offline or under quota.
+ *
+ * Cross-checks the live Firestore collection max (`__name__` desc, 1 read) AND
+ * `/system/settings.referenceCounters` atomically so isolated employees and multiple
+ * devices can NEVER generate duplicate IDs that overwrite existing medical cases
+ * or get rejected by locked-report Firestore security rules.
+ * When offline or under quota, appends a short unique suffix to prevent collisions on reconnect.
  */
 export async function allocateSequentialReferenceId(
   prefix: StandardReferencePrefix,
@@ -6752,17 +8033,82 @@ export async function allocateSequentialReferenceId(
       ? yearOverride.trim()
       : getMakkahYearString();
   const counterKey = `${prefix}-${year}`;
+  const deletedMax = parseMaxSequentialSuffix(
+    prefix,
+    year,
+    Array.from(deletedRecordIdsCache)
+  );
   const localMax = Math.max(
     parseMaxSequentialSuffix(prefix, year, existingIds),
-    readLocalSeqCounter(counterKey)
+    readLocalSeqCounter(counterKey),
+    deletedMax
   );
 
-  // Instant (<1ms) sequential ID allocation from live-synced records + local counter.
-  // Eliminates the 2-5s blocking Firestore runTransaction delay on mobile networks
-  // and saves 1 read + 1 write unit per submitted report/task/inspection.
+  if (!writeQuotaExhausted && !isBrowserOffline()) {
+    try {
+      // 1-read lookup of the true global max ID in the target collection
+      const cloudCollectionMax = await fetchCloudMaxSequentialSuffix(prefix, year);
+      const settingsRef = doc(firestoreDb, SYSTEM_COLLECTION, SETTINGS_DOC);
+      const allocatedSeq = await withWriteTimeout(
+        runTransaction(firestoreDb, async (tx) => {
+          const snap = await tx.get(settingsRef);
+          const data = snap.exists() ? (snap.data() as DocumentData) : {};
+          const counters =
+            data.referenceCounters && typeof data.referenceCounters === 'object'
+              ? (data.referenceCounters as Record<string, unknown>)
+              : {};
+          const rawRemote = Number(counters[counterKey]);
+          const remoteCounter =
+            Number.isFinite(rawRemote) && rawRemote > 0
+              ? Math.floor(rawRemote)
+              : 0;
+          const remoteDeletedMax = Array.isArray(data.deletedRecordIds)
+            ? parseMaxSequentialSuffix(
+                prefix,
+                year,
+                data.deletedRecordIds.map((x: unknown) => String(x || ''))
+              )
+            : 0;
+
+          const nextSeq =
+            Math.max(localMax, cloudCollectionMax, remoteCounter, remoteDeletedMax) +
+            1;
+          tx.set(
+            settingsRef,
+            {
+              referenceCounters: {
+                ...counters,
+                [counterKey]: nextSeq,
+              },
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+          return nextSeq;
+        }),
+        4500
+      );
+
+      writeLocalSeqCounter(counterKey, allocatedSeq);
+      const allocatedId = `${counterKey}-${String(allocatedSeq).padStart(4, '0')}`;
+      unmarkRecordIdsDeletedLocally([allocatedId]);
+      return allocatedId;
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      // Fall through to collision-safe offline/fallback ID below
+    }
+  }
+
+  // Offline / quota fallback: NEVER emit a bare `0001` that could collide with or
+  // overwrite an existing cloud medical case or locked approved report on reconnect.
   const nextSeq = localMax + 1;
   writeLocalSeqCounter(counterKey, nextSeq);
-  return `${counterKey}-${String(nextSeq).padStart(4, '0')}`;
+  const uniqueSuffix = `${Date.now().toString(36).slice(-3)}${Math.random()
+    .toString(36)
+    .slice(2, 4)}`.toUpperCase();
+  return `${counterKey}-${String(nextSeq).padStart(4, '0')}-${uniqueSuffix}`;
 }
 
 const MONTHLY_ARCHIVE_PURGE_LOGS_KEY = 'pullman_hse_monthly_archive_purge_logs';

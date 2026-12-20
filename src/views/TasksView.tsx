@@ -50,7 +50,6 @@ import {
   type ShiftAttendanceRecord,
   type ShiftType,
   type UserAccount,
-  isSupervisorTier,
 } from '../types';
 import { isPresentEntry } from '../utils/attendanceHelpers';
 import {
@@ -71,6 +70,8 @@ import {
 import {
   canUnlockApprovedRecord,
   getOperationalStaffUsers,
+  hasSupervisorRole,
+  isExclusiveSafetyManager,
   isQaTestAccount,
   isSafetyManagerAccount,
   isSupportAccount,
@@ -346,7 +347,8 @@ export function TasksView({
   onAdminDeleteTask,
 }: TasksViewProps) {
   const isManager = isSystemAdmin(user);
-  const isSupervisor = isSupervisorTier(user.role);
+  const isExclusiveManager = isExclusiveSafetyManager(user);
+  const isSupervisor = hasSupervisorRole(user);
   const isQaTester = isQaTestAccount(user);
   const canAssign = isManager || isSupervisor || user.role === 'safety_monitor';
   const canEditAutoTaskConfig = isManager || isTechSupport(user);
@@ -1005,14 +1007,21 @@ export function TasksView({
   const isAssigned = (tk: HseTask) => isTaskAssignedToUser(tk, user);
 
   const myTasksCount = tasks.filter(isAssigned).length;
-  const roleScopedTasks = activeTab === 'my' ? tasks.filter(isAssigned) : tasks;
+  const roleScopedTasks = [...(activeTab === 'my' ? tasks.filter(isAssigned) : tasks)].sort(
+    (a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    }
+  );
 
   const filtered = roleScopedTasks.filter((tk) => {
     if (statusFilter === 'open_pending') {
       if (
         tk.status !== 'open' &&
         tk.status !== 'completed_by_staff' &&
-        tk.status !== 'pending_supervisor'
+        tk.status !== 'pending_supervisor' &&
+        tk.status !== 'pending_manager'
       ) {
         return false;
       }
@@ -1027,7 +1036,16 @@ export function TasksView({
     } else if (statusFilter === 'pending_supervisor') {
       if (
         tk.status !== 'pending_supervisor' &&
-        tk.status !== 'completed_by_staff'
+        tk.status !== 'completed_by_staff' &&
+        tk.status !== 'pending_manager'
+      ) {
+        return false;
+      }
+    } else if (statusFilter === 'approved_by_supervisor') {
+      if (
+        tk.status !== 'approved' &&
+        tk.status !== 'approved_by_supervisor' &&
+        !tk.managerApprovedAt
       ) {
         return false;
       }
@@ -2242,8 +2260,8 @@ export function TasksView({
                       : 'All'
                     : stKey === 'open_pending'
                       ? lang === 'ar'
-                        ? `متأخرة / مفتوحة (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor').length})`
-                        : `Open & Pending (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor').length})`
+                        ? `متأخرة / مفتوحة (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor' || tItem.status === 'pending_manager').length})`
+                        : `Open & Pending (${roleScopedTasks.filter((tItem) => tItem.status === 'open' || tItem.status === 'completed_by_staff' || tItem.status === 'pending_supervisor' || tItem.status === 'pending_manager').length})`
                       : stKey === 'open'
                         ? lang === 'ar'
                           ? 'مفتوحة'
@@ -2253,8 +2271,8 @@ export function TasksView({
                             ? 'بانتظار الاعتماد'
                             : 'Awaiting Approval'
                           : lang === 'ar'
-                            ? 'مؤكدة'
-                            : 'Confirmed'}
+                            ? 'معتمدة'
+                            : 'Approved'}
                 </button>
               ))}
             </div>
@@ -2270,7 +2288,12 @@ export function TasksView({
             {filtered.map((tk) => {
               const isTaskLocked =
                 tk.status === 'approved' ||
-                tk.status === 'approved_by_supervisor';
+                Boolean(tk.managerApprovedAt) ||
+                Boolean(tk.locked);
+              const isAwaitingManagerStage =
+                (tk.status === 'pending_manager' ||
+                  tk.status === 'approved_by_supervisor') &&
+                !isTaskLocked;
               const isAssignedToUser = isTaskAssignedToUser(tk, user);
               const userConfirmed = hasUserConfirmedTask(tk, user, users);
               const confirmationProgress = getTaskConfirmationProgress(tk, users);
@@ -2284,18 +2307,25 @@ export function TasksView({
 
               const canAssigneeSubmitExecution =
                 !isTaskLocked &&
+                !isAwaitingManagerStage &&
                 isAssignedToUser &&
                 !userConfirmed &&
                 !isQaSupervisorView;
               const isAwaitingOthersAfterMyConfirmation =
-                !isTaskLocked && isAssignedToUser && userConfirmed;
+                !isTaskLocked &&
+                !isAwaitingManagerStage &&
+                isAssignedToUser &&
+                userConfirmed;
               const isAwaitingAssigneeExecution =
                 tk.status === 'open' &&
                 (!isAssignedToUser || isQaSupervisorView) &&
                 (isManager || isSupervisor) &&
                 !confirmationProgress.allConfirmed;
               const canReviewerApproveAnytime =
-                !isTaskLocked && (isManager || isSupervisor);
+                !isTaskLocked &&
+                (isAwaitingManagerStage
+                  ? isExclusiveManager
+                  : isExclusiveManager || isSupervisor);
               const hasMissingEmployeeConfirmation =
                 confirmationProgress.total > 0 &&
                 !confirmationProgress.allConfirmed;
@@ -2309,6 +2339,7 @@ export function TasksView({
                   (isManager || isSupervisor) &&
                   (tk.status === 'completed_by_staff' ||
                     tk.status === 'pending_supervisor' ||
+                    isAwaitingManagerStage ||
                     confirmationProgress.hasAnyConfirmed)) ||
                 canReopenLockedForEmployeeConfirmation;
 
@@ -2569,9 +2600,13 @@ export function TasksView({
                         >
                           <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
                           <span>
-                            {lang === 'ar'
-                              ? 'اعتماد وإغلاق المهمة'
-                              : 'Approve & Close Task'}
+                            {isExclusiveManager
+                              ? lang === 'ar'
+                                ? 'اعتماد وختم نهائي وإغلاق المهمة'
+                                : 'Final Approve & Close Task'
+                              : lang === 'ar'
+                                ? 'اعتماد وإغلاق المهمة'
+                                : 'Approve & Close Task'}
                           </span>
                         </button>
                       )}
@@ -3189,7 +3224,8 @@ export function TasksView({
               {(() => {
                 const viewingLocked =
                   viewingTask.status === 'approved' ||
-                  viewingTask.status === 'approved_by_supervisor';
+                  Boolean(viewingTask.managerApprovedAt) ||
+                  Boolean(viewingTask.locked);
                 const viewingProgress = getTaskConfirmationProgress(
                   viewingTask,
                   users
@@ -3202,6 +3238,8 @@ export function TasksView({
                   ((!viewingLocked &&
                     (viewingTask.status === 'completed_by_staff' ||
                       viewingTask.status === 'pending_supervisor' ||
+                      viewingTask.status === 'pending_manager' ||
+                      viewingTask.status === 'approved_by_supervisor' ||
                       viewingProgress.hasAnyConfirmed)) ||
                     (viewingLocked &&
                       (viewingMissingEmp || canUnlockApprovedRecord(user))));

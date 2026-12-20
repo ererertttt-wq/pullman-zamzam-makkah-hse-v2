@@ -14,6 +14,7 @@ import {
   Eye,
   FilePlus2,
   Flame,
+  Loader2,
   Lock,
   MapPin,
   Pencil,
@@ -308,6 +309,8 @@ export function FieldReportsView({
     useState<HseReport | null>(null);
   const [cardPreviewIsUnsaved, setCardPreviewIsUnsaved] = useState(false);
   const [savingPreviewPng, setSavingPreviewPng] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   const activeTypeMeta =
     reportTypes.find((t) => t.key === reportType) || reportTypes[0];
@@ -1542,6 +1545,7 @@ export function FieldReportsView({
 
   const handleSubmit = async (ev: FormEvent) => {
     ev.preventDefault();
+    if (submittingRef.current) return;
     setFormError(null);
 
     if (isFirstAidComprehensiveLocationMode) {
@@ -1640,47 +1644,54 @@ export function FieldReportsView({
       automatedDispatchSentAt: nowIso,
     };
 
-    const persistedReport = await onSubmitReport(submittedPayload);
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    try {
+      const persistedReport = await onSubmitReport(submittedPayload);
 
-    setLastSubmittedTitle(autoReportPreview.title);
-    setLastSubmittedSnapshot(
-      persistedReport || {
-        id: computeNextSequentialPreviewId(submittedPayload.category),
-        category: submittedPayload.category,
-        floor: submittedPayload.floor,
-        locationZone: submittedPayload.locationZone,
-        area: submittedPayload.area,
-        severity: submittedPayload.severity,
-        title: submittedPayload.title,
-        notes: submittedPayload.notes,
-        photos: submittedPayload.photos,
-        status: 'pending_supervisor',
-        createdAt: nowIso,
-        createdById: user.id,
-        createdByName: issuerNameAr,
-        supervisorNotes: '',
-        reviewedByName: '',
-        reviewedAt: '',
-        managerNotified: false,
-        managerNotifiedAt: '',
-        workflowTrack: submittedPayload.workflowTrack,
-        locationType: submittedPayload.locationType,
-        fireComponent: submittedPayload.fireComponent,
-        fireComponentOther: submittedPayload.fireComponentOther,
-        reportReceiver: submittedPayload.reportReceiver,
-        executingParty: submittedPayload.executingParty,
-        actionStatus: submittedPayload.actionStatus,
-        deliveryChannel: 'not_sent',
-        automatedDispatchMessage: dispatchMessage,
-        automatedDispatchSentAt: nowIso,
-      }
-    );
-    setOptionalExtraNote('');
-    setShowOptionalExtraNote(false);
-    setAttachedPhotos([]);
-    setRoomNumber('');
-    setCustomDepartment('');
-    setCustomFacility('');
+      setLastSubmittedTitle(autoReportPreview.title);
+      setLastSubmittedSnapshot(
+        persistedReport || {
+          id: computeNextSequentialPreviewId(submittedPayload.category),
+          category: submittedPayload.category,
+          floor: submittedPayload.floor,
+          locationZone: submittedPayload.locationZone,
+          area: submittedPayload.area,
+          severity: submittedPayload.severity,
+          title: submittedPayload.title,
+          notes: submittedPayload.notes,
+          photos: submittedPayload.photos,
+          status: 'pending_supervisor',
+          createdAt: nowIso,
+          createdById: user.id,
+          createdByName: issuerNameAr,
+          supervisorNotes: '',
+          reviewedByName: '',
+          reviewedAt: '',
+          managerNotified: false,
+          managerNotifiedAt: '',
+          workflowTrack: submittedPayload.workflowTrack,
+          locationType: submittedPayload.locationType,
+          fireComponent: submittedPayload.fireComponent,
+          fireComponentOther: submittedPayload.fireComponentOther,
+          reportReceiver: submittedPayload.reportReceiver,
+          executingParty: submittedPayload.executingParty,
+          actionStatus: submittedPayload.actionStatus,
+          deliveryChannel: 'not_sent',
+          automatedDispatchMessage: dispatchMessage,
+          automatedDispatchSentAt: nowIso,
+        }
+      );
+      setOptionalExtraNote('');
+      setShowOptionalExtraNote(false);
+      setAttachedPhotos([]);
+      setRoomNumber('');
+      setCustomDepartment('');
+      setCustomFacility('');
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   // Resolve real persisted report if present in Firestore-synced list
@@ -4070,10 +4081,19 @@ export function FieldReportsView({
 
           <button
             type="submit"
-            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white font-extrabold text-xs sm:text-sm shadow-xs cursor-pointer"
+            disabled={isSubmitting}
+            className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white font-extrabold text-xs sm:text-sm shadow-xs cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            <Send className="w-4 h-4 text-[#4ADE80]" />
-            <span>حفظ وإرسال البلاغ الميداني</span>
+            {isSubmitting ? (
+              <Loader2 className="w-4 h-4 text-[#4ADE80] animate-spin" />
+            ) : (
+              <Send className="w-4 h-4 text-[#4ADE80]" />
+            )}
+            <span>
+              {isSubmitting
+                ? 'جاري الحفظ والإرسال...'
+                : 'حفظ وإرسال البلاغ الميداني'}
+            </span>
           </button>
         </div>
       </form>

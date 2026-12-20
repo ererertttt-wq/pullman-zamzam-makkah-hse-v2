@@ -21,8 +21,10 @@ import type {
   SupervisorDailyReport,
   UserAccount,
 } from '../types';
-import { getTaskConfirmationProgress } from '../utils/taskConfirmations';
-import { isDailyReportPendingSupervisorReview } from './SupervisorDailyReportView';
+import {
+  getSupervisorPendingReviewSummary,
+  requiresManagerFinalSeal,
+} from '../utils/supervisorReview';
 
 interface SupervisorReviewViewProps {
   lang: Language;
@@ -95,19 +97,17 @@ export function SupervisorReviewView({
     Record<string, OfficialApprovalStamp | null>
   >({});
 
-  const pendingReports = reports.filter(
-    (r) => r.status === 'pending_supervisor'
-  );
-  const pendingTasks = tasks.filter(
-    (tk) =>
-      tk.status === 'pending_supervisor' ||
-      tk.status === 'completed_by_staff' ||
-      (tk.status === 'open' &&
-        getTaskConfirmationProgress(tk, users).hasAnyConfirmed)
-  );
-  const pendingDailyReports = dailyReports.filter(
-    isDailyReportPendingSupervisorReview
-  );
+  const {
+    pendingReports,
+    pendingTasks,
+    pendingDailyReports,
+    totalPendingCount,
+  } = getSupervisorPendingReviewSummary({
+    reports,
+    tasks,
+    dailyReports,
+    users,
+  });
 
   return (
     <div className="space-y-6">
@@ -117,15 +117,20 @@ export function SupervisorReviewView({
             ? 'الاعتماد الميداني والختم الإلكتروني · مشرف السلامة'
             : 'Field Verification & Official Digital Stamp · Safety Supervisor'}
         </p>
-        <h2 className="text-xl sm:text-2xl font-extrabold text-white mt-1">
-          {lang === 'ar'
-            ? 'مراجعة وتأكيد المشرف'
-            : 'Supervisor Review & Confirmation'}
+        <h2 className="text-xl sm:text-2xl font-extrabold text-white mt-1 flex flex-wrap items-center gap-2">
+          <span>
+            {lang === 'ar'
+              ? 'مراجعة وتأكيد المشرف'
+              : 'Supervisor Review & Confirmation'}
+          </span>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#4ADE80]/20 text-[#4ADE80] text-sm font-mono-tabular">
+            {totalPendingCount}
+          </span>
         </h2>
         <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed mt-1 max-w-2xl">
           {lang === 'ar'
-            ? 'عند تأكيد المشرف على التقرير أو التقرير اليومي الموحد بالختم الإلكتروني الرسمي، يتم تصعيده وإشعار مدير السلامة تلقائياً للاعتماد النهائي.'
-            : 'Confirming a report or Daily HSE Report with your Official Digital Stamp escalates it to the Safety Manager for final sign-off.'}
+            ? 'البلاغات الروتينية تُعتمد مباشرة بتدوين اسم ورقم الموظف والمشرف دون تصعيد، أما بلاغات الطوارئ والاحتجاز فتُختم من المشرف وتُرفع للختم النهائي لمدير السلامة.'
+            : 'Routine reports are approved directly with Officer & Supervisor name/ID without escalation, while emergency & entrapment reports escalate for the Safety Manager final seal.'}
         </p>
       </section>
 
@@ -397,6 +402,11 @@ export function SupervisorReviewView({
             {pendingReports.map((r) => {
               const noteValue = reportNotesMap[r.id] || '';
               const stampValue = reportStampMap[r.id] || null;
+              const isEmergencyTrack = requiresManagerFinalSeal(r);
+              const employeeAccount = users.find((u) => u.id === r.createdById);
+              const employeeBadgeId =
+                r.createdByLoginId || employeeAccount?.loginId || r.createdById;
+              const supervisorBadgeId = currentUser?.loginId || currentUser?.id || '';
               const preparerStamp =
                 r.preparerStamp ||
                 synthesizeLegacyStamp({
@@ -415,6 +425,22 @@ export function SupervisorReviewView({
                         {r.id}
                       </span>
                       <span aria-hidden="true">·</span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[11px] font-extrabold ${
+                          isEmergencyTrack
+                            ? 'bg-rose-50 text-rose-800 border-rose-200'
+                            : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        }`}
+                      >
+                        {isEmergencyTrack
+                          ? lang === 'ar'
+                            ? 'مسار طوارئ / احتجاز · يُرفع لختم مدير السلامة'
+                            : 'Emergency / Entrapment · Escalates to Manager Seal'
+                          : lang === 'ar'
+                            ? 'بلاغ روتيني · اعتماد مباشر دون تصعيد'
+                            : 'Routine · Direct Supervisor Approval'}
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <span className="font-bold text-slate-800">
                         {lang === 'ar' ? `الطابق ${r.floor}` : `Floor ${r.floor}`}
                       </span>
@@ -430,10 +456,28 @@ export function SupervisorReviewView({
                       <SeverityIndicator level={r.severity} lang={lang} />
                       <span aria-hidden="true">·</span>
                       <StatusIndicator status={r.status} lang={lang} />
+                      {r.actionStatus === 'resolved' && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEFBF2] text-[#166534] border border-[#BBF7D0] text-[11px] font-extrabold">
+                            <Check className="w-3 h-3 shrink-0" />
+                            <span>
+                              {lang === 'ar'
+                                ? 'تم الإصلاح ميدانياً'
+                                : 'Resolved in Field'}
+                            </span>
+                          </span>
+                        </>
+                      )}
                     </div>
                     <span>
-                      {lang === 'ar' ? 'المُعد: ' : 'Officer: '}
+                      {lang === 'ar' ? 'الموظف: ' : 'Officer: '}
                       <strong className="text-slate-900">{r.createdByName}</strong>
+                      {employeeBadgeId && (
+                        <span className="font-mono-tabular text-[11px] font-bold text-[#3B443B] ms-1">
+                          (#{employeeBadgeId})
+                        </span>
+                      )}
                     </span>
                   </div>
 
@@ -450,12 +494,31 @@ export function SupervisorReviewView({
                     {r.notes}
                   </p>
 
+                  {!isEmergencyTrack && (
+                    <div className="rounded-xl bg-[#F4F8F5] border border-[#CBE2D1] px-3.5 py-2.5 text-xs text-[#1F4D2F] flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold">
+                        {lang === 'ar'
+                          ? 'اعتماد روتيني مباشر (بدون تصعيد لمدير السلامة): سيتم تدوين بيانات الموظف والمشرف رسمياً'
+                          : 'Direct Routine Approval (No Escalation): Officer & Supervisor details will be recorded'}
+                      </span>
+                      <span className="font-mono-tabular font-bold text-[11px]">
+                        {lang === 'ar'
+                          ? `الموظف: ${r.createdByName} (#${employeeBadgeId}) · المشرف: ${currentUser?.name || 'المشرف'} (#${supervisorBadgeId})`
+                          : `Officer: ${r.createdByName} (#${employeeBadgeId}) · Supervisor: ${currentUser?.name || 'Supervisor'} (#${supervisorBadgeId})`}
+                      </span>
+                    </div>
+                  )}
+
                   <div className="pt-3 border-t border-slate-100 space-y-3">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1.5">
                         {lang === 'ar'
-                          ? 'ملاحظة وتأكيد المشرف:'
-                          : 'Supervisor Confirmation Note:'}
+                          ? isEmergencyTrack
+                            ? 'ملاحظة وتأكيد المشرف قبل الرفع لمدير السلامة:'
+                            : 'ملاحظة المشرف للاعتماد المباشر (اختياري):'
+                          : isEmergencyTrack
+                            ? 'Supervisor Confirmation Note (before escalating to Manager):'
+                            : 'Supervisor Direct Approval Note (optional):'}
                       </label>
                       <input
                         type="text"
@@ -469,8 +532,12 @@ export function SupervisorReviewView({
                         className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
                         placeholder={
                           lang === 'ar'
-                            ? 'اكتب ملاحظة التأكيد قبل إشعار مدير السلامة...'
-                            : 'Enter confirmation note before notifying Safety Manager...'
+                            ? isEmergencyTrack
+                              ? 'اكتب ملاحظة التأكيد قبل الرفع لختم مدير السلامة...'
+                              : 'اكتب ملاحظة الاعتماد المباشر للبلاغ الروتيني (اختياري)...'
+                            : isEmergencyTrack
+                              ? 'Enter confirmation note before escalating to Safety Manager...'
+                              : 'Enter direct approval note for routine report (optional)...'
                         }
                       />
                     </div>
@@ -483,18 +550,20 @@ export function SupervisorReviewView({
                       />
                     )}
 
-                    <OfficialDigitalStampControl
-                      user={currentUser}
-                      variant="supervisor"
-                      value={stampValue}
-                      onChange={(st) =>
-                        setReportStampMap((prev) => ({
-                          ...prev,
-                          [r.id]: st,
-                        }))
-                      }
-                      lang={lang}
-                    />
+                    {isEmergencyTrack && (
+                      <OfficialDigitalStampControl
+                        user={currentUser}
+                        variant="supervisor"
+                        value={stampValue}
+                        onChange={(st) =>
+                          setReportStampMap((prev) => ({
+                            ...prev,
+                            [r.id]: st,
+                          }))
+                        }
+                        lang={lang}
+                      />
+                    )}
 
                     <div className="flex flex-wrap justify-end gap-2">
                       <button
@@ -524,13 +593,21 @@ export function SupervisorReviewView({
                           );
                           setReportStampMap((prev) => ({ ...prev, [r.id]: null }));
                         }}
-                        className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs sm:text-sm shadow-xs cursor-pointer"
+                        className={`inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl text-white font-extrabold text-xs sm:text-sm shadow-xs cursor-pointer ${
+                          isEmergencyTrack
+                            ? 'bg-[#3B443B] hover:bg-[#2E362E]'
+                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
                       >
                         <Check className="w-4 h-4" />
                         <span>
-                          {lang === 'ar'
-                            ? 'تأكيد وختم وإشعار مدير السلامة'
-                            : 'Stamp, Confirm & Notify Manager'}
+                          {isEmergencyTrack
+                            ? lang === 'ar'
+                              ? 'تأكيد وختم ورفع لختم مدير السلامة'
+                              : 'Stamp & Escalate to Manager Seal'
+                            : lang === 'ar'
+                              ? 'اعتماد مباشر (تدوين اسم ورقم الموظف والمشرف)'
+                              : 'Direct Approve (Record Officer & Supervisor ID)'}
                         </span>
                       </button>
 
@@ -673,7 +750,9 @@ export function SupervisorReviewView({
                     >
                       <Check className="w-4 h-4" />
                       <span>
-                        {lang === 'ar' ? 'تأكيد إنجاز المهمة' : 'Confirm Task'}
+                        {lang === 'ar'
+                          ? 'اعتماد وإغلاق المهمة'
+                          : 'Approve & Close Task'}
                       </span>
                     </button>
                     <SuperAdminRecordActions

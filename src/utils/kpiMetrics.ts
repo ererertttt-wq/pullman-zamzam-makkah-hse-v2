@@ -13,7 +13,6 @@ import type {
   WorkflowStatus,
 } from '../types';
 import { isOffOrLeaveEntry, isPresentEntry } from './attendanceHelpers';
-import { hasUserConfirmedTask } from './taskConfirmations';
 import { getMakkahDateParts } from './makkahTime';
 
 export type KpiScopeFilter = 'all' | '7d' | '30d' | 'high_risk';
@@ -118,6 +117,17 @@ export interface KpiSummary {
   zones: HotelZoneKpi[];
   shifts: ShiftKpiSummary[];
   employees: EmployeeKpiRow[];
+  monthlyResetMeta: MonthlyKpiResetMeta;
+}
+
+export interface MonthlyKpiResetMeta {
+  activeMonthKey: string;
+  selectedMonthKey: string;
+  isCurrentCycle: boolean;
+  daysRemainingInMonth: number;
+  nextResetDateStr: string;
+  activeMonthLabelAr: string;
+  activeMonthLabelEn: string;
 }
 
 const ZONE_DEFINITIONS: Array<{
@@ -314,22 +324,112 @@ const GREGORIAN_MONTHS_EN = [
   'December',
 ];
 
-export function getCurrentMonthKey(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  return `${y}-${m}`;
+export function getCurrentMonthKey(now: Date = new Date()): string {
+  const parts = getMakkahDateParts(now);
+  return `${parts.year}-${parts.month}`;
 }
 
 export function extractMonthKey(dateOrIso?: string): string {
   if (!dateOrIso) return '';
-  const match = /^(\d{4})-(\d{2})/.exec(dateOrIso.trim());
-  if (match) return `${match[1]}-${match[2]}`;
-  const parsed = new Date(dateOrIso);
-  if (!Number.isNaN(parsed.getTime())) {
-    return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}`;
+  const trimmed = dateOrIso.trim();
+  if (/^\d{4}-\d{2}(-\d{2})?$/.test(trimmed)) {
+    return trimmed.slice(0, 7);
   }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const parts = getMakkahDateParts(parsed);
+    return `${parts.year}-${parts.month}`;
+  }
+  const match = /^(\d{4})-(\d{2})/.exec(trimmed);
+  if (match) return `${match[1]}-${match[2]}`;
   return '';
+}
+
+/**
+ * Returns the canonical approval timestamp ISO for an approved report.
+ * Returns empty string if the report is NOT yet approved.
+ */
+export function getReportApprovalDateIso(report?: HseReport | null): string {
+  if (!report || report.status === 'cancelled' || Boolean(report.cancelledAt)) {
+    return '';
+  }
+  const isApproved =
+    report.status === 'approved' ||
+    Boolean(report.approvedAt) ||
+    Boolean(report.managerApprovedAt);
+  if (!isApproved) return '';
+  return (
+    report.approvedAt ||
+    report.managerApprovedAt ||
+    report.reviewedAt ||
+    report.updatedAt ||
+    report.createdAt ||
+    ''
+  );
+}
+
+/**
+ * Returns the canonical approval timestamp ISO for an approved field task.
+ * Anchors immediately to the Supervisor's approval timestamp so monthly KPIs
+ * reflect supervisor-approved tasks right away and reset cleanly each month.
+ * Returns empty string if the task is NOT yet approved.
+ */
+export function getTaskApprovalDateIso(task?: HseTask | null): string {
+  if (
+    !task ||
+    task.status === 'cancelled' ||
+    task.status === 'open' ||
+    task.status === 'returned' ||
+    task.status === 'completed_by_staff' ||
+    task.status === 'pending_supervisor'
+  ) {
+    return '';
+  }
+  const isApproved =
+    task.status === 'approved' ||
+    task.status === 'approved_by_supervisor' ||
+    Boolean(task.approvedAt) ||
+    Boolean(task.reviewedAt) ||
+    Boolean(task.managerApprovedAt);
+  if (!isApproved) return '';
+  return (
+    task.approvedAt ||
+    task.reviewedAt ||
+    task.supervisorStamp?.isoTimestamp ||
+    task.managerApprovedAt ||
+    task.updatedAt ||
+    task.createdAt ||
+    ''
+  );
+}
+
+/**
+ * Computes metadata for the automatic monthly KPI cycle (resets at 00:00 on the 1st of every Gregorian month in Makkah time).
+ */
+export function getMonthlyKpiResetMeta(
+  selectedMonth?: string,
+  now: Date = new Date()
+): MonthlyKpiResetMeta {
+  const parts = getMakkahDateParts(now);
+  const yearNum = Number.parseInt(parts.year, 10);
+  const monthNum = Number.parseInt(parts.month, 10); // 1..12
+  const dayNum = Number.parseInt(parts.day, 10);
+  const activeMonthKey = `${parts.year}-${parts.month}`;
+  const daysInMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+  const daysRemainingInMonth = Math.max(0, daysInMonth - dayNum);
+  const nextYear = monthNum === 12 ? yearNum + 1 : yearNum;
+  const nextMonth = monthNum === 12 ? 1 : monthNum + 1;
+  const nextResetDateStr = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`;
+
+  return {
+    activeMonthKey,
+    selectedMonthKey: selectedMonth || activeMonthKey,
+    isCurrentCycle: !selectedMonth || selectedMonth === activeMonthKey,
+    daysRemainingInMonth,
+    nextResetDateStr,
+    activeMonthLabelAr: formatMonthLabel(activeMonthKey, 'ar'),
+    activeMonthLabelEn: formatMonthLabel(activeMonthKey, 'en'),
+  };
 }
 
 export function formatMonthLabel(monthKey: string, lang: Language): string {
@@ -356,20 +456,28 @@ export function collectAvailableMonths(
 ): Array<{ monthKey: string; count: number }> {
   const counts = new Map<string, number>();
 
-  // Always seed current month + previous 11 Gregorian months so monthly archive is always browsable
-  const now = new Date();
+  // Always seed current Makkah month + previous 11 Gregorian months so monthly archive is always browsable
+  const parts = getMakkahDateParts(new Date());
+  const baseYear = Number.parseInt(parts.year, 10);
+  const baseMonthIdx = Number.parseInt(parts.month, 10) - 1;
   for (let offset = 0; offset < 12; offset += 1) {
-    const d = new Date(now.getFullYear(), now.getMonth() - offset, 1);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const d = new Date(Date.UTC(baseYear, baseMonthIdx - offset, 1));
+    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     if (!counts.has(key)) counts.set(key, 0);
   }
 
   for (const r of reports) {
-    const key = extractMonthKey(r.createdAt);
+    if (r.status === 'cancelled' || Boolean(r.cancelledAt)) continue;
+    const approvalKey = extractMonthKey(getReportApprovalDateIso(r));
+    const createdKey = extractMonthKey(r.createdAt);
+    const key = approvalKey || createdKey;
     if (key) counts.set(key, (counts.get(key) || 0) + 1);
   }
   for (const tk of tasks) {
-    const key = extractMonthKey(tk.createdAt);
+    if (tk.status === 'cancelled') continue;
+    const approvalKey = extractMonthKey(getTaskApprovalDateIso(tk));
+    const createdKey = extractMonthKey(tk.createdAt);
+    const key = approvalKey || createdKey;
     if (key) counts.set(key, (counts.get(key) || 0) + 1);
   }
   for (const mc of medicalCases) {
@@ -446,28 +554,72 @@ export function computeKpiSummary(params: {
 
   const isMonthFiltered = Boolean(selectedMonth && selectedMonth !== 'all');
   const cutoffMs = isMonthFiltered ? null : getScopeCutoffMs(scope);
+  const monthlyResetMeta = getMonthlyKpiResetMeta(selectedMonth);
+
+  // Reports filtered by APPROVAL DATE when approved (so monthly KPI achievement strictly tracks report approval date and resets automatically every month)
+  const matchesReportPeriodByApproval = (r: HseReport): boolean => {
+    if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
+    if (scope === 'high_risk' && r.severity !== 'high') return false;
+    const approvalIso = getReportApprovalDateIso(r);
+    if (!approvalIso) return false;
+    if (isMonthFiltered) {
+      return extractMonthKey(approvalIso) === selectedMonth;
+    }
+    if (cutoffMs !== null) {
+      const ts = Date.parse(approvalIso);
+      if (Number.isFinite(ts) && ts < cutoffMs) return false;
+    }
+    return true;
+  };
+
+  const approvedByDateReports = reports.filter(matchesReportPeriodByApproval);
+  const approvedByDateIdSet = new Set(approvedByDateReports.map((r) => r.id));
 
   const filteredReports = reports.filter((r) => {
     if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
-    if (isMonthFiltered && extractMonthKey(r.createdAt) !== selectedMonth) {
-      return false;
-    }
     if (scope === 'high_risk' && r.severity !== 'high') return false;
+    // If approved, anchor strictly to approval date so cross-month approvals count in the month they were approved!
+    const approvalIso = getReportApprovalDateIso(r);
+    const effectiveDateIso = approvalIso || r.createdAt;
+    if (isMonthFiltered) {
+      return extractMonthKey(effectiveDateIso) === selectedMonth;
+    }
     if (cutoffMs !== null) {
-      const ts = Date.parse(r.createdAt);
+      const ts = Date.parse(effectiveDateIso);
       if (Number.isFinite(ts) && ts < cutoffMs) return false;
     }
     return true;
   });
 
+  // Tasks filtered by SUPERVISOR APPROVAL DATE when approved (so monthly KPI achievement tracks task approval date immediately and resets automatically every month)
+  const matchesTaskPeriodByApproval = (tk: HseTask): boolean => {
+    if (tk.status === 'cancelled') return false;
+    if (scope === 'high_risk' && tk.priority !== 'high') return false;
+    const approvalIso = getTaskApprovalDateIso(tk);
+    if (!approvalIso) return false;
+    if (isMonthFiltered) {
+      return extractMonthKey(approvalIso) === selectedMonth;
+    }
+    if (cutoffMs !== null) {
+      const ts = Date.parse(approvalIso);
+      if (Number.isFinite(ts) && ts < cutoffMs) return false;
+    }
+    return true;
+  };
+
+  const approvedByDateTasks = tasks.filter(matchesTaskPeriodByApproval);
+  const approvedByDateTaskIdSet = new Set(approvedByDateTasks.map((tk) => tk.id));
+
   const filteredTasks = tasks.filter((tk) => {
     if (tk.status === 'cancelled') return false;
-    if (isMonthFiltered && extractMonthKey(tk.createdAt) !== selectedMonth) {
-      return false;
-    }
     if (scope === 'high_risk' && tk.priority !== 'high') return false;
+    const approvalIso = getTaskApprovalDateIso(tk);
+    const effectiveDateIso = approvalIso || tk.createdAt;
+    if (isMonthFiltered) {
+      return extractMonthKey(effectiveDateIso) === selectedMonth;
+    }
     if (cutoffMs !== null) {
-      const ts = Date.parse(tk.createdAt);
+      const ts = Date.parse(effectiveDateIso);
       if (Number.isFinite(ts) && ts < cutoffMs) return false;
     }
     return true;
@@ -801,15 +953,14 @@ export function computeKpiSummary(params: {
         (r) => r.createdById === member.id
       );
       const approvedMemberReports = memberReports.filter((r) =>
-        isClosedWorkflowStatus(r.status)
+        approvedByDateIdSet.has(r.id)
       ).length;
 
       const memberTasks = filteredTasks.filter((tk) =>
         isTaskAssignedToUser(tk, member)
       );
-      const memberCompletedTasks = memberTasks.filter(
-        (tk) =>
-          isClosedWorkflowStatus(tk.status) || hasUserConfirmedTask(tk, member)
+      const memberCompletedTasks = memberTasks.filter((tk) =>
+        approvedByDateTaskIdSet.has(tk.id)
       ).length;
       const memberPendingReviewTasks = memberTasks.filter(
         (tk) =>
@@ -820,13 +971,26 @@ export function computeKpiSummary(params: {
 
       const reportReviews = filteredReports.filter(
         (r) =>
-          r.reviewedByName &&
-          nameAliases.has(r.reviewedByName.trim().toLowerCase())
+          (r.reviewedById === member.id ||
+            (r.reviewedByName &&
+              nameAliases.has(r.reviewedByName.trim().toLowerCase()))) &&
+          (!isMonthFiltered ||
+            extractMonthKey(r.reviewedAt || r.approvedAt || r.createdAt) ===
+              selectedMonth)
       ).length;
       const taskReviews = filteredTasks.filter(
         (tk) =>
-          tk.reviewedByName &&
-          nameAliases.has(tk.reviewedByName.trim().toLowerCase())
+          (tk.reviewedById === member.id ||
+            (tk.reviewedByLoginId && tk.reviewedByLoginId === member.loginId) ||
+            (tk.supervisorStamp?.approverId &&
+              (tk.supervisorStamp.approverId === member.id ||
+                tk.supervisorStamp.approverId === member.loginId)) ||
+            (tk.reviewedByName &&
+              nameAliases.has(tk.reviewedByName.trim().toLowerCase()))) &&
+          (!isMonthFiltered ||
+            extractMonthKey(
+              tk.reviewedAt || tk.approvedAt || tk.updatedAt || tk.createdAt
+            ) === selectedMonth)
       ).length;
       const reviewsCompletedCount = reportReviews + taskReviews;
 
@@ -943,5 +1107,6 @@ export function computeKpiSummary(params: {
     zones,
     shifts,
     employees,
+    monthlyResetMeta,
   };
 }

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Calendar,
@@ -175,11 +175,33 @@ export function KpiView({
   onToast,
 }: KpiViewProps) {
   const isAr = lang === 'ar';
-  const currentMonthKey = useMemo(() => getCurrentMonthKey(), []);
-  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
+  const [currentMonthKey, setCurrentMonthKey] = useState<string>(() =>
+    getCurrentMonthKey()
+  );
+  const [selectedMonth, setSelectedMonth] = useState<string>(() =>
+    getCurrentMonthKey()
+  );
   const [scope, setScope] = useState<KpiScopeFilter>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | Exclude<UserRole, 'manager'>>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Automatic monthly reset at end of every month (Makkah timezone):
+  // Checks every minute so an open dashboard automatically rolls over to 0 on the 1st of the new month.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const latestMonth = getCurrentMonthKey();
+      setCurrentMonthKey((prevActive) => {
+        if (latestMonth !== prevActive) {
+          setSelectedMonth((prevSel) =>
+            prevSel === prevActive ? latestMonth : prevSel
+          );
+          return latestMonth;
+        }
+        return prevActive;
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const availableMonths = useMemo(
     () =>
@@ -300,9 +322,31 @@ export function KpiView({
             </h2>
             <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
               {isAr
-                ? 'تحليل رسومي احترافي لنسبة امتثال الفندق، إنجاز المهام والبلاغات، تغطية الطوابق الـ 38، وأداء فريق السلامة مع الطباعة والمشاركة الفورية.'
-                : 'Executive visual breakdown of hotel compliance, task/report completion, 38-floor coverage, and staff productivity with instant PDF print & sharing.'}
+                ? 'تحليل رسومي احترافي لنسبة امتثال الفندق، إنجاز الموظفين بناءً على تاريخ اعتماد البلاغات خلال الشهر، تغطية الطوابق الـ 38، مع تصفير العداد تلقائياً بنهاية كل شهر.'
+                : 'Executive visual breakdown of hotel compliance, employee achievement calculated by report approval date within the active month, and automatic end-of-month KPI reset.'}
             </p>
+            <div className="inline-flex flex-wrap items-center gap-2 pt-1">
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#4ADE80]/15 border border-[#4ADE80]/40 text-[#86EFAC] text-[11px] font-extrabold">
+                <Calendar className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>
+                  {isAr
+                    ? `دورة احتساب الإنجاز (تاريخ الاعتماد): ${formatMonthLabel(selectedMonth, 'ar')}`
+                    : `Approval-Date Cycle: ${formatMonthLabel(selectedMonth, 'en')}`}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/10 border border-white/15 text-[#E8F1EA] text-[11px] font-bold">
+                <RotateCcw className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>
+                  {isAr
+                    ? summary.monthlyResetMeta.isCurrentCycle
+                      ? `يتصفّر العداد تلقائياً في ${summary.monthlyResetMeta.nextResetDateStr} (متبقي ${summary.monthlyResetMeta.daysRemainingInMonth} يوم)`
+                      : `عرض أرشيف شهري · الدورة النشطة الحالية: ${summary.monthlyResetMeta.activeMonthLabelAr}`
+                    : summary.monthlyResetMeta.isCurrentCycle
+                      ? `Auto-resets on ${summary.monthlyResetMeta.nextResetDateStr} (${summary.monthlyResetMeta.daysRemainingInMonth}d left)`
+                      : `Archived month view · Active cycle: ${summary.monthlyResetMeta.activeMonthLabelEn}`}
+                </span>
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">

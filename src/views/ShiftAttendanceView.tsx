@@ -58,8 +58,6 @@ import {
   getShiftAttendanceEligibleUsers,
   isExcludedFromShiftAttendance,
   isRecordLockedAfterApproval,
-  isShiftWithoutSupervisor,
-  isUserPresentInShift,
 } from '../utils/permissions';
 import { generateShiftAttendanceCardBlob } from '../utils/pullmanCardEngine';
 import {
@@ -101,7 +99,7 @@ interface ShiftAttendanceViewProps {
   onSubmitShiftAttendance: (
     record: ShiftAttendanceRecord,
     options?: { silent?: boolean }
-  ) => void;
+  ) => void | Promise<void>;
   onDeleteOfficerFromRoster?: (
     date: string,
     shift: ShiftType,
@@ -310,6 +308,7 @@ export function ShiftAttendanceView({
   const activeDraftShiftKeyRef = useRef<string>('');
   const hasUnsavedLocalChangesRef = useRef<boolean>(false);
   const dirtyUserIdsRef = useRef<Set<string>>(new Set());
+  const submittingRosterRef = useRef<boolean>(false);
   const loadedFromArchiveRef = useRef<{
     key: string;
     entries: ShiftAttendanceEntry[];
@@ -662,25 +661,7 @@ export function ShiftAttendanceView({
     null
   );
 
-  // Supervisor-less shift fallback check for the active operational date & selected shift:
-  // Treats the shift as having NO active supervisor whenever every assigned `مشرف سلامة` (`supervisor`)
-  // is marked `راحة` (Rest / day_off), `إجازة` (Leave / official_leave / sick_leave), `غائب` (Absent),
-  // `unmarked`, or has no `حاضر` (Present) record for today.
-  const shiftWithoutSupervisor = useMemo(
-    () => isShiftWithoutSupervisor(entries, users),
-    [entries, users]
-  );
-  const currentUserPresentInShift = useMemo(
-    () => isUserPresentInShift(currentUser, entries),
-    [currentUser, entries]
-  );
   const isSupervisorOrManager = canEditEmployeeShiftSchedule(currentUser);
-  const isOfficerFallbackUnlocked =
-    !isSupervisorOrManager &&
-    shiftWithoutSupervisor &&
-    currentUserPresentInShift &&
-    (!isCurrentRosterLocked || canUnlockRoster);
-
   const canEditDeleteRoster = canEditOrDeleteShiftRosterEntry(
     currentUser,
     activeSavedRecord,
@@ -688,6 +669,8 @@ export function ShiftAttendanceView({
   );
   const isReadOnlyLocked =
     !canEditDeleteRoster || (isCurrentRosterLocked && !canUnlockRoster);
+  const canDeleteOfficerCard =
+    !isReadOnlyLocked && (isSupervisorOrManager || !isEditingArchiveDate);
 
   // Sync isolated draft ONLY when switching shift/date (never overwrite unsaved local edits on background users/snapshot re-renders!)
   useEffect(() => {
@@ -754,7 +737,7 @@ export function ShiftAttendanceView({
   // Safe background snapshot merge: NEVER drops existing cards and NEVER overwrites unsaved local edits!
   useEffect(() => {
     if (!activeSavedRecord) return;
-    if (hasUnsavedLocalChangesRef.current) return;
+    if (hasUnsavedLocalChangesRef.current || submittingRosterRef.current) return;
 
     const shiftKey = `${todayDate}:${selectedShift}`;
     const currentRemoteEntries = (activeSavedRecord.entries || []).filter(
@@ -795,21 +778,29 @@ export function ShiftAttendanceView({
         }
 
         const localCanonical = resolveCanonicalAttendanceStatus(existing);
-        // Only upgrade untouched cards for genuine remote `auto_present` check-ins — never revert to unmarked or drop cards
-        if (remoteCanonical === 'auto_present' && localCanonical !== 'auto_present') {
+        // Never downgrade a locally confirmed card back to `unmarked`
+        if (remoteCanonical === 'unmarked') continue;
+
+        // Sync ANY confirmed remote status (auto_present, manual_present, substitute,
+        // day_off, official_leave, sick_leave, absent) onto untouched cards so saved
+        // rosters arriving after mount or from another device display accurately.
+        const needsSync =
+          localCanonical !== remoteCanonical ||
+          (existing.shiftFrom || '') !== (remote.shiftFrom || '') ||
+          (existing.shiftTo || '') !== (remote.shiftTo || '') ||
+          (existing.reason || '') !== (remote.reason || '') ||
+          (existing.checkInTimeLabel || '') !== (remote.checkInTimeLabel || '') ||
+          (existing.verificationMethod || '') !== (remote.verificationMethod || '');
+
+        if (needsSync) {
           const idx = mutable.findIndex((x) => x.userId === remote.userId);
           if (idx >= 0) {
             mutable[idx] = {
               ...existing,
-              status: 'auto_present',
-              shiftFrom: remote.shiftFrom,
-              shiftTo: remote.shiftTo,
-              checkInAt: remote.checkInAt,
-              checkInTimeLabel: remote.checkInTimeLabel,
-              verificationMethod: 'auto_login',
-              reason: undefined,
-              notes: undefined,
+              ...remote,
+              status: remoteCanonical,
             };
+            nextById.set(remote.userId, mutable[idx]);
             changed = true;
           }
         }
@@ -833,7 +824,23 @@ export function ShiftAttendanceView({
 
       return changed ? mutable : prev;
     });
-  }, [activeSavedRecord, selectedShift, todayDate, users, normalizeEntryForShift]);
+
+    if (
+      !notesTouched &&
+      activeSavedRecord.notes &&
+      !activeSavedRecord.notes.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')
+    ) {
+      setNotes(activeSavedRecord.notes);
+      setNotesTouched(true);
+    }
+  }, [
+    activeSavedRecord,
+    selectedShift,
+    todayDate,
+    users,
+    normalizeEntryForShift,
+    notesTouched,
+  ]);
 
   // Previous shift team importable officers (when today's shift only has auto-login entries so far)
   const importablePrevShiftEntries = useMemo(() => {
@@ -1537,15 +1544,20 @@ export function ShiftAttendanceView({
       managerApprovedBy: activeSavedRecord?.managerApprovedBy,
       managerApprovedById: activeSavedRecord?.managerApprovedById,
       locked: activeSavedRecord?.locked,
+      unlockedById: activeSavedRecord?.unlockedById,
       unlockedByName: activeSavedRecord?.unlockedByName,
       unlockedAt: activeSavedRecord?.unlockedAt,
     };
 
+    if (submittingRosterRef.current) return;
+    submittingRosterRef.current = true;
     hasUnsavedLocalChangesRef.current = false;
     dirtyUserIdsRef.current.clear();
     setEntries(normalizedEntries);
     setMissingReasonUserIds([]);
-    onSubmitShiftAttendance(record);
+    Promise.resolve(onSubmitShiftAttendance(record)).finally(() => {
+      submittingRosterRef.current = false;
+    });
   };
 
   // Historical saved shift attendance records:
@@ -1673,7 +1685,7 @@ export function ShiftAttendanceView({
 
           <div className="flex items-center gap-1.5 shrink-0">
             {renderStatusBadge(canonical, lang)}
-            {!isReadOnlyLocked && (
+            {canDeleteOfficerCard && (
               <button
                 type="button"
                 onClick={() => handleRequestDeleteOfficer(entry)}
@@ -2216,26 +2228,6 @@ export function ShiftAttendanceView({
               <span>{isAr ? 'فتح قفل الكشف للتعديل' : 'Unlock Roster'}</span>
             </button>
           )}
-        </div>
-      )}
-
-      {/* Supervisor-less Shift Fallback Banner (unlocked for on-duty Present Safety Officers) */}
-      {isOfficerFallbackUnlocked && (
-        <div
-          role="status"
-          className="rounded-2xl p-4 bg-[#3B443B] text-white border border-[#4ADE80]/60 shadow-sm flex items-start gap-3"
-        >
-          <div className="w-9 h-9 rounded-xl bg-[#4ADE80]/20 text-[#4ADE80] flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div className="space-y-1 min-w-0">
-            <p className="text-xs sm:text-sm font-black text-[#4ADE80]">
-              المشرف في راحة/إجازة أو غير مناوب — تم تفعيل صلاحية إدارة تحضير الشفت للمناوبين
-            </p>
-            <p className="text-[11px] text-[#D6DFD7] font-semibold leading-relaxed">
-              يمكنك الآن تعديل حالات التحضير (حاضر / راحة / إجازة) ونقل الموظفين بين الورديات (صباحي / مسائي / ليلي) مع توثيق التعديل باسمك، وسيتم قفل صلاحية تعديل الزملاء تلقائياً فور تسجيل حضور أي مشرف سلامة في هذا الشفت.
-            </p>
-          </div>
         </div>
       )}
 

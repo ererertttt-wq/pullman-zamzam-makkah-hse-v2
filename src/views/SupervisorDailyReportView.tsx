@@ -64,6 +64,7 @@ import {
   isRecordLockedAfterApproval,
   isSystemAdmin,
 } from '../utils/permissions';
+import { isDailyReportPendingSupervisorQueue } from '../utils/supervisorReview';
 import { generateDailyReportCardBlob } from '../utils/pullmanCardEngine';
 import {
   detectActiveShift,
@@ -244,17 +245,13 @@ export function isSupervisorReviewedDailyReport(
 export function isDailyReportPendingSupervisorReview(
   rep: SupervisorDailyReport
 ): boolean {
-  const stage = getDailyReportEffectiveStage(rep);
-  if (stage === 'approved' || stage === 'returned' || stage === 'collecting') {
-    return false;
-  }
-  return !isSupervisorReviewedDailyReport(rep);
+  return isDailyReportPendingSupervisorQueue(rep);
 }
 
 export function getDailyReportEffectiveStage(
   rep: SupervisorDailyReport
 ): 'collecting' | 'pending_supervisor' | 'pending_manager' | 'returned' | 'approved' {
-  if (rep.managerApprovedAt || rep.status === 'approved') return 'approved';
+  if (rep.status === 'approved') return 'approved';
   if (rep.status === 'returned') return 'returned';
   if (rep.status === 'pending_manager' || rep.status === 'approved_by_supervisor') {
     return 'pending_manager';

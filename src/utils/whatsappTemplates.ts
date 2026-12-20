@@ -937,13 +937,17 @@ export function buildShiftHandoverWhatsAppText(
     rec.status === 'confirmed'
       ? 'مؤكد ومعتمد'
       : 'بانتظار تأكيد المُستلِم';
+  const mobileAr = getEquipmentCustodyLabel(rec.departmentMobileStatus, 'ar');
+  const radioAr = getEquipmentCustodyLabel(rec.radioDeviceStatus, 'ar');
+  const senderDisplay = `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`;
+  const receiverDisplay = `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`;
 
   return formatRoutineFiveLineWhatsApp({
     typeTitle: 'تسليم العهدة والوردية',
     refId: rec.id,
-    scope: `${shiftAr} — ${rec.date} (${rec.time})`,
-    statusOrParty: `${statusAr} — المُستلِم: ${rec.receiverName}`,
-    staffName: rec.senderName,
+    scope: `${shiftAr} — ${rec.date} (${rec.time}) | العهدة: الجوال (${mobileAr}) · اللاسلكي (${radioAr})`,
+    statusOrParty: `${statusAr} — المُستلِم: ${receiverDisplay}`,
+    staffName: senderDisplay,
   });
 }
 

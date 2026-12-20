@@ -91,6 +91,48 @@ export async function recompressDataUrlSafely(
   });
 }
 
+/**
+ * Downscales a transparent PNG signature safely via Canvas when Firebase Storage is unreachable,
+ * keeping transparency crisp while preventing oversized inline PNG payloads from failing Firestore writes.
+ */
+async function recompressPngDataUrlSafely(
+  dataUrl: string,
+  maxWidth = 520
+): Promise<string> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let width = img.width || maxWidth;
+        let height = img.height || Math.round(maxWidth * 0.45);
+        if (width > maxWidth) {
+          height = Math.max(1, Math.round((height * maxWidth) / width));
+          width = maxWidth;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = canvas.toDataURL('image/png');
+        resolve(compressed.length < dataUrl.length ? compressed : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -178,6 +220,13 @@ const MAX_STORAGE_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB hard ceiling matching s
 
   // Never slice base64 strings! Re-compress via canvas tightly so Firestore write units
   // (billed per 1 KiB) stay minimal if Storage is unreachable.
+  if (preferPng && preparedSrc.length > 90_000) {
+    const compactPng = await recompressPngDataUrlSafely(preparedSrc, 520);
+    if (compactPng.length > 90_000) {
+      return recompressPngDataUrlSafely(compactPng, 360);
+    }
+    return compactPng;
+  }
   if (!preferPng && preparedSrc.length > 18_000) {
     const compact = await recompressDataUrlSafely(preparedSrc, 320, 0.38);
     if (compact.length > 18_000) {

@@ -284,15 +284,106 @@ function docMatchesIdentifier(doc: FirestoreRestDoc, targetKey: string): boolean
   });
 }
 
+interface StoredAuthRecord {
+  storedHash: string;
+  docId: string;
+  loginId: string;
+  role: string;
+  userSummary?: ReturnType<typeof extractSafeUserSummary>;
+}
+
 interface StoredPinLookupResult {
-  record: {
-    storedHash: string;
-    docId: string;
-    loginId: string;
-    role: string;
-    userSummary?: ReturnType<typeof extractSafeUserSummary>;
-  } | null;
+  record: StoredAuthRecord | null;
   firestoreError: string | null;
+  quotaExceeded?: boolean;
+}
+
+interface CachedAuthEntry {
+  record: StoredAuthRecord;
+  cachedAt: number;
+}
+
+const AUTH_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes fresh cache
+const DIRECTORY_SCAN_COOLDOWN_MS = 10 * 60 * 1000; // Refresh bounded directory scan at most once per 10 min
+const QUOTA_COOLDOWN_MS = 60 * 1000; // Pause Firestore auth reads for 60s after HTTP 429
+const MAX_SERVER_USERS_SCAN = 200;
+
+const authRecordCache = new Map<string, CachedAuthEntry>();
+let lastDirectoryScanAt = 0;
+let firestoreQuotaBlockedUntil = 0;
+let lastQuotaErrorSummary = '';
+
+function isQuotaExceededResponse(status: number, errorText?: string): boolean {
+  if (status === 429) return true;
+  if (!errorText) return false;
+  return /RESOURCE_EXHAUSTED|Quota exceeded|quota/i.test(errorText);
+}
+
+function recordQuotaExhausted(detail: string) {
+  const now = Date.now();
+  const wasBlocked = firestoreQuotaBlockedUntil > now;
+  firestoreQuotaBlockedUntil = now + QUOTA_COOLDOWN_MS;
+  lastQuotaErrorSummary = detail;
+  if (!wasBlocked) {
+    console.warn(
+      `[AUTH][Firestore] Daily quota exceeded (HTTP 429) for project=${FIRESTORE_PROJECT_ID} db=${FIRESTORE_DATABASE_ID}. Pausing remote auth lookups for ${Math.round(QUOTA_COOLDOWN_MS / 1000)}s and using cached/core fallback where available.`
+    );
+  }
+}
+
+function getCoreAliasRecord(normalizedKey: string): StoredAuthRecord | null {
+  const coreAlias = CORE_ACCOUNT_ALIASES[normalizedKey];
+  if (!coreAlias) return null;
+  const envHash = coreAlias.envHashKey ? process.env[coreAlias.envHashKey]?.trim() : '';
+  const resolvedHash =
+    envHash && HASHED_PIN_RE.test(envHash) ? envHash : coreAlias.defaultHash;
+  return {
+    storedHash: resolvedHash,
+    docId: coreAlias.docId,
+    loginId: coreAlias.loginId,
+    role: coreAlias.docId === 'core-qa-9999' ? 'supervisor' : 'manager',
+  };
+}
+
+function cacheAuthRecordForDoc(
+  doc: FirestoreRestDoc,
+  record: StoredAuthRecord,
+  extraKeys: string[] = []
+) {
+  const now = Date.now();
+  const keys = new Set<string>();
+  const rawKeys = [
+    extractDocId(doc),
+    extractTextField(doc, 'id'),
+    extractTextField(doc, 'loginId'),
+    extractTextField(doc, 'badgeId'),
+    extractTextField(doc, 'employeeId'),
+    extractTextField(doc, 'username'),
+    extractTextField(doc, 'email'),
+    record.docId,
+    record.loginId,
+    ...extraKeys,
+  ];
+  for (const val of rawKeys) {
+    const key = normalizeIdentifierKey(val);
+    if (key) keys.add(key);
+  }
+  const entry: CachedAuthEntry = { record, cachedAt: now };
+  for (const key of keys) {
+    authRecordCache.set(key, entry);
+  }
+}
+
+function getCachedAuthRecord(
+  normalizedKey: string,
+  allowStale: boolean
+): StoredAuthRecord | null {
+  const entry = authRecordCache.get(normalizedKey);
+  if (!entry) return null;
+  if (!allowStale && Date.now() - entry.cachedAt > AUTH_CACHE_TTL_MS) {
+    return null;
+  }
+  return entry.record;
 }
 
 async function fetchFirestoreJson(
@@ -365,14 +456,15 @@ async function fetchFirestoreJson(
 
 /**
  * Fetches the user's salted PIN hash directly from Cloud Firestore on the server side.
- * - Uses the exact projectId & firestoreDatabaseId from firebase-applet-config.json
- * - Matches flexibly across loginId, badgeId, employeeId, username, email, id, and docId
- * - Normalizes Arabic/Persian digits and whitespace
+ * - Uses in-memory caching + bounded queries to stay well within Firestore Spark free-tier quotas
+ * - Immediately short-circuits on HTTP 429 (Quota Exceeded) without firing cascading fallback queries
+ * - Uses stale cache / server-side core account fallback when Firestore quota is temporarily exhausted
  * - NEVER trusts or accepts `storedHash` from the client browser
  */
 async function fetchStoredPinHashFromDatabase(
   rawIdentifier: string,
-  bearerToken?: string
+  bearerToken?: string,
+  options?: { bypassCache?: boolean }
 ): Promise<StoredPinLookupResult> {
   const cleanId = normalizeCredentialServer(rawIdentifier);
   const normalizedKey = normalizeIdentifierKey(rawIdentifier);
@@ -380,11 +472,38 @@ async function fetchStoredPinHashFromDatabase(
     return { record: null, firestoreError: null };
   }
 
+  const now = Date.now();
   const coreAlias = CORE_ACCOUNT_ALIASES[normalizedKey];
+
+  // 0. Fresh in-memory cache hit -> 0 Firestore reads
+  if (!options?.bypassCache) {
+    const freshCached = getCachedAuthRecord(normalizedKey, false);
+    if (freshCached) {
+      return { record: freshCached, firestoreError: null };
+    }
+  }
+
+  // 0b. Quota circuit-breaker active -> avoid hammering Firestore while 429 cooldown is active
+  if (firestoreQuotaBlockedUntil > now) {
+    const staleCached = getCachedAuthRecord(normalizedKey, true);
+    if (staleCached) {
+      return { record: staleCached, firestoreError: null };
+    }
+    const coreFallback = getCoreAliasRecord(normalizedKey);
+    if (coreFallback) {
+      return { record: coreFallback, firestoreError: null };
+    }
+    return {
+      record: null,
+      firestoreError: lastQuotaErrorSummary || 'Firestore daily read quota exceeded (HTTP 429).',
+      quotaExceeded: true,
+    };
+  }
+
   let hadSuccessfulFirestoreResponse = false;
   let lastFirestoreError: string | null = null;
 
-  const toRecord = (doc: FirestoreRestDoc, fallbackDocId?: string) => {
+  const toRecord = (doc: FirestoreRestDoc, fallbackDocId?: string): StoredAuthRecord | null => {
     const pinHash = extractTextField(doc, 'pin');
     if (!pinHash) return null;
     const summary = extractSafeUserSummary(doc);
@@ -397,120 +516,144 @@ async function fetchStoredPinHashFromDatabase(
     };
   };
 
-  // 1. Direct document lookup for exact docId or known core docId
-  const directCandidates = Array.from(
-    new Set(
-      [coreAlias?.docId, /^[a-zA-Z0-9_.-]{3,128}$/.test(cleanId) ? cleanId : ''].filter(
-        Boolean
-      ) as string[]
-    )
-  );
+  const handleQuotaAbort = (detail: string): StoredPinLookupResult => {
+    recordQuotaExhausted(detail);
+    const staleCached = getCachedAuthRecord(normalizedKey, true);
+    if (staleCached) {
+      return { record: staleCached, firestoreError: null };
+    }
+    const coreFallback = getCoreAliasRecord(normalizedKey);
+    if (coreFallback) {
+      return { record: coreFallback, firestoreError: null };
+    }
+    return {
+      record: null,
+      firestoreError: detail,
+      quotaExceeded: true,
+    };
+  };
 
-  for (const docId of directCandidates) {
-    const res = await fetchFirestoreJson(`/users/${encodeURIComponent(docId)}`, {
+  // 1. Direct document lookup ONLY when we know the exact docId (core alias or non-short docId pattern)
+  const directDocId =
+    coreAlias?.docId ||
+    (/^(?:core-|user-|emp-|staff-)[a-zA-Z0-9_.-]{2,120}$/.test(cleanId) ? cleanId : '');
+
+  if (directDocId) {
+    const res = await fetchFirestoreJson(`/users/${encodeURIComponent(directDocId)}`, {
       method: 'GET',
       bearerToken,
       timeoutMs: 5000,
     });
     if (res.ok && res.data && typeof res.data === 'object') {
       hadSuccessfulFirestoreResponse = true;
-      const rec = toRecord(res.data as FirestoreRestDoc, docId);
+      const docObj = res.data as FirestoreRestDoc;
+      const rec = toRecord(docObj, directDocId);
       if (rec) {
+        cacheAuthRecordForDoc(docObj, rec, [normalizedKey]);
         return { record: rec, firestoreError: null };
       }
     } else if (res.status === 404) {
       hadSuccessfulFirestoreResponse = true;
+    } else if (isQuotaExceededResponse(res.status, res.errorText)) {
+      return handleQuotaAbort(
+        `GET /users/${directDocId} failed (HTTP ${res.status}): ${res.errorText || 'RESOURCE_EXHAUSTED'}`
+      );
     } else {
-      lastFirestoreError = `GET /users/${docId} failed (HTTP ${res.status}): ${res.errorText || 'unknown error'}`;
+      lastFirestoreError = `GET /users/${directDocId} failed (HTTP ${res.status}): ${res.errorText || 'unknown error'}`;
     }
   }
 
-  // 2. Fast targeted structured queries on the most common exact fields (loginId, badgeId, employeeId, username, email)
-  const targetedQueries: Array<{ field: string; value: string }> = [
-    { field: 'loginId', value: cleanId },
-    { field: 'badgeId', value: cleanId },
-    { field: 'employeeId', value: cleanId },
-    { field: 'username', value: cleanId.toLowerCase() },
-    { field: 'email', value: cleanId.toLowerCase() },
-  ];
+  // 2. Single primary targeted structured query (email if contains '@', otherwise loginId)
+  const primaryQuery = cleanId.includes('@')
+    ? { field: 'email', value: cleanId.toLowerCase() }
+    : { field: 'loginId', value: cleanId };
 
-  for (const q of targetedQueries) {
-    const res = await fetchFirestoreJson(':runQuery', {
-      method: 'POST',
-      bearerToken,
-      timeoutMs: 5000,
-      body: {
-        structuredQuery: {
-          from: [{ collectionId: 'users' }],
-          where: {
-            fieldFilter: {
-              field: { fieldPath: q.field },
-              op: 'EQUAL',
-              value: { stringValue: q.value },
-            },
-          },
-          limit: 5,
-        },
-      },
-    });
-    if (res.ok && Array.isArray(res.data)) {
-      hadSuccessfulFirestoreResponse = true;
-      const rows = res.data as Array<{ document?: FirestoreRestDoc }>;
-      for (const row of rows) {
-        if (!row.document) continue;
-        const rec = toRecord(row.document);
-        if (rec) {
-          return { record: rec, firestoreError: null };
-        }
-      }
-    } else {
-      lastFirestoreError = `runQuery(${q.field}) failed (HTTP ${res.status}): ${res.errorText || 'unknown error'}`;
-    }
-  }
-
-  // 3. Bounded full-directory scan via runQuery (handles Arabic/English numeral variants,
-  //    extra spaces, mixed casing, integer-stored badge IDs, and custom docId/id fields)
-  const scanRes = await fetchFirestoreJson(':runQuery', {
+  const primaryRes = await fetchFirestoreJson(':runQuery', {
     method: 'POST',
     bearerToken,
-    timeoutMs: 7000,
+    timeoutMs: 5000,
     body: {
       structuredQuery: {
         from: [{ collectionId: 'users' }],
-        limit: 500,
+        where: {
+          fieldFilter: {
+            field: { fieldPath: primaryQuery.field },
+            op: 'EQUAL',
+            value: { stringValue: primaryQuery.value },
+          },
+        },
+        limit: 5,
       },
     },
   });
 
-  if (scanRes.ok && Array.isArray(scanRes.data)) {
+  if (primaryRes.ok && Array.isArray(primaryRes.data)) {
     hadSuccessfulFirestoreResponse = true;
-    const rows = scanRes.data as Array<{ document?: FirestoreRestDoc }>;
+    const rows = primaryRes.data as Array<{ document?: FirestoreRestDoc }>;
     for (const row of rows) {
-      const doc = row.document;
-      if (!doc) continue;
-      if (docMatchesIdentifier(doc, normalizedKey)) {
-        const rec = toRecord(doc);
-        if (rec) {
-          return { record: rec, firestoreError: null };
-        }
+      if (!row.document) continue;
+      const rec = toRecord(row.document);
+      if (rec) {
+        cacheAuthRecordForDoc(row.document, rec, [normalizedKey]);
+        return { record: rec, firestoreError: null };
       }
     }
+  } else if (isQuotaExceededResponse(primaryRes.status, primaryRes.errorText)) {
+    return handleQuotaAbort(
+      `runQuery(${primaryQuery.field}) failed (HTTP ${primaryRes.status}): ${primaryRes.errorText || 'RESOURCE_EXHAUSTED'}`
+    );
   } else {
-    lastFirestoreError = `runQuery(users scan) failed (HTTP ${scanRes.status}): ${scanRes.errorText || 'unknown error'}`;
+    lastFirestoreError = `runQuery(${primaryQuery.field}) failed (HTTP ${primaryRes.status}): ${primaryRes.errorText || 'unknown error'}`;
+  }
+
+  // 3. Cached bounded directory scan (executed at most once per 10 minutes across ALL logins;
+  //    handles username/badgeId/employeeId/integer loginId/case variants without repeated 5-query fan-outs)
+  const directoryIsFresh = now - lastDirectoryScanAt < DIRECTORY_SCAN_COOLDOWN_MS;
+  if (!directoryIsFresh && !options?.bypassCache) {
+    const scanRes = await fetchFirestoreJson(':runQuery', {
+      method: 'POST',
+      bearerToken,
+      timeoutMs: 7000,
+      body: {
+        structuredQuery: {
+          from: [{ collectionId: 'users' }],
+          limit: MAX_SERVER_USERS_SCAN,
+        },
+      },
+    });
+
+    if (scanRes.ok && Array.isArray(scanRes.data)) {
+      hadSuccessfulFirestoreResponse = true;
+      lastDirectoryScanAt = Date.now();
+      const rows = scanRes.data as Array<{ document?: FirestoreRestDoc }>;
+      let matchedRec: StoredAuthRecord | null = null;
+      for (const row of rows) {
+        const doc = row.document;
+        if (!doc) continue;
+        const rec = toRecord(doc);
+        if (!rec) continue;
+        cacheAuthRecordForDoc(doc, rec);
+        if (!matchedRec && docMatchesIdentifier(doc, normalizedKey)) {
+          matchedRec = rec;
+        }
+      }
+      if (matchedRec) {
+        return { record: matchedRec, firestoreError: null };
+      }
+    } else if (isQuotaExceededResponse(scanRes.status, scanRes.errorText)) {
+      return handleQuotaAbort(
+        `runQuery(users scan) failed (HTTP ${scanRes.status}): ${scanRes.errorText || 'RESOURCE_EXHAUSTED'}`
+      );
+    } else {
+      lastFirestoreError = `runQuery(users scan) failed (HTTP ${scanRes.status}): ${scanRes.errorText || 'unknown error'}`;
+    }
   }
 
   // 4. Server-side core account fallback (environment override or seeded salted SHA-256 hash)
-  if (coreAlias) {
-    const envHash = coreAlias.envHashKey ? process.env[coreAlias.envHashKey]?.trim() : '';
-    const resolvedHash =
-      envHash && HASHED_PIN_RE.test(envHash) ? envHash : coreAlias.defaultHash;
+  const coreFallback = getCoreAliasRecord(normalizedKey);
+  if (coreFallback) {
     return {
-      record: {
-        storedHash: resolvedHash,
-        docId: coreAlias.docId,
-        loginId: coreAlias.loginId,
-        role: coreAlias.docId === 'core-qa-9999' ? 'supervisor' : 'manager',
-      },
+      record: coreFallback,
       firestoreError: null,
     };
   }
@@ -562,19 +705,23 @@ async function verifyAdminCredentialsServer(
   rawAdminId: string,
   rawPin: string,
   bearerToken?: string
-): Promise<{ verified: boolean; actorId: string; loginId: string; firestoreError?: string | null }> {
+): Promise<{
+  verified: boolean;
+  actorId: string;
+  loginId: string;
+  firestoreError?: string | null;
+  quotaExceeded?: boolean;
+}> {
   const cleanAdminId = normalizeIdentifierKey(rawAdminId);
   const cleanPin = normalizeCredentialServer(rawPin);
   if (!cleanAdminId || !cleanPin || !ADMIN_BYPASS_IDENTIFIERS.has(cleanAdminId)) {
     return { verified: false, actorId: '', loginId: '' };
   }
 
-  const { record: dbRecord, firestoreError } = await fetchStoredPinHashFromDatabase(
-    cleanAdminId,
-    bearerToken
-  );
+  const { record: dbRecord, firestoreError, quotaExceeded } =
+    await fetchStoredPinHashFromDatabase(cleanAdminId, bearerToken);
   if (!dbRecord?.storedHash) {
-    return { verified: false, actorId: '', loginId: '', firestoreError };
+    return { verified: false, actorId: '', loginId: '', firestoreError, quotaExceeded };
   }
 
   const verified = verifyPinServerSide(cleanPin, dbRecord.storedHash);
@@ -593,7 +740,7 @@ async function startServer() {
   // Secure server-side Employee ID + PIN verification endpoint:
   // - NEVER reads storedHash/storedPin from client request body
   // - Fetches stored hash directly from Firestore on the server using firebase-applet-config.json
-  // - Matches flexibly across loginId/badgeId/employeeId/username/email/docId
+  // - Uses bounded caching & 429 quota protection to stay within Spark free-tier limits
   // - Compares with crypto.timingSafeEqual
   app.post('/api/auth/verify-pin', async (req: Request, res: Response) => {
     const now = Date.now();
@@ -637,13 +784,44 @@ async function startServer() {
     }
 
     // Fetch stored PIN hash directly from Firestore on the server (ignoring any client-supplied hash)
-    const { record: dbRecord, firestoreError } = await fetchStoredPinHashFromDatabase(
-      rawIdentifier,
-      bearerToken
-    );
+    const normalizedLookupKey = normalizeIdentifierKey(rawIdentifier);
+    const hadFreshCacheBefore = Boolean(getCachedAuthRecord(normalizedLookupKey, false));
+    let { record: dbRecord, firestoreError, quotaExceeded } =
+      await fetchStoredPinHashFromDatabase(rawIdentifier, bearerToken);
 
-    // If Firestore is unreachable/failed, NEVER misreport as "invalid credentials" or lock the device
-    if (firestoreError && !dbRecord) {
+    // If a cached PIN didn't match and Firestore quota isn't exhausted, re-fetch once in case the user rotated their PIN
+    if (
+      dbRecord?.storedHash &&
+      hadFreshCacheBefore &&
+      firestoreQuotaBlockedUntil <= Date.now() &&
+      !verifyPinServerSide(rawPin, dbRecord.storedHash)
+    ) {
+      const refreshed = await fetchStoredPinHashFromDatabase(rawIdentifier, bearerToken, {
+        bypassCache: true,
+      });
+      if (refreshed.record) {
+        dbRecord = refreshed.record;
+        firestoreError = null;
+        quotaExceeded = false;
+      }
+    }
+
+    // If Firestore is unreachable or quota-exhausted, NEVER misreport as "invalid credentials" or lock the device
+    if ((firestoreError || quotaExceeded) && !dbRecord) {
+      if (quotaExceeded) {
+        res.status(503).json({
+          verified: false,
+          valid: false,
+          locked: false,
+          serviceUnavailable: true,
+          quotaExceeded: true,
+          error:
+            'تم بلوغ الحد اليومي المجاني لقراءات قاعدة البيانات السحابية (Firestore Quota). تتجدد الحصة تلقائياً منتصف الليل بتوقيت المحيط الهادئ أو يمكن ترقية خطة Firebase للمتابعة فوراً.',
+          failedAttempts: existing?.failedAttempts || 0,
+          maxAttempts: MAX_FAILED_ATTEMPTS,
+        });
+        return;
+      }
       console.error(
         `[AUTH][verify-pin] Returning 503 because Firestore connection failed for project=${FIRESTORE_PROJECT_ID} db=${FIRESTORE_DATABASE_ID}: ${firestoreError}`
       );
@@ -722,9 +900,12 @@ async function startServer() {
 
     const authCheck = await verifyAdminCredentialsServer(rawAdminId, rawPin, bearerToken);
     if (!authCheck.verified) {
-      res.status(403).json({
+      res.status(authCheck.quotaExceeded ? 503 : 403).json({
         unlocked: false,
-        error: 'يرجى إدخال الرقم الوظيفي والرقم السري الصحيحين لمدير السلامة (3569) أو الدعم الفني (0000).',
+        ...(authCheck.quotaExceeded ? { quotaExceeded: true, serviceUnavailable: true } : {}),
+        error: authCheck.quotaExceeded
+          ? 'تم بلوغ الحد اليومي المجاني لقراءات قاعدة البيانات السحابية (Firestore Quota).'
+          : 'يرجى إدخال الرقم الوظيفي والرقم السري الصحيحين لمدير السلامة (3569) أو الدعم الفني (0000).',
       });
       return;
     }
@@ -753,9 +934,12 @@ async function startServer() {
     const bearerToken = extractBearerToken(req);
     const authCheck = await verifyAdminCredentialsServer(rawAdminId, rawPin, bearerToken);
     if (!authCheck.verified) {
-      res.status(403).json({
+      res.status(authCheck.quotaExceeded ? 503 : 403).json({
         verified: false,
-        error: 'فشل التحقق الأمني: الرقم الوظيفي أو الرقم السري (PIN) لمدير السلامة / الدعم الفني غير صحيح.',
+        ...(authCheck.quotaExceeded ? { quotaExceeded: true, serviceUnavailable: true } : {}),
+        error: authCheck.quotaExceeded
+          ? 'تم بلوغ الحد اليومي المجاني لقراءات قاعدة البيانات السحابية (Firestore Quota).'
+          : 'فشل التحقق الأمني: الرقم الوظيفي أو الرقم السري (PIN) لمدير السلامة / الدعم الفني غير صحيح.',
       });
       return;
     }

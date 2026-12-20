@@ -221,12 +221,16 @@ export function OversightView({
   const canUseBatch = Boolean(canBatchApprove && onBatchApproveReports);
 
   const filtered = useMemo(() => {
-    return reports.filter((r) => {
+    const matched = reports.filter((r) => {
       if (statusFilter !== 'all') {
         if (statusFilter === 'approved') {
           if (r.status !== 'approved' && !r.managerApprovedAt) return false;
         } else if (statusFilter === 'approved_by_supervisor') {
-          if (r.status !== 'approved_by_supervisor' || Boolean(r.managerApprovedAt))
+          if (
+            (r.status !== 'approved_by_supervisor' &&
+              r.status !== 'pending_manager') ||
+            Boolean(r.managerApprovedAt)
+          )
             return false;
         } else if (r.status !== statusFilter) {
           return false;
@@ -244,6 +248,11 @@ export function OversightView({
         r.createdByName.toLowerCase().includes(q) ||
         r.notes.toLowerCase().includes(q)
       );
+    });
+    return [...matched].sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
     });
   }, [reports, statusFilter, categoryFilter, severityFilter, searchQuery]);
 

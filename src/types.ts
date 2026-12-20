@@ -284,9 +284,12 @@ export interface ReportUpdateLogEntry {
   batchCount?: number;
 }
 
+export type ReportApprovalTrack = 'routine' | 'emergency_entrapment';
+
 export interface HseReport {
   id: string;
   category: ReportCategory;
+  approvalTrack?: ReportApprovalTrack;
   inspectionTemplate?: string;
   title: string;
   floor: string;
@@ -300,13 +303,17 @@ export interface HseReport {
   responsibleDept?: string;
   photos: string[];
   createdById: string;
+  createdByLoginId?: string;
   createdByName: string;
   createdAt: string;
   updatedAt?: string;
   supervisorNotes: string;
   supervisorSignature?: string;
+  reviewedById?: string;
+  reviewedByLoginId?: string;
   reviewedByName: string;
   reviewedAt: string;
+  approvedAt?: string;
   managerNotified: boolean;
   managerNotifiedAt: string;
   managerSignature?: string;
@@ -452,7 +459,17 @@ export interface HseTask {
   completionNotes: string;
   photos: string[];
   supervisorNotes: string;
+  reviewedById?: string;
+  reviewedByLoginId?: string;
   reviewedByName: string;
+  reviewedAt?: string;
+  approvedAt?: string;
+  managerNotes?: string;
+  managerApprovedBy?: string;
+  managerApprovedAt?: string;
+  locked?: boolean;
+  supervisorStamp?: OfficialApprovalStamp;
+  managerStamp?: OfficialApprovalStamp;
   createdAt: string;
   updatedAt?: string;
 }
@@ -540,6 +557,7 @@ export interface ShiftAttendanceRecord {
   managerApprovedBy?: string;
   managerApprovedById?: string;
   locked?: boolean;
+  unlockedById?: string;
   unlockedByName?: string;
   unlockedAt?: string;
 }
@@ -758,7 +776,16 @@ export interface MedicalCase {
   details: string;
   photos: string[];
   createdById: string;
+  createdByLoginId?: string;
   createdByName: string;
+  employeeSignature?: string;
+  employeeSignedByName?: string;
+  employeeSignedById?: string;
+  employeeSignedAt?: string;
+  supervisorSignature?: string;
+  supervisorSignedByName?: string;
+  supervisorSignedById?: string;
+  supervisorSignedAt?: string;
   dutyManagerName: string;
   dutyManagerConfirmed?: boolean;
   dutyManagerSignature?: string;

@@ -53,6 +53,7 @@ import {
 import { splitNotificationAppreciation } from '../utils/motivationalMessages';
 import {
   canManagePerformanceAlerts,
+  isExclusiveSafetyManager,
   isSafetyManagerAccount,
   isSupportAccount,
   matchesEmployeeIdentifier,
@@ -131,9 +132,10 @@ export function NotificationsModal({
 
   // Strict privacy & targeted recipient guard:
   // 1) Performance & Compliance alerts are visible ONLY to targeted employee & Safety Manager.
-  // 2) Global Emergency alerts (`isGlobalEmergency === true`) are visible to all staff.
+  // 2) Medical & first-aid case alerts are visible EXCLUSIVELY to Safety Manager only.
   // 3) Targeted operational notifications (`recipientIds`) are visible ONLY to listed recipients.
   const isSafetyMgr = canManagePerformanceAlerts(currentUser);
+  const isExclusiveMgr = isExclusiveSafetyManager(currentUser);
   const visibleNotifications = notifications.filter((n) => {
     const isPerfNotice =
       Boolean(n.performanceAlertId) ||
@@ -156,7 +158,13 @@ export function NotificationsModal({
         currentUser
       );
     }
-    if (n.isGlobalEmergency) return true;
+    const isMedicalNotice =
+      n.targetRoute === 'medical_cases' ||
+      Boolean(n.medicalCaseId) ||
+      n.id.startsWith('NTF-MED');
+    if (isMedicalNotice || n.isGlobalEmergency) {
+      return isExclusiveMgr;
+    }
     if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
       return matchesEmployeeIdentifier(n.recipientIds, currentUser);
     }

@@ -31,11 +31,11 @@ import {
   type UnifiedActionStatus,
   type UnifiedWorkflowTrack,
   type UserAccount,
-  isSupervisorTier,
 } from '../types';
 import { downloadReportsCsv } from '../utils/csvExport';
 import {
   canUnlockApprovedRecord,
+  hasSupervisorRole,
   isRecordLockedAfterApproval,
   isSystemAdmin,
   isTechSupport,
@@ -70,6 +70,7 @@ export interface ReportsArchiveViewProps {
 type ArchiveStatusFilter =
   | 'all'
   | 'open'
+  | 'pending_supervisor'
   | 'in_progress'
   | 'pending_manager'
   | 'final_approved'
@@ -122,6 +123,11 @@ function isReportClosed(r: HseReport): boolean {
   return r.actionStatus === 'resolved';
 }
 
+function isReportPendingSupervisor(r: HseReport): boolean {
+  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
+  return r.status === 'pending_supervisor';
+}
+
 function isReportPendingManager(r: HseReport): boolean {
   if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
   return (
@@ -131,12 +137,13 @@ function isReportPendingManager(r: HseReport): boolean {
 }
 
 function isReportInProgress(r: HseReport): boolean {
-  if (isReportCancelled(r) || isReportClosed(r)) return false;
+  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
+  if (r.status === 'pending_supervisor') return true;
+  if (isReportClosed(r)) return false;
   return (
     r.actionStatus === 'in_progress' ||
     r.actionStatus === 'follow_up' ||
-    r.actionStatus === 'repair' ||
-    r.status === 'pending_supervisor'
+    r.actionStatus === 'repair'
   );
 }
 
@@ -172,6 +179,12 @@ function getArchiveLifecycleBadge(r: HseReport): {
     return {
       label: 'بانتظار اعتماد المدير',
       className: 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]',
+    };
+  }
+  if (isReportPendingSupervisor(r)) {
+    return {
+      label: 'بانتظار مراجعة المشرف',
+      className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
   if (isReportClosed(r)) {
@@ -217,7 +230,7 @@ export function ReportsArchiveView({
   const isSupportUser = isTechSupport(user);
   const canVoidApprovedReports = canUnlockApprovedRecord(user);
   const canSeeAllReports =
-    isSupportUser || isSystemAdmin(user) || isSupervisorTier(user.role);
+    isSupportUser || isSystemAdmin(user) || hasSupervisorRole(user);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [trackFilter, setTrackFilter] = useState<'all' | UnifiedWorkflowTrack>(
@@ -232,18 +245,25 @@ export function ReportsArchiveView({
   const [editNotes, setEditNotes] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
 
-  // Exclude pure floor inspection checklists so this archive focuses purely on field reports & maintenance follow-up
+  // Exclude pure floor inspection checklists so this archive focuses purely on field reports & maintenance follow-up.
+  // Always sort newest-to-oldest by submission timestamp so newly submitted reports appear at the top immediately.
   const visibleBase = useMemo(() => {
     const fieldOnly = reports.filter(
       (r) => r.category !== 'inspection' || Boolean(r.workflowTrack)
     );
-    return canSeeAllReports
+    const scoped = canSeeAllReports
       ? fieldOnly
       : fieldOnly.filter((r) => r.createdById === user.id);
+    return [...scoped].sort((a, b) => {
+      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+      return tb - ta;
+    });
   }, [reports, canSeeAllReports, user.id]);
 
   const statusCounts = useMemo(() => {
     let open = 0;
+    let pendingSupervisor = 0;
     let inProgress = 0;
     let pendingManager = 0;
     let finalApproved = 0;
@@ -255,6 +275,7 @@ export function ReportsArchiveView({
         continue;
       }
       if (isReportOpen(r)) open += 1;
+      if (isReportPendingSupervisor(r)) pendingSupervisor += 1;
       if (isReportInProgress(r)) inProgress += 1;
       if (isReportPendingManager(r)) pendingManager += 1;
       if (isReportFinalApproved(r)) finalApproved += 1;
@@ -263,6 +284,7 @@ export function ReportsArchiveView({
     return {
       all: visibleBase.length,
       open,
+      pending_supervisor: pendingSupervisor,
       in_progress: inProgress,
       pending_manager: pendingManager,
       final_approved: finalApproved,
@@ -275,6 +297,12 @@ export function ReportsArchiveView({
     return visibleBase.filter((r) => {
       if (statusFilter === 'cancelled' && !isReportCancelled(r)) return false;
       if (statusFilter === 'open' && !isReportOpen(r)) return false;
+      if (
+        statusFilter === 'pending_supervisor' &&
+        !isReportPendingSupervisor(r)
+      ) {
+        return false;
+      }
       if (statusFilter === 'in_progress' && !isReportInProgress(r)) return false;
       if (statusFilter === 'pending_manager' && !isReportPendingManager(r)) {
         return false;
@@ -331,6 +359,11 @@ export function ReportsArchiveView({
   }> = [
     { key: 'all', label: 'الكل', count: statusCounts.all },
     { key: 'open', label: 'مفتوح', count: statusCounts.open },
+    {
+      key: 'pending_supervisor',
+      label: 'بانتظار المشرف',
+      count: statusCounts.pending_supervisor,
+    },
     { key: 'in_progress', label: 'قيد المتابعة', count: statusCounts.in_progress },
     {
       key: 'pending_manager',
@@ -386,8 +419,8 @@ export function ReportsArchiveView({
         </div>
       </header>
 
-      {/* Status Filter Bar (`مفتوح` / `قيد المتابعة` / `بانتظار اعتماد المدير` / `معتمد نهائياً` / `مغلق` / `سجل ملغى`) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+      {/* Status Filter Bar */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
         {FILTER_TABS.map((tab) => {
           const active = statusFilter === tab.key;
           return (
@@ -447,7 +480,7 @@ export function ReportsArchiveView({
               }
               className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
             >
-              <option value="all">كل المسارات</option>
+              <option value="all">الكل — جميع المسارات</option>
               <option value="report_issue">بلاغ عطل / مخالفة ميدانية</option>
               <option value="fire_maintenance">متابعة وصيانة</option>
               <option value="inspection_status">حالة جولة تفتيشية</option>

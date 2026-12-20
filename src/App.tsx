@@ -72,17 +72,18 @@ import {
   deleteTaskFromFirestore,
   deleteUserFromFirestore,
   factoryResetAllCloudAndLocalData,
+  fetchSingleReportOrDailyFromFirestore,
+  fetchSingleTaskFromFirestore,
   findDailyReportByDateInFirestore,
   findUserInFirestoreByIdentifier,
   flushOfflineWriteQueueToFirestore,
   getDeletedNotificationIds,
+  getPendingLocalWriteDocIds,
   isDailyReportDateDeleted,
   isWriteQuotaExhausted,
   loadAdminMinutesFromFirestore,
   loadAuthUsersFromFirestore,
   loadDailyInspectionAxesFromFirestore,
-  loadPerformanceAlertsFromFirestore,
-  loadSupervisorDailyReportsFromFirestore,
   loadSystemSettingsFromFirestore,
   markDailyReportDateDeletedLocally,
   markNotificationIdsDeleted,
@@ -108,11 +109,14 @@ import {
   confirmTaskAssigneeInFirestore,
   saveSupervisorDailyReportToFirestore,
   saveTaskToFirestore,
+  subscribeToAdminMinutes,
   subscribeToMedicalCases,
   subscribeToNotifications,
+  subscribeToPerformanceAlerts,
   subscribeToReports,
   subscribeToShiftAttendances,
   subscribeToShiftHandovers,
+  subscribeToSupervisorDailyReports,
   subscribeToTasks,
   syncLocalWithRemote,
   testFirestoreConnection,
@@ -274,6 +278,7 @@ import {
 } from './utils/monthlyArchiveExport';
 import {
   canAccessIncidentInvestigation,
+  canAccessRouteForUser,
   canAutoCheckInUser,
   canConfirmHandoverReceipt,
   canEditEmployeeShiftSchedule,
@@ -285,10 +290,13 @@ import {
   canManageShiftRoster,
   canUnlockApprovedRecord,
   getOperationalStaffUsers,
+  getPathnameForRoute,
   getVisibleStaffUsers,
+  hasSupervisorRole,
   isControlRoomRole,
   isExclusiveSafetyManager,
   isIncidentInvestigationReport,
+  isIsolatedEmployeeRole,
   isQaTestAccount,
   isRecordLockedAfterApproval,
   isSafetyManagerAccount,
@@ -296,6 +304,8 @@ import {
   isSystemAdmin,
   isTechSupport,
   matchesEmployeeIdentifier,
+  resolveRouteFromPathname,
+  resolveSubmissionApprovalStage,
   SUPPORT_BADGE_ID,
 } from './utils/permissions';
 import {
@@ -307,6 +317,12 @@ import {
   isTaskOpenForUser,
   resolveTaskAssigneeEntries,
 } from './utils/taskConfirmations';
+import {
+  classifyReportApprovalTrack,
+  getSupervisorPendingReviewSummary,
+  isReportPendingSupervisorReview,
+  requiresManagerFinalSeal,
+} from './utils/supervisorReview';
 import {
   buildAutomatedBilingualDispatchMessage,
   getActionStatusLabel,
@@ -475,7 +491,6 @@ export default function App() {
   const loadedOperationalCollectionsRef = useRef<Set<string>>(new Set());
   const autoCompileInFlightDatesRef = useRef<Set<string>>(new Set());
   const autoCompileCheckedDatesRef = useRef<Set<string>>(new Set());
-  const autoRefreshedDailyIdsRef = useRef<Set<string>>(new Set());
   const [performanceAlertModalState, setPerformanceAlertModalState] = useState<{
     open: boolean;
     targetUserId?: string;
@@ -724,7 +739,8 @@ export default function App() {
     [markCloudSynced, pushToast]
   );
 
-  // Auto-flush locally queued offline writes in a single Firestore batch upon reconnect or app startup
+  // Flush locally queued user-initiated offline writes one document at a time upon reconnect
+  // (max 3 retries per item; non-retryable permission/validation errors are dropped immediately)
   useEffect(() => {
     let active = true;
 
@@ -968,14 +984,18 @@ export default function App() {
         );
       }
 
-      const isEmergencyOrMedical =
-        n.isGlobalEmergency === true ||
+      const isMedicalNotification =
         n.targetRoute === 'medical_cases' ||
         Boolean(n.medicalCaseId) ||
         n.id.startsWith('NTF-MED');
 
-      if (isEmergencyOrMedical) {
-        return true;
+      // Medical & first-aid case notifications are routed EXCLUSIVELY to Safety Manager only
+      if (isMedicalNotification) {
+        return isExclusiveSafetyManager(viewer);
+      }
+
+      if (n.isGlobalEmergency === true) {
+        return isExclusiveSafetyManager(viewer);
       }
 
       if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
@@ -994,11 +1014,10 @@ export default function App() {
 
       if (!n.targetRole) return true;
 
-      // Safety Manager (3569) & Technical Support (0000) receive all emergency medical alerts,
-      // critical reports, inspections, and leadership/supervisor notifications
+      // Safety Manager (3569) & Technical Support (0000) receive critical reports,
+      // inspections, and leadership/supervisor notifications (medical alerts handled above)
       if (isSystemAdmin(viewer)) {
         if (
-          isEmergencyOrMedical ||
           Boolean(n.reportId) ||
           n.targetRole === 'manager' ||
           n.targetRole === 'supervisor' ||
@@ -1032,53 +1051,104 @@ export default function App() {
       );
     };
 
-    const unsubMedical = subscribeToMedicalCases((remoteCases) => {
-      if (!medicalSnapshotReadyRef.current) {
-        remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
-        medicalSnapshotReadyRef.current = true;
-      } else {
+    const isIsolatedSession = isIsolatedEmployeeRole(activeUser);
+    const employeeQueryScope =
+      isIsolatedSession && activeUser ? { user: activeUser } : undefined;
+
+    const mergeRemoteWithPendingLocal = <
+      T extends { id: string; updatedAt?: string; createdAt?: string; submittedAt?: string }
+    >(
+      collectionName: string,
+      remoteList: T[],
+      prevList: T[]
+    ): T[] => {
+      const pendingIds = getPendingLocalWriteDocIds(collectionName);
+      if (pendingIds.size === 0 || prevList.length === 0) {
+        return remoteList;
+      }
+      const byId = new Map<string, T>();
+      for (const item of remoteList) {
+        byId.set(item.id, item);
+      }
+      let modified = false;
+      const getItemMs = (item: T): number => {
+        const raw = item.updatedAt || item.submittedAt || item.createdAt || '';
+        const ms = Date.parse(raw);
+        return Number.isFinite(ms) ? ms : 0;
+      };
+      for (const localItem of prevList) {
+        if (!pendingIds.has(localItem.id)) continue;
+        const remoteItem = byId.get(localItem.id);
+        if (!remoteItem || getItemMs(localItem) > getItemMs(remoteItem)) {
+          byId.set(localItem.id, localItem);
+          modified = true;
+        }
+      }
+      if (!modified) return remoteList;
+      return Array.from(byId.values()).sort(
+        (a, b) => getItemMs(b) - getItemMs(a)
+      );
+    };
+
+    const unsubMedical = subscribeToMedicalCases(
+      (remoteCases) => {
+        if (!medicalSnapshotReadyRef.current) {
+          remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
+          medicalSnapshotReadyRef.current = true;
+        } else {
         const newlyArrived = remoteCases.filter(
           (c) => !knownMedicalCaseIdsRef.current.has(c.id)
         );
         remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
 
         if (newlyArrived.length > 0) {
-          const latest = newlyArrived[0];
-          playMedicalAlertChime('emergency');
-          setLiveMedicalAlert(latest);
-          const isAr = stateRef.current.lang === 'ar';
-          const caseTypeLabel = getMedicalCaseTypeLabel(
-            latest.medicalCaseType,
-            latest.medicalCaseTypeOther,
-            isAr ? 'ar' : 'en'
+          const currentViewer = stateRef.current.users.find(
+            (u) => u.id === activeUserId
           );
-          void showDeviceNotification(
-            isAr
-              ? `🚨 بلاغ حالة إسعافية طارئة (${latest.id})`
-              : `🚨 Emergency Medical Case (${latest.id})`,
-            isAr
-              ? `${caseTypeLabel} — المصاب: ${latest.patientName} | الطابق ${latest.floor}${
-                  latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
-                }`
-              : `${caseTypeLabel} — ${latest.patientName} | Floor ${latest.floor}${
-                  latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
-                }`,
-            `med-${latest.id}`
-          );
+          // Live medical case emergency alert chime & device notification go EXCLUSIVELY to Safety Manager
+          if (isExclusiveSafetyManager(currentViewer)) {
+            const latest = newlyArrived[0];
+            playMedicalAlertChime('emergency');
+            setLiveMedicalAlert(latest);
+            const isAr = stateRef.current.lang === 'ar';
+            const caseTypeLabel = getMedicalCaseTypeLabel(
+              latest.medicalCaseType,
+              latest.medicalCaseTypeOther,
+              isAr ? 'ar' : 'en'
+            );
+            void showDeviceNotification(
+              isAr
+                ? `🚨 بلاغ حالة إسعافية طارئة (${latest.id})`
+                : `🚨 Emergency Medical Case (${latest.id})`,
+              isAr
+                ? `${caseTypeLabel} — المصاب: ${latest.patientName} | الطابق ${latest.floor}${
+                    latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
+                  }`
+                : `${caseTypeLabel} — ${latest.patientName} | Floor ${latest.floor}${
+                    latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
+                  }`,
+              `med-${latest.id}`
+            );
+          }
         }
       }
 
       setState((prev) => {
+        const mergedCases = mergeRemoteWithPendingLocal(
+          'medical_cases',
+          remoteCases,
+          prev.medicalCases || []
+        );
         const next: HseState = {
           ...prev,
-          medicalCases: remoteCases,
+          medicalCases: mergedCases,
         };
         stateRef.current = next;
         return next;
       });
       markOperationalCollectionReady('medical');
       markCloudSynced();
-    });
+    }, undefined, employeeQueryScope);
 
     const activeRecipientTokens = activeUser
       ? getUserNotificationQueryTokens(activeUser)
@@ -1166,51 +1236,110 @@ export default function App() {
       );
     });
 
-    const unsubTasks = subscribeToTasks((remoteTasks) => {
-      setState((prev) => {
-        const next: HseState = {
-          ...prev,
-          tasks: remoteTasks,
-        };
-        stateRef.current = next;
-        return next;
-      });
-      markCloudSynced();
-    });
+    const unsubTasks = subscribeToTasks(
+      (remoteTasks) => {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            tasks: mergeRemoteWithPendingLocal(
+              'tasks',
+              remoteTasks,
+              prev.tasks || []
+            ),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markCloudSynced();
+      },
+      undefined,
+      employeeQueryScope
+    );
 
-    const unsubHandovers = subscribeToShiftHandovers((remoteHandovers) => {
-      setState((prev) => {
-        const next: HseState = {
-          ...prev,
-          shiftHandovers: remoteHandovers,
-        };
-        stateRef.current = next;
-        return next;
-      });
-      markOperationalCollectionReady('handovers');
-      markCloudSynced();
-    });
+    const unsubHandovers = subscribeToShiftHandovers(
+      (remoteHandovers) => {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            shiftHandovers: mergeRemoteWithPendingLocal(
+              'shift_handovers',
+              remoteHandovers,
+              prev.shiftHandovers || []
+            ),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markOperationalCollectionReady('handovers');
+        markCloudSynced();
+      },
+      undefined,
+      employeeQueryScope
+    );
 
-    const unsubReports = subscribeToReports((remoteReports) => {
-      setState((prev) => {
-        const next: HseState = {
-          ...prev,
-          reports: remoteReports,
-        };
-        stateRef.current = next;
-        return next;
-      });
-      markOperationalCollectionReady('reports');
-      markCloudSynced();
-    });
+    const unsubReports = subscribeToReports(
+      (remoteReports) => {
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            reports: mergeRemoteWithPendingLocal(
+              'reports',
+              remoteReports,
+              prev.reports || []
+            ),
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markOperationalCollectionReady('reports');
+        markCloudSynced();
+      },
+      undefined,
+      employeeQueryScope
+    );
 
     const unsubAttendances = subscribeToShiftAttendances(
       (remoteAttendances) => {
         if (!listenerActive) return;
         setState((prev) => {
+          const mergedAttendances = mergeRemoteWithPendingLocal(
+            'shift_attendances',
+            remoteAttendances,
+            prev.shiftAttendances || []
+          );
+          // Strictly deduplicate by date + shift keeping newest updatedAt / canonical docId
+          const byDateShift = new Map<string, ShiftAttendanceRecord>();
+          for (const rec of mergedAttendances) {
+            const key = `${rec.date}__${rec.shift}`;
+            const existing = byDateShift.get(key);
+            if (!existing) {
+              byDateShift.set(key, rec);
+              continue;
+            }
+            const recMs = Date.parse(rec.updatedAt || rec.submittedAt || '') || 0;
+            const existingMs =
+              Date.parse(existing.updatedAt || existing.submittedAt || '') || 0;
+            const canonicalId = buildShiftAttendanceDocId(rec.date, rec.shift);
+            if (
+              recMs > existingMs ||
+              (recMs === existingMs && rec.id === canonicalId)
+            ) {
+              byDateShift.set(key, rec);
+            }
+          }
+          const SHIFT_RANK: Record<ShiftType, number> = {
+            night: 3,
+            evening: 2,
+            morning: 1,
+          };
+          const dedupedAttendances = Array.from(byDateShift.values()).sort((a, b) => {
+            const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+            if (dateCmp !== 0) return dateCmp;
+            return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
+          });
           const next: HseState = {
             ...prev,
-            shiftAttendances: remoteAttendances,
+            shiftAttendances: dedupedAttendances,
           };
           stateRef.current = next;
           return next;
@@ -1225,21 +1354,44 @@ export default function App() {
       }
     );
 
-    // Quota-optimized one-time reads for low-frequency & configuration collections
-    // (eliminates 4 permanent background onSnapshot listeners per device)
-    void loadSupervisorDailyReportsFromFirestore().then((remoteDailyReports) => {
-      if (!listenerActive) return;
+    // Real-time bounded listener for Supervisor Daily Reports (non-isolated roles only)
+    // so submitted/confirmed/returned daily reports appear immediately without page refresh.
+    let unsubDailyReports: (() => void) | null = null;
+    if (isIsolatedSession) {
       setState((prev) => {
         const next: HseState = {
           ...prev,
-          supervisorDailyReports: remoteDailyReports,
+          supervisorDailyReports: [],
         };
         stateRef.current = next;
         return next;
       });
       markOperationalCollectionReady('dailyReports');
-      markCloudSynced();
-    });
+    } else {
+      unsubDailyReports = subscribeToSupervisorDailyReports(
+        (remoteDailyReports) => {
+          if (!listenerActive) return;
+          setState((prev) => {
+            const next: HseState = {
+              ...prev,
+              supervisorDailyReports: mergeRemoteWithPendingLocal(
+                'supervisor_daily_reports',
+                remoteDailyReports,
+                prev.supervisorDailyReports || []
+              ),
+            };
+            stateRef.current = next;
+            return next;
+          });
+          markOperationalCollectionReady('dailyReports');
+          markCloudSynced();
+        },
+        () => {
+          if (!listenerActive) return;
+          markOperationalCollectionReady('dailyReports');
+        }
+      );
+    }
 
     void loadSystemSettingsFromFirestore().then((remoteSettings) => {
       if (!listenerActive) return;
@@ -1282,18 +1434,42 @@ export default function App() {
       });
     });
 
-    void loadPerformanceAlertsFromFirestore().then((remoteAlerts) => {
-      if (!listenerActive) return;
-      setState((prev) => {
-        const next: HseState = {
-          ...prev,
-          performanceAlerts: remoteAlerts,
-        };
-        stateRef.current = next;
-        return next;
-      });
-      markCloudSynced();
-    });
+    // Real-time role-scoped listeners for Performance Alerts & Administrative Violation Minutes
+    // so new notices and triple-approval updates reflect instantaneously across all devices.
+    const unsubPerformanceAlerts = subscribeToPerformanceAlerts(
+      (remoteAlerts) => {
+        if (!listenerActive) return;
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            performanceAlerts: remoteAlerts,
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markCloudSynced();
+      },
+      undefined,
+      employeeQueryScope
+    );
+
+    loadedOperationalCollectionsRef.current.add('admin_minutes');
+    const unsubAdminMinutes = subscribeToAdminMinutes(
+      (remoteMinutes) => {
+        if (!listenerActive) return;
+        setState((prev) => {
+          const next: HseState = {
+            ...prev,
+            adminMinutes: remoteMinutes,
+          };
+          stateRef.current = next;
+          return next;
+        });
+        markCloudSynced();
+      },
+      undefined,
+      employeeQueryScope
+    );
 
     return () => {
       listenerActive = false;
@@ -1303,11 +1479,16 @@ export default function App() {
       unsubHandovers();
       unsubReports();
       unsubAttendances();
+      unsubDailyReports?.();
+      unsubPerformanceAlerts();
+      unsubAdminMinutes();
     };
   }, [
     activeUserId,
     activeUser?.loginId,
     activeUser?.username,
+    activeUser?.role,
+    activeUser?.roles,
     markCloudSynced,
     pushToast,
   ]);
@@ -1429,62 +1610,61 @@ export default function App() {
       };
     }
 
-    // Strictly READ-ONLY lookup from Cloud Firestore `users` collection first (ZERO Firestore writes on login),
-    // with automatic fallback to localStorage-cached user directory if cloud quota is throttled.
-    let candidateUser: UserAccount | undefined;
-    try {
-      const remoteLookup = await findUserInFirestoreByIdentifier(identifier);
-      if (remoteLookup.quotaExceeded) {
-        setCloudSyncStatus('quota');
-      } else {
-        const fetchedUsers = remoteLookup.allUsers?.length
-          ? remoteLookup.allUsers
-          : remoteLookup.user
-            ? [remoteLookup.user]
-            : [];
-        const fetchedDeleted = remoteLookup.deletedUserIds || [];
+    // Check local cached directory first to avoid redundant client-side Firestore reads on every login;
+    // PIN verification ALWAYS runs strictly on the server (/api/auth/verify-pin).
+    const initialDeletedSet = buildDeletedUserSet(stateRef.current.deletedUserIds);
+    let candidateUser: UserAccount | undefined = stateRef.current.users.find((u) => {
+      if (isUserDeleted(u, initialDeletedSet)) return false;
+      const candidates = [u.loginId, u.username, u.email]
+        .map((field) => normalizeCredentialInput(field).toLowerCase())
+        .filter(Boolean);
+      return candidates.includes(identifier);
+    });
 
-        if (fetchedUsers.length > 0 || fetchedDeleted.length > 0) {
-          const combinedDeleted = Array.from(
-            new Set([
-              ...(stateRef.current.deletedUserIds || []),
-              ...fetchedDeleted,
-            ])
-          );
-          const deletedSet = buildDeletedUserSet(combinedDeleted);
-          const merged = mergeStates(stateRef.current, {
-            ...stateRef.current,
-            users: fetchedUsers.length > 0 ? fetchedUsers : stateRef.current.users,
-            deletedUserIds: combinedDeleted,
-          });
-          const cleaned: HseState = {
-            ...merged,
-            deletedUserIds: combinedDeleted,
-            users: merged.users.filter((u) => !isUserDeleted(u, deletedSet)),
-          };
-          const saved = persistState(cleaned, true);
-          stateRef.current = saved;
-          setState(saved);
-          markCloudSynced();
-        }
+    if (!candidateUser && cloudSyncStatus !== 'quota') {
+      try {
+        const remoteLookup = await findUserInFirestoreByIdentifier(identifier);
+        if (remoteLookup.quotaExceeded) {
+          setCloudSyncStatus('quota');
+        } else {
+          const fetchedUsers = remoteLookup.allUsers?.length
+            ? remoteLookup.allUsers
+            : remoteLookup.user
+              ? [remoteLookup.user]
+              : [];
+          const fetchedDeleted = remoteLookup.deletedUserIds || [];
 
-        if (remoteLookup.user) {
-          candidateUser = remoteLookup.user;
+          if (fetchedUsers.length > 0 || fetchedDeleted.length > 0) {
+            const combinedDeleted = Array.from(
+              new Set([
+                ...(stateRef.current.deletedUserIds || []),
+                ...fetchedDeleted,
+              ])
+            );
+            const deletedSet = buildDeletedUserSet(combinedDeleted);
+            const merged = mergeStates(stateRef.current, {
+              ...stateRef.current,
+              users: fetchedUsers.length > 0 ? fetchedUsers : stateRef.current.users,
+              deletedUserIds: combinedDeleted,
+            });
+            const cleaned: HseState = {
+              ...merged,
+              deletedUserIds: combinedDeleted,
+              users: merged.users.filter((u) => !isUserDeleted(u, deletedSet)),
+            };
+            const saved = persistState(cleaned, true);
+            stateRef.current = saved;
+            setState(saved);
+            markCloudSynced();
+          }
+
+          if (remoteLookup.user) {
+            candidateUser = remoteLookup.user;
+          }
         }
+      } catch {
+        // Offline / throttled fallback — server /api/auth/verify-pin remains authoritative
       }
-    } catch {
-      // Offline / throttled fallback to cached user directory below
-    }
-
-    if (!candidateUser) {
-      const deletedSet = buildDeletedUserSet(stateRef.current.deletedUserIds);
-      candidateUser = stateRef.current.users.find((u) => {
-        if (isUserDeleted(u, deletedSet)) return false;
-        const candidates = [u.loginId, u.username, u.email]
-          .map((field) => normalizeCredentialInput(field).toLowerCase())
-          .filter(Boolean);
-        return candidates.includes(identifier);
-      });
     }
 
     const deviceId = getOrCreateDeviceId();
@@ -1513,6 +1693,7 @@ export default function App() {
         valid?: boolean;
         locked?: boolean;
         serviceUnavailable?: boolean;
+        quotaExceeded?: boolean;
         error?: string;
         lockoutUntil?: number;
         lockRemainingMs?: number;
@@ -1534,13 +1715,22 @@ export default function App() {
         };
       };
 
+      if (data.quotaExceeded) {
+        setCloudSyncStatus('quota');
+      }
+
       if (res.status === 503 || data.serviceUnavailable) {
         return {
           error:
-            data.error ||
-            (state.lang === 'ar'
-              ? 'تعذر الاتصال بقاعدة البيانات السحابية للتحقق من بيانات الدخول حالياً. يرجى المحاولة مرة أخرى.'
-              : 'Unable to reach cloud database for credential verification. Please try again shortly.'),
+            data.quotaExceeded
+              ? state.lang === 'ar'
+                ? data.error ||
+                  'تم بلوغ الحد اليومي المجاني لقراءات قاعدة البيانات (Firestore Quota). تتجدد الحصة تلقائياً منتصف الليل بتوقيت المحيط الهادئ أو بترقية خطة Firebase.'
+                : 'Daily free Firestore read quota exceeded. Quota resets daily at midnight Pacific time or upon upgrading the Firebase plan.'
+              : data.error ||
+                (state.lang === 'ar'
+                  ? 'تعذر الاتصال بقاعدة البيانات السحابية للتحقق من بيانات الدخول حالياً. يرجى المحاولة مرة أخرى.'
+                  : 'Unable to reach cloud database for credential verification. Please try again shortly.'),
           locked: false,
           adminBypass: true,
         };
@@ -2129,28 +2319,36 @@ export default function App() {
     });
   };
 
+  const supervisorPendingSummary = useMemo(
+    () =>
+      getSupervisorPendingReviewSummary({
+        reports: state.reports,
+        tasks: state.tasks,
+        dailyReports: state.supervisorDailyReports || [],
+        users: state.users,
+      }),
+    [state.reports, state.tasks, state.supervisorDailyReports, state.users]
+  );
+
   // Distinct RBAC Navigation per Role: Manager vs Supervisor vs Officer
   const routes: NavRouteItem[] = useMemo(() => {
     if (!activeUser) return [];
 
-    const pendingDailyForSupervisorCount = (
-      state.supervisorDailyReports || []
-    ).filter(isDailyReportPendingSupervisorReview).length;
+    const pendingDailyForSupervisorCount =
+      supervisorPendingSummary.pendingDailyReportsCount;
     const pendingDailyForManagerCount = (
       state.supervisorDailyReports || []
     ).filter((d) => getDailyReportEffectiveStage(d) === 'pending_manager').length;
 
-    const pendingSupervisor =
-      state.reports.filter((r) => r.status === 'pending_supervisor').length +
-      state.tasks.filter((tk) => tk.status === 'pending_supervisor').length +
-      pendingDailyForSupervisorCount;
-    const awaitingManagerSealCount =
-      state.reports.filter(
-        (r) =>
-          (r.status === 'approved_by_supervisor' ||
-            r.status === 'pending_manager') &&
-          !r.managerApprovedAt
-      ).length + pendingDailyForManagerCount;
+    const pendingSupervisor = supervisorPendingSummary.totalPendingCount;
+    const awaitingManagerSealCount = state.reports.filter(
+      (r) =>
+        requiresManagerFinalSeal(r) &&
+        (r.status === 'approved_by_supervisor' ||
+          r.status === 'pending_manager') &&
+        !r.cancelledAt &&
+        !r.managerApprovedAt
+    ).length;
     const pendingInvestigationsForManager = state.reports.filter(
       (r) =>
         isIncidentInvestigationReport(r) &&
@@ -2247,11 +2445,11 @@ export default function App() {
       ];
     }
 
-    if (isSupervisorTier(activeUser.role)) {
+    if (hasSupervisorRole(activeUser)) {
       const incomingReportsCount = state.reports.filter(
         (r) =>
           (r.category !== 'inspection' || Boolean(r.workflowTrack)) &&
-          r.status === 'pending_supervisor'
+          isReportPendingSupervisorReview(r)
       ).length;
       return [
         { id: 'dashboard', label: t(state.lang, 'navDashboard') },
@@ -2312,24 +2510,64 @@ export default function App() {
       ];
     }
 
-    // Safety Officer / Safety Monitor (Field Operations & Control Room)
-    // Strictly hides Manager/Supervisor-only Incident Investigations (INV-) and Consolidated Daily Reports.
+    // Isolated Safety Officer / Safety Monitor Navigation (Personal Track ONLY):
+    // Strictly hides all hotel-wide supervision, approvals, user management, KPI,
+    // colleague shift rosters, and hotel-wide floors directory tabs.
     const officerReturnedCount = state.reports.filter(
       (r) =>
         !isIncidentInvestigationReport(r) &&
-        r.createdById === activeUser.id &&
-        r.status === 'open'
+        matchesEmployeeIdentifier([r.createdById], activeUser) &&
+        (r.status === 'open' || r.status === 'returned')
     ).length;
     const officerOpenTasksCount = state.tasks.filter((tk) =>
       isTaskOpenForUser(tk, activeUser, state.users)
     ).length;
+    const officerMedicalCasesCount = (state.medicalCases || []).filter((mc) =>
+      matchesEmployeeIdentifier([mc.createdById], activeUser)
+    ).length;
 
     return [
-      { id: 'dashboard', label: t(state.lang, 'navDashboard') },
+      {
+        id: 'dashboard',
+        label: state.lang === 'ar' ? 'أدائي ومهامي' : 'My Dashboard',
+      },
+      {
+        id: 'tasks',
+        label: t(state.lang, 'navTasks'),
+        badge: officerOpenTasksCount,
+      },
+      { id: 'inspections', label: t(state.lang, 'navInspections') },
+      {
+        id: 'reports',
+        label: state.lang === 'ar' ? 'البلاغات الميدانية' : 'Field Reports',
+      },
+      {
+        id: 'elevator_reports',
+        label:
+          state.lang === 'ar'
+            ? 'بلاغات المصاعد والاحتجاز'
+            : 'Elevator & Entrapment',
+      },
+      {
+        id: 'reports_archive',
+        label:
+          state.lang === 'ar' ? 'سجل تقاريري وجولاتي' : 'My Reports Archive',
+        badge: officerReturnedCount,
+      },
+      {
+        id: 'admin_minutes',
+        label: t(state.lang, 'navAdminMinutes'),
+        badge: (state.adminMinutes || []).filter(
+          (m) =>
+            m.status !== 'cancelled' &&
+            m.approvalStage === 'pending_employee' &&
+            matchesEmployeeIdentifier([m.employeeId, m.employeeLoginId], activeUser)
+        ).length,
+      },
       {
         id: 'medical_cases',
         label: t(state.lang, 'navMedicalCases'),
-        badge: medicalCasesCount,
+        badge: officerMedicalCasesCount,
       },
       {
         id: 'shift_attendance',
@@ -2340,37 +2578,6 @@ export default function App() {
         label: t(state.lang, 'navShiftHandover'),
         badge: pendingMyHandoversCount,
       },
-      { id: 'inspections', label: t(state.lang, 'navInspections') },
-      {
-        id: 'tasks',
-        label: t(state.lang, 'navTasks'),
-        badge: officerOpenTasksCount,
-      },
-      {
-        id: 'reports',
-        label: 'البلاغات الميدانية',
-      },
-      {
-        id: 'elevator_reports',
-        label: 'بلاغات المصاعد والاحتجاز',
-      },
-      {
-        id: 'reports_archive',
-        label: 'التقارير وسجل المتابعة',
-        badge: officerReturnedCount,
-      },
-      {
-        id: 'admin_minutes',
-        label: t(state.lang, 'navAdminMinutes'),
-        badge: (state.adminMinutes || []).filter(
-          (m) =>
-            m.status !== 'cancelled' &&
-            m.approvalStage === 'pending_employee' &&
-            (m.employeeId === activeUser.id ||
-              m.employeeLoginId === activeUser.loginId)
-        ).length,
-      },
-      { id: 'floors', label: t(state.lang, 'navFloors') },
     ];
   }, [
     activeUser,
@@ -2383,11 +2590,97 @@ export default function App() {
     state.supervisorDailyReports,
     state.shiftHandovers,
     state.users,
+    supervisorPendingSummary,
   ]);
 
-  const effectiveRoute: RouteId = routes.some((r) => r.id === activeRoute)
-    ? activeRoute
-    : 'dashboard';
+  const effectiveRoute: RouteId =
+    activeUser &&
+    canAccessRouteForUser(activeRoute, activeUser) &&
+    routes.some((r) => r.id === activeRoute)
+      ? activeRoute
+      : 'dashboard';
+
+  const activeUserRef = useRef<UserAccount | null>(activeUser);
+  activeUserRef.current = activeUser;
+
+  // Strict Frontend & URL Route Guard:
+  // Runs ONLY on login/role-change and browser popstate/hashchange events (never on in-app clicks)
+  // so clicking navigation items is instantaneous with zero revert loop, while direct unauthorized
+  // URLs (/admin, /supervision, /users, /oversight, etc.) are strictly blocked and redirected.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const currentUser = activeUserRef.current;
+    if (!currentUser) {
+      // Reset stale hash when signed out so the next user on a shared device starts cleanly on /
+      if (window.location.hash) {
+        try {
+          window.history.replaceState(null, '', window.location.pathname || '/');
+        } catch {
+          // Non-fatal in restricted iframe history
+        }
+      }
+      return;
+    }
+
+    const enforceBrowserUrlGuard = () => {
+      const userNow = activeUserRef.current;
+      if (!userNow) return;
+      const hashRoute = resolveRouteFromPathname(window.location.hash);
+      const pathRoute = resolveRouteFromPathname(window.location.pathname);
+      const requested = hashRoute || pathRoute;
+      if (!requested) return;
+
+      if (!canAccessRouteForUser(requested, userNow)) {
+        setActiveRoute('dashboard');
+        try {
+          window.history.replaceState(null, '', '/');
+        } catch {
+          // Non-fatal in restricted iframe history
+        }
+        pushToast(
+          stateRef.current.lang === 'ar'
+            ? 'غير مصرح لك بالوصول إلى لوحة الإشراف أو الإدارة — تم تحويلك إلى صفحتك الشخصية.'
+            : 'Unauthorized route for your role — redirected to your personal workspace.',
+          'warning'
+        );
+      } else {
+        setActiveRoute((prev) => (prev === requested ? prev : requested));
+      }
+    };
+
+    enforceBrowserUrlGuard();
+    window.addEventListener('popstate', enforceBrowserUrlGuard);
+    window.addEventListener('hashchange', enforceBrowserUrlGuard);
+    return () => {
+      window.removeEventListener('popstate', enforceBrowserUrlGuard);
+      window.removeEventListener('hashchange', enforceBrowserUrlGuard);
+    };
+  }, [activeUser?.id, activeUser?.role, pushToast]);
+
+  // Keep URL hash cleanly aligned with the active authorized route and scroll to top on navigation
+  useEffect(() => {
+    if (!activeUser || typeof window === 'undefined') return;
+    if (!canAccessRouteForUser(activeRoute, activeUser)) {
+      setActiveRoute('dashboard');
+      return;
+    }
+    const targetHash =
+      effectiveRoute === 'dashboard'
+        ? ''
+        : `#${getPathnameForRoute(effectiveRoute)}`;
+    const hasRoutePathname = Boolean(
+      resolveRouteFromPathname(window.location.pathname)
+    );
+    const normalizedPath = hasRoutePathname ? '/' : window.location.pathname || '/';
+    if (window.location.hash !== targetHash || hasRoutePathname) {
+      try {
+        window.history.replaceState(null, '', `${normalizedPath}${targetHash}`);
+      } catch {
+        // Non-fatal
+      }
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeUser?.id, activeUser?.role, activeRoute, effectiveRoute]);
 
   const currentPageTitle =
     routes.find((r) => r.id === effectiveRoute)?.label ||
@@ -2420,14 +2713,18 @@ export default function App() {
         );
       }
 
-      const isEmergencyOrMedical =
-        n.isGlobalEmergency === true ||
+      const isMedicalNotification =
         n.targetRoute === 'medical_cases' ||
         Boolean(n.medicalCaseId) ||
         n.id.startsWith('NTF-MED');
 
-      if (isEmergencyOrMedical) {
-        return true;
+      // Medical & first-aid case notifications are routed EXCLUSIVELY to Safety Manager only
+      if (isMedicalNotification) {
+        return isExclusiveSafetyManager(user);
+      }
+
+      if (n.isGlobalEmergency === true) {
+        return isExclusiveSafetyManager(user);
       }
 
       if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
@@ -2448,7 +2745,6 @@ export default function App() {
 
       if (isSystemAdmin(user)) {
         if (
-          isEmergencyOrMedical ||
           Boolean(n.reportId) ||
           n.targetRole === 'manager' ||
           n.targetRole === 'supervisor' ||
@@ -2518,12 +2814,21 @@ export default function App() {
         n.id.startsWith('NTF-MED'))
   );
 
+  const isIsolatedEmployee = isIsolatedEmployeeRole(activeUser);
+
   const allVisibleReportsIncludingVoided = useMemo(() => {
+    if (isIsolatedEmployee && activeUser) {
+      return state.reports.filter(
+        (r) =>
+          !isIncidentInvestigationReport(r) &&
+          matchesEmployeeIdentifier([r.createdById], activeUser)
+      );
+    }
     if (canAccessIncidentInvestigation(activeUser)) {
       return state.reports;
     }
     return state.reports.filter((r) => !isIncidentInvestigationReport(r));
-  }, [activeUser, state.reports]);
+  }, [activeUser, isIsolatedEmployee, state.reports]);
 
   // Voided records (`سجل ملغى`) appear ONLY in the Archive — never in active operational queues/dashboards
   const visibleReportsForUser = useMemo(() => {
@@ -2532,39 +2837,58 @@ export default function App() {
     );
   }, [allVisibleReportsIncludingVoided]);
 
+  const visibleTasksForUser = useMemo(() => {
+    if (isIsolatedEmployee && activeUser) {
+      return state.tasks.filter((tk) => isTaskAssignedToUser(tk, activeUser));
+    }
+    return state.tasks;
+  }, [activeUser, isIsolatedEmployee, state.tasks]);
+
+  const visibleAdminMinutesForUser = useMemo(() => {
+    const allMinutes = state.adminMinutes || [];
+    if (isIsolatedEmployee && activeUser) {
+      return allMinutes.filter((m) =>
+        matchesEmployeeIdentifier([m.employeeId, m.employeeLoginId], activeUser)
+      );
+    }
+    return allMinutes;
+  }, [activeUser, isIsolatedEmployee, state.adminMinutes]);
+
+  const visiblePerformanceAlertsForUser = useMemo(() => {
+    const allAlerts = state.performanceAlerts || [];
+    if (isIsolatedEmployee && activeUser) {
+      return allAlerts.filter((a) =>
+        matchesEmployeeIdentifier([a.targetUserId, a.targetLoginId], activeUser)
+      );
+    }
+    return allAlerts;
+  }, [activeUser, isIsolatedEmployee, state.performanceAlerts]);
+
+  const visibleMedicalCasesForUser = useMemo(() => {
+    const allCases = state.medicalCases || [];
+    if (isIsolatedEmployee && activeUser) {
+      return allCases.filter((mc) =>
+        matchesEmployeeIdentifier([mc.createdById], activeUser)
+      );
+    }
+    return allCases;
+  }, [activeUser, isIsolatedEmployee, state.medicalCases]);
+
   const awaitingManagerReports = useMemo(
     () =>
       state.reports.filter(
         (r) =>
+          requiresManagerFinalSeal(r) &&
+          r.status !== 'cancelled' &&
+          !r.cancelledAt &&
           (r.status === 'approved_by_supervisor' ||
             r.status === 'pending_manager') &&
-          r.managerNotified &&
           !r.managerApprovedAt
       ),
     [state.reports]
   );
 
-  const awaitingManagerDailyReportsCount = useMemo(
-    () =>
-      (state.supervisorDailyReports || []).filter(
-        (d) => getDailyReportEffectiveStage(d) === 'pending_manager'
-      ).length,
-    [state.supervisorDailyReports]
-  );
-
-  const pendingSupervisorItemsCount = useMemo(
-    () =>
-      state.reports.filter((r) => r.status === 'pending_supervisor').length +
-      state.tasks.filter(
-        (tk) =>
-          tk.status === 'pending_supervisor' ||
-          tk.status === 'completed_by_staff'
-      ).length +
-      (state.supervisorDailyReports || []).filter(
-        isDailyReportPendingSupervisorReview
-      ).length,
-    [state.reports, state.tasks, state.supervisorDailyReports]
-  );
+  const pendingSupervisorItemsCount = supervisorPendingSummary.totalPendingCount;
 
   const officerOpenTasksCount = useMemo(() => {
     if (
@@ -2605,13 +2929,13 @@ export default function App() {
     return `${prefix}-${maxNum + 1}-${suffix}`;
   };
 
-  const syncReportAndNotifications = (
+  const syncReportAndNotifications = async (
     report: HseReport,
     notifs: HseNotification[],
     fallbackState: HseState
-  ) => {
+  ): Promise<FirestoreWriteResult> => {
     const uid = activeUser?.id;
-    void trackCloudWrite(
+    const reportWriteResult = await trackCloudWrite(
       saveReportToFirestore(report, fallbackState, uid).then(({ result, report: savedRep }) => {
         // Replace inline base64 with lightweight permanent Storage URLs once uploaded
         const photosChanged =
@@ -2636,12 +2960,19 @@ export default function App() {
         return result;
       })
     );
-    if (notifs.length > 0) {
+    // Strictly send bell notifications ONLY after the report itself is committed to Firestore
+    // so recipients never receive a notification whose target page opens empty.
+    if (
+      notifs.length > 0 &&
+      reportWriteResult.ok &&
+      !reportWriteResult.queuedOffline
+    ) {
       void trackCloudWrite(
         saveNotificationsToFirestore(notifs, fallbackState, uid),
         false
       );
     }
+    return reportWriteResult;
   };
 
   const syncTaskAndNotifications = async (
@@ -2663,13 +2994,47 @@ export default function App() {
         return result;
       })
     );
-    if (notifs.length > 0) {
+    if (
+      notifs.length > 0 &&
+      taskWriteResult.ok &&
+      !taskWriteResult.queuedOffline
+    ) {
       void trackCloudWrite(
         saveNotificationsToFirestore(notifs, fallbackState, uid),
         false
       );
     }
     return taskWriteResult;
+  };
+
+  const submissionGuardRef = useRef<
+    Map<string, { at: number; promise: Promise<unknown> }>
+  >(new Map());
+
+  const runDeduplicatedSubmission = <T,>(
+    fingerprint: string,
+    work: () => Promise<T>,
+    windowMs = 15_000
+  ): Promise<T> => {
+    const now = Date.now();
+    const map = submissionGuardRef.current;
+    for (const [key, entry] of map.entries()) {
+      if (now - entry.at > 60_000) {
+        map.delete(key);
+      }
+    }
+    const existing = map.get(fingerprint);
+    if (existing && now - existing.at < windowMs) {
+      return existing.promise as Promise<T>;
+    }
+    const promise = work().catch((err) => {
+      if (map.get(fingerprint)?.promise === promise) {
+        map.delete(fingerprint);
+      }
+      throw err;
+    });
+    map.set(fingerprint, { at: now, promise });
+    return promise;
   };
 
   // Operational handlers
@@ -2688,6 +3053,19 @@ export default function App() {
     } & Partial<UnifiedWorkflowPayload>
   ) => {
     if (!activeUser) return;
+    const fingerprint = [
+      'inspection',
+      activeUser.id,
+      payload.inspectionTemplate || '',
+      String(payload.title || '').trim(),
+      payload.floor,
+      payload.locationZone,
+      payload.area,
+      payload.immediateAction || '',
+      payload.responsibleDept || '',
+      String((payload.notes || '').length),
+    ].join('|');
+    return runDeduplicatedSubmission(fingerprint, async () => {
     const nowIso = new Date().toISOString();
     const newId = await allocateSequentialReferenceId(
       'INSP',
@@ -2698,18 +3076,44 @@ export default function App() {
       payload.workflowTrack && payload.executingParty && payload.actionStatus
     );
 
+    const approvalTrack = classifyReportApprovalTrack({
+      category: 'inspection',
+      inspectionTemplate: payload.inspectionTemplate,
+      title: payload.title,
+      notes: payload.notes,
+      area: payload.area,
+      severity: payload.severity || 'medium',
+      workflowTrack: payload.workflowTrack,
+    });
+    const baseStage = resolveSubmissionApprovalStage(activeUser, isPreviewMode);
+    const isSupervisorDirectRoutine =
+      baseStage === 'pending_manager' && approvalTrack === 'routine';
+    const approvalStage: WorkflowStatus = isSupervisorDirectRoutine
+      ? 'approved'
+      : baseStage;
+    const isManagerDirectApproved = baseStage === 'approved';
+    const issuerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const issuerRoleAr = isSupportAccount(activeUser)
+      ? 'الدعم الفني'
+      : getRoleLabel('ar', activeUser.role);
+    const officialManagerLabel = `${issuerNameAr} — مدير السلامة`;
+
     const baseInspection: HseReport = {
       id: newId,
       category: 'inspection',
+      approvalTrack,
       ...(payload.inspectionTemplate
         ? { inspectionTemplate: payload.inspectionTemplate }
         : {}),
-      title: payload.title,
+      title:
+        String(payload.title || 'جولة تفتيش ميدانية').trim().slice(0, 290) ||
+        'جولة تفتيش ميدانية',
       floor: payload.floor,
       locationZone: payload.locationZone,
       area: payload.area,
       severity: payload.severity || 'medium',
-      status: 'pending_supervisor',
+      status: approvalStage,
       notes: payload.notes,
       ...(payload.immediateAction
         ? { immediateAction: payload.immediateAction }
@@ -2719,25 +3123,71 @@ export default function App() {
         : {}),
       photos: payload.photos,
       createdById: activeUser.id,
+      createdByLoginId: activeUser.loginId,
       createdByName: activeUser.name,
       createdAt: nowIso,
       updatedAt: nowIso,
-      supervisorNotes: '',
-      reviewedByName: '',
-      reviewedAt: '',
-      managerNotified: false,
-      managerNotifiedAt: '',
+      supervisorNotes: isSupervisorDirectRoutine
+        ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — المُعد والمشرف: ${issuerNameAr} (#${activeUser.loginId}).`
+        : approvalStage === 'pending_manager'
+          ? 'تم إعداد ومراجعة جولة التفتيش الطارئة من المشرف ورفعها للاعتماد والختم النهائي لمدير السلامة.'
+          : '',
+      ...(isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: activeUser.loginId,
+          }
+        : {}),
+      reviewedByName:
+        isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+          ? activeUser.name
+          : '',
+      reviewedAt:
+        isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+          ? nowIso
+          : '',
+      ...(approvalStage === 'approved' ? { approvedAt: nowIso } : {}),
+      managerNotified:
+        approvalStage === 'pending_manager' || isManagerDirectApproved,
+      managerNotifiedAt:
+        approvalStage === 'pending_manager' || isManagerDirectApproved
+          ? nowIso
+          : '',
+      ...(isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+        ? {
+            supervisorStamp: buildOfficialStamp(
+              activeUser,
+              'supervisor',
+              nowIso
+            ),
+          }
+        : {}),
+      ...(isSupervisorDirectRoutine ? { locked: true } : {}),
+      ...(isManagerDirectApproved
+        ? {
+            managerNotes:
+              'تم إعداد واعتماد جولة التفتيش نهائياً ومباشرة من مدير السلامة.',
+            managerApprovedBy: officialManagerLabel,
+            managerApprovedAt: nowIso,
+            managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
+            locked: true,
+          }
+        : {}),
       deliveryChannel: payload.deliveryChannel || 'not_sent',
       preparerStamp: buildOfficialStamp(activeUser, 'preparer', nowIso),
       updateHistory: [
         {
           id: `LOG-${Date.now()}-SUB`,
-          action: 'رفع جولة التفتيش — بانتظار مراجعة المشرف',
+          action: isManagerDirectApproved
+            ? 'رفع واعتماد نهائي مباشر لجولة التفتيش من مدير السلامة'
+            : isSupervisorDirectRoutine
+              ? `اعتماد مباشر (جولة روتينية دون تصعيد) — المشرف: ${issuerNameAr} (#${activeUser.loginId})`
+              : approvalStage === 'pending_manager'
+                ? 'رفع جولة التفتيش الطارئة من المشرف — بانتظار ختم مدير السلامة'
+                : 'رفع جولة التفتيش — بانتظار مراجعة المشرف',
           actorId: activeUser.id,
-          actorName: getLocalizedUserName(activeUser, 'ar') || activeUser.name,
-          actorRoleAr: isSupportAccount(activeUser)
-            ? 'الدعم الفني'
-            : getRoleLabel('ar', activeUser.role),
+          actorName: issuerNameAr,
+          actorRoleAr: issuerRoleAr,
           timestamp: nowIso,
           riyadhTimestamp: formatMakkahTimestamp(nowIso, true),
         },
@@ -2745,7 +3195,52 @@ export default function App() {
     };
 
     let newInspection: HseReport = baseInspection;
-    let newNotif: HseNotification;
+
+    const buildInspectionNotifs = (
+      titleAr: string,
+      titleEn: string,
+      bodyAr: string,
+      bodyEn: string
+    ): HseNotification[] => {
+      if (approvalStage === 'approved') return [];
+      const isPendingManager = approvalStage === 'pending_manager';
+      const recipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        isPendingManager
+          ? [
+              activeUser,
+              ...resolveManagementApprovalRecipientTokens(
+                stateRef.current.users
+              ),
+            ]
+          : [
+              activeUser,
+              ...resolveActiveShiftSupervisors(
+                stateRef.current.users,
+                stateRef.current.shiftAttendances
+              ),
+              ...(approvalTrack === 'emergency_entrapment'
+                ? resolveSafetyManagerRecipientTokens(stateRef.current.users)
+                : []),
+            ]
+      );
+      return [
+        {
+          id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          targetRole: isPendingManager ? 'manager' : 'supervisor',
+          recipientIds: recipients,
+          isGlobalEmergency: false,
+          targetRoute: isPendingManager ? 'final_reports' : 'supervisor_review',
+          reportId: newInspection.id,
+          titleAr,
+          titleEn,
+          bodyAr,
+          bodyEn,
+          read: false,
+          createdAt: nowIso,
+        },
+      ];
+    };
 
     if (
       hasUnifiedWorkflow &&
@@ -2754,11 +3249,6 @@ export default function App() {
       payload.actionStatus &&
       payload.reportReceiver
     ) {
-      const issuerNameAr =
-        getLocalizedUserName(activeUser, 'ar') || activeUser.name;
-      const issuerRoleAr = isSupportAccount(activeUser)
-        ? 'الدعم الفني'
-        : getRoleLabel('ar', activeUser.role);
       const finalDispatchMessage = buildAutomatedBilingualDispatchMessage({
         sourceSection: 'inspections',
         referenceId: newId,
@@ -2797,92 +3287,94 @@ export default function App() {
       const statusAr = getActionStatusLabel(payload.actionStatus, 'ar');
       const statusEn = getActionStatusLabel(payload.actionStatus, 'en');
 
-      const inspectionRecipients = buildTargetedRecipientIds(
-        stateRef.current.users,
-        [
-          activeUser,
-          ...resolveActiveShiftSupervisors(
-            stateRef.current.users,
-            stateRef.current.shiftAttendances
-          ),
-          ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-        ]
+      const notifs = buildInspectionNotifs(
+        approvalStage === 'pending_manager'
+          ? `بلاغ وصيانة بانتظار اعتماد المدير (${executorAr}): ${newInspection.id}`
+          : `بلاغ وصيانة نظام الحريق (${executorAr}): ${newInspection.id}`,
+        approvalStage === 'pending_manager'
+          ? `Fault & Maintenance Awaiting Manager Approval (${executorEn}): ${newInspection.id}`
+          : `Fault & Maintenance Report (${executorEn}): ${newInspection.id}`,
+        approvalStage === 'pending_manager'
+          ? `رفع المشرف ${activeUser.name} بلاغاً (${newInspection.title} — طابق ${newInspection.floor}) إلى (${executorAr}) بانتظار اعتماد مدير السلامة.`
+          : `رفع ${activeUser.name} بلاغاً عبر المسار الموحد (${newInspection.title} — طابق ${newInspection.floor}) إلى (${executorAr}) بحالة (${statusAr}) بانتظار مراجعة المشرف.`,
+        approvalStage === 'pending_manager'
+          ? `Supervisor ${activeUser.name} submitted (${newInspection.title} — Floor ${newInspection.floor}) to (${executorEn}) awaiting Manager approval.`
+          : `${activeUser.name} submitted a unified fault/maintenance report (${newInspection.title} — Floor ${newInspection.floor}) to (${executorEn}) — (${statusEn}) awaiting Supervisor review.`
       );
-
-      newNotif = {
-        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        targetRole: 'supervisor',
-        recipientIds: inspectionRecipients,
-        isGlobalEmergency: false,
-        targetRoute: 'supervisor_review',
-        reportId: newInspection.id,
-        titleAr: `بلاغ وصيانة نظام الحريق (${executorAr}): ${newInspection.id}`,
-        titleEn: `Fault & Maintenance Report (${executorEn}): ${newInspection.id}`,
-        bodyAr: `رفع ${activeUser.name} بلاغاً عبر المسار الموحد (${newInspection.title} — طابق ${newInspection.floor}) إلى (${executorAr}) بحالة (${statusAr}).`,
-        bodyEn: `${activeUser.name} submitted a unified fault/maintenance report (${newInspection.title} — Floor ${newInspection.floor}) to (${executorEn}) — (${statusEn}).`,
-        read: false,
-        createdAt: nowIso,
-      };
 
       const next = updateLocalState((prev) => ({
         ...prev,
         reports: [newInspection, ...prev.reports],
-        notifications: [newNotif, ...prev.notifications],
+        notifications: [...notifs, ...prev.notifications],
       }));
-      syncReportAndNotifications(newInspection, [newNotif], next);
+      const writeRes = await syncReportAndNotifications(
+        newInspection,
+        notifs,
+        next
+      );
 
       setPreselectedFloor(null);
       setDispatchedReport(newInspection);
-      pushToast(
-        state.lang === 'ar'
-          ? `تم حفظ البلاغ وتوجيهه إلى (${executorAr}) بحالة (${statusAr}).`
-          : `Report saved and routed to (${executorEn}) — (${statusEn}).`,
-        'success'
-      );
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        pushToast(
+          approvalStage === 'approved'
+            ? `تم حفظ واعتماد البلاغ (${newInspection.id}) نهائياً بنجاح.`
+            : approvalStage === 'pending_manager'
+              ? `تم حفظ البلاغ (${newInspection.id}) ورفعه مباشرة لمدير السلامة للاعتماد النهائي.`
+              : state.lang === 'ar'
+                ? `تم حفظ البلاغ وتوجيهه إلى (${executorAr}) ورفعه لمراجعة المشرف.`
+                : `Report saved, routed to (${executorEn}), and submitted for Supervisor review.`,
+          'success'
+        );
+      }
       return;
     }
 
     // Tab 1: Pure Field Inspection (NO Fire/Maintenance workflow or dispatch fields)
-    const pureInspectionRecipients = buildTargetedRecipientIds(
-      stateRef.current.users,
-      [
-        activeUser,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-      ]
+    const pureNotifs = buildInspectionNotifs(
+      approvalStage === 'pending_manager'
+        ? `جولة تفتيش بانتظار اعتماد مدير السلامة: ${newInspection.id}`
+        : `جولة تفتيش ميدانية جديدة: ${newInspection.id}`,
+      approvalStage === 'pending_manager'
+        ? `Field Inspection Awaiting Manager Approval: ${newInspection.id}`
+        : `New Field Inspection: ${newInspection.id}`,
+      approvalStage === 'pending_manager'
+        ? `رفع المشرف ${activeUser.name} جولة التفتيش (${newInspection.title} — طابق ${newInspection.floor}) للاعتماد والختم النهائي.`
+        : `رفع ${activeUser.name} نموذج تفتيش ميداني (${newInspection.title} — طابق ${newInspection.floor}) لمراجعة المشرف.`,
+      approvalStage === 'pending_manager'
+        ? `Supervisor ${activeUser.name} submitted field inspection (${newInspection.title} — Floor ${newInspection.floor}) for final Manager approval.`
+        : `${activeUser.name} submitted field inspection (${newInspection.title} — Floor ${newInspection.floor}) for Supervisor review.`
     );
-    newNotif = {
-      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      targetRole: 'supervisor',
-      recipientIds: pureInspectionRecipients,
-      isGlobalEmergency: false,
-      targetRoute: 'supervisor_review',
-      reportId: newInspection.id,
-      titleAr: `جولة تفتيش ميدانية جديدة: ${newInspection.id}`,
-      titleEn: `New Field Inspection: ${newInspection.id}`,
-      bodyAr: `رفع ${activeUser.name} نموذج تفتيش ميداني (${newInspection.title} — طابق ${newInspection.floor}) للمراجعة والاعتماد.`,
-      bodyEn: `${activeUser.name} submitted field inspection (${newInspection.title} — Floor ${newInspection.floor}) for review and approval.`,
-      read: false,
-      createdAt: nowIso,
-    };
 
     const next = updateLocalState((prev) => ({
       ...prev,
       reports: [newInspection, ...prev.reports],
-      notifications: [newNotif, ...prev.notifications],
+      notifications: [...pureNotifs, ...prev.notifications],
     }));
-    syncReportAndNotifications(newInspection, [newNotif], next);
+    const pureWriteRes = await syncReportAndNotifications(
+      newInspection,
+      pureNotifs,
+      next
+    );
 
     setPreselectedFloor(null);
-    pushToast(
-      state.lang === 'ar'
-        ? `تم حفظ جولة التفتيش الميدانية (${newInspection.id}) بنجاح ورفعها للاعتماد.`
-        : `Field inspection (${newInspection.id}) saved and submitted for approval.`,
-      'success'
-    );
+    if (pureWriteRes.ok && !pureWriteRes.queuedOffline) {
+      pushToast(
+        approvalStage === 'approved'
+          ? state.lang === 'ar'
+            ? `تم حفظ واعتماد جولة التفتيش (${newInspection.id}) نهائياً بنجاح.`
+            : `Field inspection (${newInspection.id}) auto-approved and saved.`
+          : approvalStage === 'pending_manager'
+            ? state.lang === 'ar'
+              ? `تم حفظ جولة التفتيش (${newInspection.id}) ورفعها مباشرة لاعتماد مدير السلامة.`
+              : `Field inspection (${newInspection.id}) saved and submitted for Safety Manager approval.`
+            : state.lang === 'ar'
+              ? `تم حفظ جولة التفتيش الميدانية (${newInspection.id}) ورفعها لمراجعة المشرف.`
+              : `Field inspection (${newInspection.id}) saved and submitted for Supervisor review.`,
+        'success'
+      );
+    }
+    });
   };
 
   const handleSubmitReport = async (
@@ -2898,6 +3390,19 @@ export default function App() {
     } & Partial<UnifiedWorkflowPayload>
   ) => {
     if (!activeUser) return;
+    const fingerprint = [
+      'report',
+      activeUser.id,
+      payload.category,
+      String(payload.title || '').trim(),
+      payload.floor,
+      payload.locationZone,
+      payload.area,
+      payload.actionStatus || '',
+      payload.executingParty || '',
+      String((payload.photos || []).length),
+    ].join('|');
+    return runDeduplicatedSubmission(fingerprint, async () => {
     const nowIso = new Date().toISOString();
     const refPrefix =
       payload.category === 'report'
@@ -2914,6 +3419,23 @@ export default function App() {
     const issuerRoleAr = isSupportAccount(activeUser)
       ? 'الدعم الفني'
       : getRoleLabel('ar', activeUser.role);
+    const officialManagerLabel = `${issuerNameAr} — مدير السلامة`;
+
+    const approvalTrack = classifyReportApprovalTrack({
+      category: payload.category,
+      title: payload.title,
+      notes: payload.notes,
+      area: payload.area,
+      severity: payload.severity,
+      workflowTrack: payload.workflowTrack,
+    });
+    const baseStage = resolveSubmissionApprovalStage(activeUser, isPreviewMode);
+    const isSupervisorDirectRoutine =
+      baseStage === 'pending_manager' && approvalTrack === 'routine';
+    const approvalStage: WorkflowStatus = isSupervisorDirectRoutine
+      ? 'approved'
+      : baseStage;
+    const isManagerDirectApproved = baseStage === 'approved';
 
     const resolvedMeta = resolveReportCardMetadata(payload);
     const hasUnifiedReportDispatch = Boolean(
@@ -2951,23 +3473,68 @@ export default function App() {
     const newReport: HseReport = {
       id: newId,
       category: payload.category,
-      title: payload.title,
+      approvalTrack,
+      title:
+        String(payload.title || 'بلاغ سلامة ميداني').trim().slice(0, 290) ||
+        'بلاغ سلامة ميداني',
       floor: payload.floor,
       locationZone: payload.locationZone,
       area: payload.area,
       severity: payload.severity,
-      status: 'pending_supervisor',
+      status: approvalStage,
       notes: payload.notes,
       photos: payload.photos,
       createdById: activeUser.id,
+      createdByLoginId: activeUser.loginId,
       createdByName: activeUser.name,
       createdAt: nowIso,
       updatedAt: nowIso,
-      supervisorNotes: '',
-      reviewedByName: '',
-      reviewedAt: '',
-      managerNotified: false,
-      managerNotifiedAt: '',
+      supervisorNotes: isSupervisorDirectRoutine
+        ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — المشرف: ${issuerNameAr} (#${activeUser.loginId}).`
+        : approvalStage === 'pending_manager'
+          ? 'تم إعداد ومراجعة بلاغ الطوارئ / الاحتجاز من المشرف ورفعه للختم النهائي من مدير السلامة.'
+          : '',
+      ...(isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: activeUser.loginId,
+          }
+        : {}),
+      reviewedByName:
+        isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+          ? activeUser.name
+          : '',
+      reviewedAt:
+        isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+          ? nowIso
+          : '',
+      ...(approvalStage === 'approved' ? { approvedAt: nowIso } : {}),
+      managerNotified:
+        approvalStage === 'pending_manager' || isManagerDirectApproved,
+      managerNotifiedAt:
+        approvalStage === 'pending_manager' || isManagerDirectApproved
+          ? nowIso
+          : '',
+      ...(isSupervisorDirectRoutine || approvalStage === 'pending_manager'
+        ? {
+            supervisorStamp: buildOfficialStamp(
+              activeUser,
+              'supervisor',
+              nowIso
+            ),
+          }
+        : {}),
+      ...(isSupervisorDirectRoutine ? { locked: true } : {}),
+      ...(isManagerDirectApproved
+        ? {
+            managerNotes:
+              'تم إعداد واعتماد البلاغ الميداني نهائياً ومباشرة من مدير السلامة.',
+            managerApprovedBy: officialManagerLabel,
+            managerApprovedAt: nowIso,
+            managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
+            locked: true,
+          }
+        : {}),
       ...(payload.locationType ? { locationType: payload.locationType } : {}),
       ...(payload.inspectionReference
         ? { inspectionReference: payload.inspectionReference }
@@ -2988,12 +3555,22 @@ export default function App() {
             automatedDispatchMessage: finalDispatchMessage,
             automatedDispatchSentAt: nowIso,
           }
-        : {}),
+        : payload.actionStatus
+          ? { actionStatus: payload.actionStatus }
+          : {}),
       preparerStamp: buildOfficialStamp(activeUser, 'preparer', nowIso),
       updateHistory: [
         {
           id: `LOG-${Date.now()}-SUB`,
-          action: 'رفع البلاغ الميداني — بانتظار مراجعة المشرف',
+          action: isManagerDirectApproved
+            ? 'رفع واعتماد نهائي مباشر للبلاغ الميداني من مدير السلامة'
+            : isSupervisorDirectRoutine
+              ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — المشرف: ${issuerNameAr} (#${activeUser.loginId})`
+              : approvalStage === 'pending_manager'
+                ? 'رفع بلاغ الطوارئ / الاحتجاز من المشرف — بانتظار ختم مدير السلامة'
+                : isResolvedOnSubmit
+                  ? 'رفع البلاغ الميداني (تم الإصلاح ميدانياً) — بانتظار مراجعة المشرف'
+                  : 'رفع البلاغ الميداني — بانتظار مراجعة المشرف',
           actorId: activeUser.id,
           actorName: issuerNameAr,
           actorRoleAr: issuerRoleAr,
@@ -3004,80 +3581,119 @@ export default function App() {
     };
 
     const isIncident = payload.category === 'incident';
-    const reportRecipients = buildTargetedRecipientIds(stateRef.current.users, [
-      activeUser,
-      ...resolveActiveShiftSupervisors(
-        stateRef.current.users,
-        stateRef.current.shiftAttendances
-      ),
-      ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-    ]);
-
     const executorAr = hasUnifiedReportDispatch
       ? resolvedMeta.responsibleDeptAr ||
         getExecutingPartyLabel(payload.executingParty, 'ar')
       : '';
     const statusAr = isResolvedOnSubmit
-      ? 'مغلق'
+      ? 'تم الإصلاح ميدانياً'
       : hasUnifiedReportDispatch
         ? getActionStatusLabel(payload.actionStatus, 'ar')
         : '';
 
-    const newNotif: HseNotification = {
-      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      targetRole: 'supervisor',
-      recipientIds: reportRecipients,
-      isGlobalEmergency: false,
-      targetRoute: isResolvedOnSubmit ? 'reports_archive' : 'supervisor_review',
-      reportId: newReport.id,
-      titleAr: isResolvedOnSubmit
-        ? `بلاغ ميداني مغلق (تم الإصلاح): ${newReport.id}`
-        : hasUnifiedReportDispatch
-          ? `بلاغ وتقرير سلامة (${executorAr}): ${newReport.id}`
-          : isIncident
-            ? `بلاغ ميداني جديد: ${newReport.id}`
-            : `تقرير سلامة ميداني جديد: ${newReport.id}`,
-      titleEn: isResolvedOnSubmit
-        ? `بلاغ ميداني مغلق (تم الإصلاح): ${newReport.id}`
-        : hasUnifiedReportDispatch
-          ? `بلاغ وتقرير سلامة (${executorAr}): ${newReport.id}`
-          : isIncident
-            ? `بلاغ ميداني جديد: ${newReport.id}`
-            : `تقرير سلامة ميداني جديد: ${newReport.id}`,
-      bodyAr: hasUnifiedReportDispatch
-        ? `أرسل ${issuerNameAr} (${newReport.title}) موجّهاً إلى (${executorAr}) بحالة (${statusAr}).`
-        : `أرسل ${issuerNameAr} (${newReport.title} — الطابق ${newReport.floor}) للمراجعة والاعتماد.`,
-      bodyEn: hasUnifiedReportDispatch
-        ? `أرسل ${issuerNameAr} (${newReport.title}) موجّهاً إلى (${executorAr}) بحالة (${statusAr}).`
-        : `أرسل ${issuerNameAr} (${newReport.title} — الطابق ${newReport.floor}) للمراجعة والاعتماد.`,
-      read: false,
-      createdAt: nowIso,
-    };
+    const notifs: HseNotification[] = [];
+    if (approvalStage !== 'approved') {
+      const isPendingManager = approvalStage === 'pending_manager';
+      const reportRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        isPendingManager
+          ? [
+              activeUser,
+              ...resolveManagementApprovalRecipientTokens(
+                stateRef.current.users
+              ),
+            ]
+          : [
+              activeUser,
+              ...resolveActiveShiftSupervisors(
+                stateRef.current.users,
+                stateRef.current.shiftAttendances
+              ),
+              ...(approvalTrack === 'emergency_entrapment'
+                ? resolveSafetyManagerRecipientTokens(stateRef.current.users)
+                : []),
+            ]
+      );
+
+      notifs.push({
+        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: isPendingManager ? 'manager' : 'supervisor',
+        recipientIds: reportRecipients,
+        isGlobalEmergency: false,
+        targetRoute: isPendingManager ? 'final_reports' : 'supervisor_review',
+        reportId: newReport.id,
+        titleAr: isPendingManager
+          ? isResolvedOnSubmit
+            ? `بلاغ ميداني (تم الإصلاح ميدانياً — بانتظار اعتماد المدير): ${newReport.id}`
+            : `بلاغ وتقرير سلامة بانتظار اعتماد المدير: ${newReport.id}`
+          : isResolvedOnSubmit
+            ? `بلاغ ميداني (تم الإصلاح ميدانياً — بانتظار مراجعة المشرف): ${newReport.id}`
+            : hasUnifiedReportDispatch
+              ? `بلاغ وتقرير سلامة (${executorAr}): ${newReport.id}`
+              : isIncident
+                ? `بلاغ ميداني جديد: ${newReport.id}`
+                : `تقرير سلامة ميداني جديد: ${newReport.id}`,
+        titleEn: isPendingManager
+          ? `Field Report Awaiting Manager Approval: ${newReport.id}`
+          : isResolvedOnSubmit
+            ? `Field Report (Resolved in Field — Awaiting Supervisor Review): ${newReport.id}`
+            : hasUnifiedReportDispatch
+              ? `Safety Report (${executorAr}): ${newReport.id}`
+              : isIncident
+                ? `New Field Incident Report: ${newReport.id}`
+                : `New Field Safety Report: ${newReport.id}`,
+        bodyAr: hasUnifiedReportDispatch
+          ? `أرسل ${issuerNameAr} (${newReport.title}) موجّهاً إلى (${executorAr}) بحالة (${statusAr}) — ${isPendingManager ? 'بانتظار اعتماد مدير السلامة' : 'بانتظار مراجعة المشرف'}.`
+          : `أرسل ${issuerNameAr} (${newReport.title} — الطابق ${newReport.floor}) ${isPendingManager ? 'للاعتماد النهائي من مدير السلامة' : 'لمراجعة وتأكيد المشرف'}.`,
+        bodyEn: hasUnifiedReportDispatch
+          ? `${issuerNameAr} submitted (${newReport.title}) to (${executorAr}) — (${statusAr}) — ${isPendingManager ? 'awaiting Safety Manager approval' : 'awaiting Supervisor review'}.`
+          : `${issuerNameAr} submitted (${newReport.title} — Floor ${newReport.floor}) ${isPendingManager ? 'for Safety Manager final approval' : 'for Supervisor review'}.`,
+        read: false,
+        createdAt: nowIso,
+      });
+    }
 
     const next = updateLocalState((prev) => ({
       ...prev,
       reports: [newReport, ...prev.reports],
-      notifications: [newNotif, ...prev.notifications],
+      notifications: [...notifs, ...prev.notifications],
     }));
-    syncReportAndNotifications(newReport, [newNotif], next);
+    const reportWriteRes = await syncReportAndNotifications(
+      newReport,
+      notifs,
+      next
+    );
 
-    if (isResolvedOnSubmit) {
-      pushToast(
-        `تم حفظ البلاغ (${newReport.id}) بحالة (مغلق — تم إصلاح الملاحظة) بنجاح.`,
-        'success'
-      );
-    } else if (hasUnifiedReportDispatch) {
-      pushToast(
-        `تم حفظ البلاغ (${newReport.id}) وتوجيهه إلى (${executorAr}) بحالة (${statusAr}) بنجاح.`,
-        'success'
-      );
-    } else {
-      pushToast(
-        `تم حفظ ${isIncident ? 'البلاغ الميداني' : 'التقرير الميداني'} (${newReport.id}) ورفعه للمراجعة والاعتماد بنجاح.`,
-        'success'
-      );
+    if (reportWriteRes.ok && !reportWriteRes.queuedOffline) {
+      if (approvalStage === 'approved') {
+        pushToast(
+          `تم حفظ واعتماد البلاغ (${newReport.id}) نهائياً بنجاح.`,
+          'success'
+        );
+      } else if (approvalStage === 'pending_manager') {
+        pushToast(
+          `تم حفظ البلاغ (${newReport.id}) ورفعه مباشرة لمدير السلامة للاعتماد النهائي.`,
+          'success'
+        );
+      } else if (isResolvedOnSubmit) {
+        pushToast(
+          `تم حفظ البلاغ (${newReport.id}) بحالة (تم الإصلاح ميدانياً) ورفعه لمراجعة المشرف بنجاح.`,
+          'success'
+        );
+      } else if (hasUnifiedReportDispatch) {
+        pushToast(
+          `تم حفظ البلاغ (${newReport.id}) وتوجيهه إلى (${executorAr}) ورفعه لمراجعة المشرف بنجاح.`,
+          'success'
+        );
+      } else {
+        pushToast(
+          `تم حفظ ${isIncident ? 'البلاغ الميداني' : 'التقرير الميداني'} (${newReport.id}) ورفعه لمراجعة المشرف بنجاح.`,
+          'success'
+        );
+      }
     }
     return newReport;
+    });
   };
 
   const handleResubmitReport = (
@@ -3099,51 +3715,134 @@ export default function App() {
       return;
     }
     const nowIso = new Date().toISOString();
-    const updatedReport: HseReport = {
+    const approvalTrack = classifyReportApprovalTrack({
       ...target,
       title: payload.title,
       notes: payload.notes,
+    });
+    const baseResubmitStage = resolveSubmissionApprovalStage(
+      activeUser,
+      isPreviewMode
+    );
+    const isSupervisorDirectRoutine =
+      baseResubmitStage === 'pending_manager' && approvalTrack === 'routine';
+    const resubmitStage: WorkflowStatus = isSupervisorDirectRoutine
+      ? 'approved'
+      : baseResubmitStage;
+    const isPendingManager = resubmitStage === 'pending_manager';
+    const isAutoApproved = baseResubmitStage === 'approved';
+    const issuerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+
+    const updatedReport: HseReport = {
+      ...target,
+      approvalTrack,
+      title: payload.title,
+      notes: payload.notes,
       photos: payload.photos,
-      status: 'pending_supervisor',
+      status: resubmitStage,
+      ...(isSupervisorDirectRoutine
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: activeUser.loginId,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            approvedAt: nowIso,
+            supervisorNotes: `اعتماد مباشر (بلاغ روتيني دون تصعيد) — المشرف: ${issuerNameAr} (#${activeUser.loginId}).`,
+            supervisorStamp: buildOfficialStamp(
+              activeUser,
+              'supervisor',
+              nowIso
+            ),
+            managerNotified: false,
+            managerNotifiedAt: '',
+            locked: true,
+          }
+        : {}),
+      ...(isPendingManager
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: activeUser.loginId,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            managerNotified: true,
+            managerNotifiedAt: nowIso,
+            supervisorStamp: buildOfficialStamp(
+              activeUser,
+              'supervisor',
+              nowIso
+            ),
+          }
+        : {}),
+      ...(isAutoApproved
+        ? {
+            approvedAt: nowIso,
+            managerApprovedBy: `${issuerNameAr} — مدير السلامة`,
+            managerApprovedAt: nowIso,
+            managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
+            locked: true,
+          }
+        : {}),
       updatedAt: nowIso,
     };
-    const resubmitRecipients = buildTargetedRecipientIds(
-      stateRef.current.users,
-      [
-        activeUser,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-      ]
-    );
-    const newNotif: HseNotification = {
-      id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      targetRole: 'supervisor',
-      recipientIds: resubmitRecipients,
-      isGlobalEmergency: false,
-      targetRoute: 'supervisor_review',
-      reportId,
-      titleAr: `إعادة إرسال تقرير بعد التعديل: ${reportId}`,
-      titleEn: `Updated Report Resubmitted: ${reportId}`,
-      bodyAr: `حدّث الموظف ${activeUser.name} (${payload.title} — طابق ${target.floor}) وأعاده للاطلاع.`,
-      bodyEn: `${activeUser.name} updated and resubmitted (${payload.title}) for Supervisor review.`,
-      read: false,
-      createdAt: nowIso,
-    };
+
+    const notifs: HseNotification[] = [];
+    if (resubmitStage !== 'approved') {
+      const resubmitRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        isPendingManager
+          ? [
+              activeUser,
+              ...resolveManagementApprovalRecipientTokens(
+                stateRef.current.users
+              ),
+            ]
+          : [
+              activeUser,
+              ...resolveActiveShiftSupervisors(
+                stateRef.current.users,
+                stateRef.current.shiftAttendances
+              ),
+              ...(approvalTrack === 'emergency_entrapment'
+                ? resolveSafetyManagerRecipientTokens(stateRef.current.users)
+                : []),
+            ]
+      );
+      notifs.push({
+        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        targetRole: isPendingManager ? 'manager' : 'supervisor',
+        recipientIds: resubmitRecipients,
+        isGlobalEmergency: false,
+        targetRoute: isPendingManager ? 'final_reports' : 'supervisor_review',
+        reportId,
+        titleAr: isPendingManager
+          ? `إعادة إرسال بلاغ طوارئ بانتظار اعتماد المدير: ${reportId}`
+          : `إعادة إرسال تقرير بعد التعديل: ${reportId}`,
+        titleEn: isPendingManager
+          ? `Resubmitted Emergency Report Awaiting Manager Approval: ${reportId}`
+          : `Updated Report Resubmitted: ${reportId}`,
+        bodyAr: `حدّث ${activeUser.name} (${payload.title} — طابق ${target.floor}) وأعاده ${isPendingManager ? 'للاعتماد النهائي' : 'لمراجعة المشرف'}.`,
+        bodyEn: `${activeUser.name} updated and resubmitted (${payload.title}) for ${isPendingManager ? 'Manager approval' : 'Supervisor review'}.`,
+        read: false,
+        createdAt: nowIso,
+      });
+    }
 
     const next = updateLocalState((prev) => ({
       ...prev,
       reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
-      notifications: [newNotif, ...prev.notifications],
+      notifications: [...notifs, ...prev.notifications],
     }));
-    syncReportAndNotifications(updatedReport, [newNotif], next);
+    syncReportAndNotifications(updatedReport, notifs, next);
 
     pushToast(
-      state.lang === 'ar'
-        ? 'تم تحديث التقرير وإعادة إرساله إلى مشرف السلامة.'
-        : 'Report updated and resubmitted to Safety Supervisor.',
+      isAutoApproved
+        ? 'تم تحديث التقرير واعتماده نهائياً بنجاح.'
+        : isPendingManager
+          ? 'تم تحديث التقرير وإعادة إرساله لمدير السلامة للاعتماد النهائي.'
+          : state.lang === 'ar'
+            ? 'تم تحديث التقرير وإعادة إرساله إلى مشرف السلامة.'
+            : 'Report updated and resubmitted to Safety Supervisor.',
       'success'
     );
   };
@@ -3191,7 +3890,7 @@ export default function App() {
     if (
       !activeUser ||
       (!isSystemAdmin(activeUser) &&
-        !isSupervisorTier(activeUser.role) &&
+        !hasSupervisorRole(activeUser) &&
         activeUser.role !== 'safety_monitor')
     ) {
       return;
@@ -3310,7 +4009,7 @@ export default function App() {
     if (
       !activeUser ||
       (!isSystemAdmin(activeUser) &&
-        !isSupervisorTier(activeUser.role) &&
+        !hasSupervisorRole(activeUser) &&
         activeUser.role !== 'safety_monitor')
     ) {
       return;
@@ -3502,7 +4201,7 @@ export default function App() {
     if (
       !activeUser ||
       (!isSystemAdmin(activeUser) &&
-        !isSupervisorTier(activeUser.role) &&
+        !hasSupervisorRole(activeUser) &&
         activeUser.role !== 'safety_monitor')
     ) {
       return { createdCount: 0 };
@@ -3642,7 +4341,9 @@ export default function App() {
     if (
       !targetTask ||
       targetTask.status === 'approved' ||
-      targetTask.status === 'approved_by_supervisor'
+      targetTask.status === 'pending_manager' ||
+      targetTask.status === 'approved_by_supervisor' ||
+      Boolean(targetTask.locked)
     ) {
       return;
     }
@@ -3691,16 +4392,38 @@ export default function App() {
       cleanNote
     );
 
-    // Transition global task status to awaiting approval ONLY when ALL assignees have confirmed.
-    // Otherwise keep status = 'open' so remaining assignees still see it in their active tasks.
+    const baseCompletionStage = resolveSubmissionApprovalStage(
+      activeUser,
+      isPreviewMode
+    );
+    // Routine field tasks NEVER escalate to Safety Manager:
+    // - Officer / Safety Monitor completion -> 'pending_supervisor'
+    // - Supervisor / Manager completion (when all assignees confirmed) -> directly 'approved'
+    const isSupervisorDirectClosure = baseCompletionStage === 'pending_manager';
+    const isManagerDirectClosure = baseCompletionStage === 'approved';
+    const effectiveCompletionStage: WorkflowStatus =
+      isSupervisorDirectClosure || isManagerDirectClosure
+        ? 'approved'
+        : 'pending_supervisor';
+    const issuerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const actorBadge = activeUser.loginId || activeUser.id;
+    const makkahNowLabel = formatMakkahTimestamp(nowIso, true);
+
+    // Transition global task status to awaiting supervisor review (or approved for supervisor/manager)
+    // ONLY when ALL assignees have confirmed. Otherwise keep status = 'open'.
     const nextStatus: WorkflowStatus = progress.allConfirmed
-      ? 'completed_by_staff'
+      ? effectiveCompletionStage
       : 'open';
 
     const assignedTaskIds = resolveTaskAssigneeUserIds(
       targetTask,
       stateRef.current.users
     );
+    const isDirectApproved =
+      progress.allConfirmed && effectiveCompletionStage === 'approved';
+
+    // Never send routine field task notifications to Safety Manager
     const completionRecipientIds = buildTargetedRecipientIds(
       stateRef.current.users,
       [
@@ -3711,34 +4434,35 @@ export default function App() {
           stateRef.current.shiftAttendances,
           targetTask.shift
         ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
       ]
     );
 
-    const newNotifications: HseNotification[] = [
-      {
-        id: `NTF-${Date.now()}-CMP-${Math.random().toString(36).slice(2, 5)}`,
-        targetRole: 'manager',
-        recipientIds: completionRecipientIds,
-        isGlobalEmergency: false,
-        targetRoute: 'tasks',
-        reportId: taskId,
-        titleAr: progress.allConfirmed
-          ? `اكتمال تأكيد جميع المكلفين بانتظار الاعتماد: ${taskId}`
-          : `تأكيد تنفيذ فردي (${progress.confirmedCount}/${progress.total}): ${taskId}`,
-        titleEn: progress.allConfirmed
-          ? `All Assignees Confirmed — Awaiting Approval: ${taskId}`
-          : `Individual Confirmation (${progress.confirmedCount}/${progress.total}): ${taskId}`,
-        bodyAr: progress.allConfirmed
-          ? `أكمل ${activeUser.name} تأكيد المهمة (${targetTask.title}) واكتمل تأكيد جميع المكلفين (${progress.confirmedCount}/${progress.total}) ورُفعت للاعتماد النهائي.`
-          : `أكد ${activeUser.name} تنفيذه للمهمة (${targetTask.title}) بملاحظة: "${cleanNote}" — بانتظار تأكيد بقية المكلفين (${progress.confirmedCount}/${progress.total}).`,
-        bodyEn: progress.allConfirmed
-          ? `${activeUser.name} completed confirmation for (${targetTask.title}). All assignees confirmed (${progress.confirmedCount}/${progress.total}); ready for approval.`
-          : `${activeUser.name} confirmed their part of (${targetTask.title}) — awaiting remaining assignees (${progress.confirmedCount}/${progress.total}).`,
-        read: false,
-        createdAt: nowIso,
-      },
-    ];
+    const newNotifications: HseNotification[] = isDirectApproved
+      ? []
+      : [
+          {
+            id: `NTF-${Date.now()}-CMP-${Math.random().toString(36).slice(2, 5)}`,
+            targetRole: 'supervisor',
+            recipientIds: completionRecipientIds,
+            isGlobalEmergency: false,
+            targetRoute: 'supervisor_review',
+            reportId: taskId,
+            titleAr: progress.allConfirmed
+              ? `اكتمال تنفيذ مهمة بانتظار اعتماد المشرف: ${taskId}`
+              : `تأكيد تنفيذ فردي (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+            titleEn: progress.allConfirmed
+              ? `Task Completed — Awaiting Supervisor Approval: ${taskId}`
+              : `Individual Confirmation (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+            bodyAr: progress.allConfirmed
+              ? `أكمل ${activeUser.name} تأكيد المهمة (${targetTask.title}) واكتمل تأكيد جميع المكلفين (${progress.confirmedCount}/${progress.total}) ورُفعت لمراجعة واعتماد المشرف.`
+              : `أكد ${activeUser.name} تنفيذه للمهمة (${targetTask.title}) بملاحظة: "${cleanNote}" — بانتظار تأكيد بقية المكلفين (${progress.confirmedCount}/${progress.total}).`,
+            bodyEn: progress.allConfirmed
+              ? `${activeUser.name} completed confirmation for (${targetTask.title}). All assignees confirmed (${progress.confirmedCount}/${progress.total}); awaiting Supervisor approval.`
+              : `${activeUser.name} confirmed their part of (${targetTask.title}) — awaiting remaining assignees (${progress.confirmedCount}/${progress.total}).`,
+            read: false,
+            createdAt: nowIso,
+          },
+        ];
 
     const mergedPhotos =
       photos.length > 0
@@ -3751,6 +4475,37 @@ export default function App() {
       assigneeConfirmations: updatedConfirmations,
       completionNotes: aggregatedNotes,
       photos: mergedPhotos,
+      ...(progress.allConfirmed && isSupervisorDirectClosure
+        ? {
+            supervisorNotes: `تم تنفيذ واعتماد وإغلاق المهمة مباشرة من المشرف: ${issuerNameAr} (رقم ${actorBadge}) — ${makkahNowLabel}.`,
+            reviewedById: activeUser.id,
+            reviewedByLoginId: actorBadge,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            approvedAt: nowIso,
+            supervisorStamp: buildOfficialStamp(
+              activeUser,
+              'supervisor',
+              nowIso
+            ),
+            locked: true,
+          }
+        : {}),
+      ...(progress.allConfirmed && isManagerDirectClosure
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: actorBadge,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            approvedAt: nowIso,
+            managerNotes:
+              'تم تنفيذ واعتماد المهمة نهائياً ومباشرة من مدير السلامة.',
+            managerApprovedBy: `${issuerNameAr} — مدير السلامة`,
+            managerApprovedAt: nowIso,
+            managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
+            locked: true,
+          }
+        : {}),
       updatedAt: nowIso,
     };
 
@@ -3772,6 +4527,7 @@ export default function App() {
         users: stateRef.current.users,
         fallbackFullState: next,
         updatedByUserId: uid,
+        completedStatus: effectiveCompletionStage,
       }).then(({ result, task: savedTk }) => {
         committedTask = savedTk;
         updateLocalState((prev) => ({
@@ -3782,7 +4538,7 @@ export default function App() {
       })
     );
 
-    if (newNotifications.length > 0) {
+    if (newNotifications.length > 0 && writeRes.ok && !writeRes.queuedOffline) {
       void trackCloudWrite(
         saveNotificationsToFirestore(newNotifications, next, uid),
         false
@@ -3797,9 +4553,11 @@ export default function App() {
     if (writeRes.ok) {
       pushToast(
         finalProgress.allConfirmed
-          ? state.lang === 'ar'
-            ? 'تم تأكيد تنفيذك واكتمال تأكيد جميع المكلفين — رُفعت المهمة للاعتماد.'
-            : 'All assignees confirmed — task submitted for approval.'
+          ? isDirectApproved
+            ? 'تم تنفيذ المهمة واعتمادها وإغلاقها نهائياً بنجاح.'
+            : state.lang === 'ar'
+              ? 'تم تأكيد تنفيذك واكتمال تأكيد جميع المكلفين — رُفعت المهمة لاعتماد المشرف.'
+              : 'All assignees confirmed — task submitted for Supervisor approval.'
           : state.lang === 'ar'
             ? `تم حفظ تأكيدك وملاحظاتك بنجاح (${finalProgress.confirmedCount}/${finalProgress.total})، وتبقى المهمة مفتوحة لبقية المكلفين.`
             : `Your confirmation and note were saved (${finalProgress.confirmedCount}/${finalProgress.total}). Task stays open for co-assignees.`,
@@ -3814,7 +4572,7 @@ export default function App() {
     supervisorSignature?: string,
     supervisorStamp?: OfficialApprovalStamp
   ) => {
-    if (!activeUser || (!isSupervisorTier(activeUser.role) && !isSystemAdmin(activeUser))) return;
+    if (!activeUser || (!hasSupervisorRole(activeUser) && !isSystemAdmin(activeUser))) return;
     const target = stateRef.current.reports.find((r) => r.id === reportId);
     if (!target) return;
     if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
@@ -3826,72 +4584,139 @@ export default function App() {
       );
       return;
     }
+    if (!isReportPendingSupervisorReview(target)) {
+      return;
+    }
 
     const nowIso = new Date().toISOString();
+    const approvalTrack = classifyReportApprovalTrack(target);
+    const isRoutineDirect = approvalTrack === 'routine';
+
+    const employeeAccount = stateRef.current.users.find(
+      (u) => u.id === target.createdById
+    );
+    const employeeBadge =
+      target.createdByLoginId || employeeAccount?.loginId || target.createdById;
+    const supervisorBadge = activeUser.loginId || activeUser.id;
+    const supervisorNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+
     const cleanNote =
       normalizeInput(supervisorNote) ||
-      (state.lang === 'ar'
-        ? 'تم تأكيد الملاحظة والمراجعة من قبل مشرف السلامة.'
-        : 'Confirmed and verified by Safety Supervisor.');
+      (isRoutineDirect
+        ? state.lang === 'ar'
+          ? `تم الاعتماد المباشر للبلاغ الروتيني دون تصعيد — الموظف: ${target.createdByName} (رقم ${employeeBadge}) · المشرف: ${supervisorNameAr} (رقم ${supervisorBadge}).`
+          : `Routine report directly approved without escalation — Officer: ${target.createdByName} (#${employeeBadge}) · Supervisor: ${activeUser.name} (#${supervisorBadge}).`
+        : state.lang === 'ar'
+          ? 'تم تأكيد بلاغ الطوارئ / الاحتجاز من المشرف ورفعه للختم النهائي لمدير السلامة.'
+          : 'Emergency/entrapment report confirmed by Safety Supervisor and escalated for Safety Manager final seal.');
 
     const appliedSupervisorStamp =
       supervisorStamp || buildOfficialStamp(activeUser, 'supervisor', nowIso);
 
     const supervisorLogEntry: ReportUpdateLogEntry = {
       id: `LOG-${Date.now()}-SUP-${Math.random().toString(36).slice(2, 5)}`,
-      action: 'معتمد من المشرف — بانتظار اعتماد المدير',
+      action: isRoutineDirect
+        ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — الموظف: ${target.createdByName} (#${employeeBadge}) · المشرف: ${supervisorNameAr} (#${supervisorBadge})`
+        : 'تأكيد المشرف (طوارئ / احتجاز) — بانتظار الختم النهائي لمدير السلامة',
       actorId: activeUser.id,
-      actorName: getLocalizedUserName(activeUser, 'ar') || activeUser.name,
+      actorName: supervisorNameAr,
       actorRoleAr: getRoleLabel('ar', activeUser.role),
       timestamp: nowIso,
       riyadhTimestamp: formatMakkahTimestamp(nowIso, true),
       note: cleanNote,
     };
 
-    const updatedReport: HseReport = {
-      ...target,
-      status: 'approved_by_supervisor',
-      supervisorNotes: cleanNote,
-      supervisorSignature: supervisorSignature || target.supervisorSignature,
-      supervisorStamp: appliedSupervisorStamp,
-      reviewedByName: activeUser.name,
-      reviewedAt: nowIso,
-      updatedAt: nowIso,
-      managerNotified: true,
-      managerNotifiedAt: nowIso,
-      managerApprovedAt: undefined,
-      managerApprovedBy: undefined,
-      managerStamp: undefined,
-      managerNotes: undefined,
-      locked: false,
-      updateHistory: [...(target.updateHistory || []), supervisorLogEntry],
-    };
+    const updatedReport: HseReport = isRoutineDirect
+      ? {
+          ...target,
+          approvalTrack: 'routine',
+          status: 'approved',
+          createdByLoginId: employeeBadge,
+          supervisorNotes: cleanNote,
+          supervisorSignature: supervisorSignature || target.supervisorSignature,
+          supervisorStamp: appliedSupervisorStamp,
+          reviewedById: activeUser.id,
+          reviewedByLoginId: supervisorBadge,
+          reviewedByName: activeUser.name,
+          reviewedAt: nowIso,
+          approvedAt: nowIso,
+          updatedAt: nowIso,
+          managerNotified: false,
+          managerNotifiedAt: '',
+          managerApprovedAt: undefined,
+          managerApprovedBy: undefined,
+          managerStamp: undefined,
+          managerNotes: undefined,
+          locked: true,
+          updateHistory: [...(target.updateHistory || []), supervisorLogEntry],
+        }
+      : {
+          ...target,
+          approvalTrack: 'emergency_entrapment',
+          status: 'pending_manager',
+          createdByLoginId: employeeBadge,
+          supervisorNotes: cleanNote,
+          supervisorSignature: supervisorSignature || target.supervisorSignature,
+          supervisorStamp: appliedSupervisorStamp,
+          reviewedById: activeUser.id,
+          reviewedByLoginId: supervisorBadge,
+          reviewedByName: activeUser.name,
+          reviewedAt: nowIso,
+          updatedAt: nowIso,
+          managerNotified: true,
+          managerNotifiedAt: nowIso,
+          managerApprovedAt: undefined,
+          managerApprovedBy: undefined,
+          managerStamp: undefined,
+          managerNotes: undefined,
+          locked: false,
+          updateHistory: [...(target.updateHistory || []), supervisorLogEntry],
+        };
 
     const confirmReportRecipients = buildTargetedRecipientIds(
       stateRef.current.users,
-      [
-        target.createdById,
-        activeUser,
-        ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
-      ]
+      isRoutineDirect
+        ? [target.createdById, activeUser]
+        : [
+            target.createdById,
+            activeUser,
+            ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
+          ]
     );
 
     const newNotifs: HseNotification[] = [
-      {
-        id: `NTF-${Date.now()}-CF-${Math.random().toString(36).slice(2, 5)}`,
-        targetRole: 'manager',
-        targetUserId: target.createdById,
-        recipientIds: confirmReportRecipients,
-        isGlobalEmergency: false,
-        targetRoute: 'final_reports',
-        reportId: target.id,
-        titleAr: `تقرير مؤكد من المشرف بانتظار الاعتماد النهائي: ${target.id}`,
-        titleEn: `Report Confirmed by Supervisor — Awaiting Final Approval: ${target.id}`,
-        bodyAr: `قام المشرف ${activeUser.name} بتأكيد (${target.title} — طابق ${target.floor}) ورفعه لمدير السلامة للاعتماد النهائي: ${cleanNote}`,
-        bodyEn: `Supervisor ${activeUser.name} confirmed (${target.title} — Floor ${target.floor}) and escalated it to the Safety Manager: ${cleanNote}`,
-        read: false,
-        createdAt: nowIso,
-      },
+      isRoutineDirect
+        ? {
+            id: `NTF-${Date.now()}-RTN-${Math.random().toString(36).slice(2, 5)}`,
+            targetRole: 'officer',
+            targetUserId: target.createdById,
+            recipientIds: confirmReportRecipients,
+            isGlobalEmergency: false,
+            targetRoute: 'reports_archive',
+            reportId: target.id,
+            titleAr: `اعتماد مباشر لبلاغ روتيني: ${target.id}`,
+            titleEn: `Routine Report Directly Approved: ${target.id}`,
+            bodyAr: `اعتمد المشرف ${supervisorNameAr} (#${supervisorBadge}) بلاغك الروتيني (${target.title} — طابق ${target.floor}) مباشرة دون تصعيد بتدوين اسم ورقم الموظف (#${employeeBadge}) والمشرف.`,
+            bodyEn: `Supervisor ${activeUser.name} (#${supervisorBadge}) directly approved your routine report (${target.title} — Floor ${target.floor}) without escalation.`,
+            read: false,
+            createdAt: nowIso,
+          }
+        : {
+            id: `NTF-${Date.now()}-CF-${Math.random().toString(36).slice(2, 5)}`,
+            targetRole: 'manager',
+            targetUserId: target.createdById,
+            recipientIds: confirmReportRecipients,
+            isGlobalEmergency: false,
+            targetRoute: 'final_reports',
+            reportId: target.id,
+            titleAr: `بلاغ طوارئ / احتجاز مؤكد من المشرف بانتظار ختم مدير السلامة: ${target.id}`,
+            titleEn: `Emergency/Entrapment Report Confirmed — Awaiting Safety Manager Seal: ${target.id}`,
+            bodyAr: `قام المشرف ${supervisorNameAr} (#${supervisorBadge}) بتأكيد بلاغ (${target.title} — طابق ${target.floor}) ورفعه لمدير السلامة للختم النهائي: ${cleanNote}`,
+            bodyEn: `Supervisor ${activeUser.name} (#${supervisorBadge}) confirmed (${target.title} — Floor ${target.floor}) and escalated it to the Safety Manager for final seal: ${cleanNote}`,
+            read: false,
+            createdAt: nowIso,
+          },
     ];
 
     const next = updateLocalState((prev) => ({
@@ -3903,14 +4728,18 @@ export default function App() {
 
     pushToast(
       state.lang === 'ar'
-        ? 'تم تأكيد التقرير وإشعار مدير السلامة للاعتماد النهائي.'
-        : 'Report confirmed and Safety Manager notified.',
+        ? isRoutineDirect
+          ? `تم اعتماد البلاغ الروتيني مباشرة بتدوين اسم ورقم الموظف (#${employeeBadge}) والمشرف (#${supervisorBadge}) دون تصعيد.`
+          : 'تم تأكيد بلاغ الطوارئ / الاحتجاز وإشعار مدير السلامة للختم النهائي.'
+        : isRoutineDirect
+          ? `Routine report directly approved with Officer (#${employeeBadge}) and Supervisor (#${supervisorBadge}) details without escalation.`
+          : 'Emergency/entrapment report confirmed and Safety Manager notified for final seal.',
       'success'
     );
   };
 
   const handleReturnReport = (reportId: string, supervisorNote: string) => {
-    if (!activeUser || !isSupervisorTier(activeUser.role)) return;
+    if (!activeUser || !hasSupervisorRole(activeUser)) return;
     const target = stateRef.current.reports.find((r) => r.id === reportId);
     if (!target) return;
     if (isRecordLockedAfterApproval(target) && !canUnlockApprovedRecord(activeUser)) {
@@ -3980,38 +4809,48 @@ export default function App() {
   };
 
   const handleConfirmTask = async (taskId: string, supervisorNote: string) => {
-    if (!activeUser || (!isSystemAdmin(activeUser) && !isSupervisorTier(activeUser.role))) return;
+    if (!activeUser || (!isSystemAdmin(activeUser) && !hasSupervisorRole(activeUser))) return;
     const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
     if (!targetTask) return;
     const nowIso = new Date().toISOString();
-    const cleanNote =
-      normalizeInput(supervisorNote) ||
-      (state.lang === 'ar'
-        ? 'تم التحقق واعتماد إغلاق المهمة رسمياً.'
-        : 'Verified and officially approved.');
+    const isManagerFinalApproval = isExclusiveSafetyManager(
+      activeUser,
+      isPreviewMode
+    );
+    const actorNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const actorBadge = activeUser.loginId || activeUser.id;
+    const makkahTimestamp = formatMakkahTimestamp(nowIso, true);
+
+    const userProvidedNote = normalizeInput(supervisorNote);
+    const supervisorAttributionSuffix =
+      state.lang === 'ar'
+        ? `المشرف: ${actorNameAr} (رقم ${actorBadge}) · ${makkahTimestamp}`
+        : `Supervisor: ${activeUser.name} (#${actorBadge}) · ${makkahTimestamp}`;
+    const cleanNote = isManagerFinalApproval
+      ? userProvidedNote ||
+        (state.lang === 'ar'
+          ? 'تم التحقق والاعتماد النهائي وإغلاق المهمة رسمياً من مدير السلامة.'
+          : 'Verified and officially approved by Safety Manager.')
+      : userProvidedNote
+        ? `${userProvidedNote} — (${supervisorAttributionSuffix})`
+        : state.lang === 'ar'
+          ? `تم اعتماد وإغلاق المهمة الميدانية مباشرة دون تصعيد — ${supervisorAttributionSuffix}.`
+          : `Field task directly approved and closed without escalation — ${supervisorAttributionSuffix}.`;
 
     const targetIds = resolveTaskAssigneeUserIds(
       targetTask,
       stateRef.current.users
     );
-    const isManagerFinalApproval =
-      isSafetyManagerAccount(activeUser) || isManagerTier(activeUser.role);
     const appreciation = isManagerFinalApproval
       ? pickRotatingManagerApprovalAppreciation()
       : null;
 
+    // Routine field task confirmation closes directly at the Supervisor (status: 'approved')
+    // and notifies ONLY the assigned employee(s) + confirming reviewer (NEVER Safety Manager).
     const confirmTaskRecipients = buildTargetedRecipientIds(
       stateRef.current.users,
-      [
-        ...targetIds,
-        activeUser,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          targetTask.shift
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-      ]
+      [...targetIds, activeUser]
     );
 
     const confirmNotifs: HseNotification[] = [
@@ -4025,29 +4864,59 @@ export default function App() {
         targetRoute: 'tasks',
         reportId: taskId,
         titleAr: isManagerFinalApproval
-          ? `اعتماد مدير السلامة النهائي وإغلاق المهمة: ${taskId}`
-          : `تم اعتماد وإغلاق المهمة: ${taskId}`,
+          ? `اعتماد وإغلاق المهمة الميدانية: ${taskId}`
+          : `اعتماد وإغلاق المهمة الميدانية من المشرف: ${taskId}`,
         titleEn: isManagerFinalApproval
-          ? `Safety Manager Final Approval & Task Closure: ${taskId}`
-          : `Task Approved & Closed: ${taskId}`,
-        bodyAr: appreciation
-          ? `اعتمد ${activeUser.name} إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.ar}`
-          : `اعتمد ${activeUser.name} إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}`,
-        bodyEn: appreciation
-          ? `${activeUser.name} approved and closed (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.en}`
-          : `${activeUser.name} approved and closed (${targetTask.title || taskId}): ${cleanNote}`,
+          ? `Field Task Approved & Closed: ${taskId}`
+          : `Field Task Approved & Closed by Supervisor: ${taskId}`,
+        bodyAr: isManagerFinalApproval
+          ? appreciation
+            ? `اعتمد ${actorNameAr} (#${actorBadge}) إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.ar}`
+            : `اعتمد ${actorNameAr} (#${actorBadge}) إنجاز وإغلاق (${targetTask.title || taskId}): ${cleanNote}`
+          : `اعتمد المشرف ${actorNameAr} (رقم ${actorBadge}) إنجاز وإغلاق مهمتك (${targetTask.title || taskId}) نهائياً بتاريخ ${makkahTimestamp} وتم احتسابها في مؤشرات أدائك الشهرية.`,
+        bodyEn: isManagerFinalApproval
+          ? appreciation
+            ? `${activeUser.name} (#${actorBadge}) approved and closed (${targetTask.title || taskId}): ${cleanNote}\n${appreciation.en}`
+            : `${activeUser.name} (#${actorBadge}) approved and closed (${targetTask.title || taskId}): ${cleanNote}`
+          : `Supervisor ${activeUser.name} (#${actorBadge}) approved and closed your task (${targetTask.title || taskId}) at ${makkahTimestamp}; counted immediately in your monthly KPIs.`,
         read: false,
         createdAt: nowIso,
       },
     ];
 
-    const updatedTask: HseTask = {
-      ...targetTask,
-      status: 'approved_by_supervisor',
-      supervisorNotes: cleanNote,
-      reviewedByName: activeUser.name,
-      updatedAt: nowIso,
-    };
+    const updatedTask: HseTask = isManagerFinalApproval
+      ? {
+          ...targetTask,
+          status: 'approved',
+          reviewedById: targetTask.reviewedById || activeUser.id,
+          reviewedByLoginId: targetTask.reviewedByLoginId || actorBadge,
+          reviewedByName: targetTask.reviewedByName || activeUser.name,
+          reviewedAt: targetTask.reviewedAt || nowIso,
+          approvedAt: nowIso,
+          managerNotes: cleanNote,
+          managerApprovedBy: `${actorNameAr} — مدير السلامة`,
+          managerApprovedAt: nowIso,
+          managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
+          locked: true,
+          updatedAt: nowIso,
+        }
+      : {
+          ...targetTask,
+          status: 'approved',
+          supervisorNotes: cleanNote,
+          reviewedById: activeUser.id,
+          reviewedByLoginId: actorBadge,
+          reviewedByName: activeUser.name,
+          reviewedAt: nowIso,
+          approvedAt: nowIso,
+          supervisorStamp: buildOfficialStamp(activeUser, 'supervisor', nowIso),
+          managerNotes: undefined,
+          managerApprovedBy: undefined,
+          managerApprovedAt: undefined,
+          managerStamp: undefined,
+          locked: true,
+          updatedAt: nowIso,
+        };
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -4062,9 +4931,13 @@ export default function App() {
 
     if (writeRes.ok) {
       pushToast(
-        state.lang === 'ar'
-          ? 'تم تأكيد إنجاز المهمة وحفظها في السحابة.'
-          : 'Task completion confirmed and saved to cloud.',
+        isManagerFinalApproval
+          ? state.lang === 'ar'
+            ? 'تم اعتماد وإغلاق المهمة رسمياً في السحابة.'
+            : 'Task approved and closed in cloud.'
+          : state.lang === 'ar'
+            ? `تم اعتماد وإغلاق المهمة نهائياً من المشرف (${actorNameAr} #${actorBadge}) واحتسابها في مؤشرات الأداء.`
+            : `Task approved and closed directly by Supervisor (${activeUser.name} #${actorBadge}) and counted in KPIs.`,
         'success'
       );
     }
@@ -4074,7 +4947,7 @@ export default function App() {
     if (
       !activeUser ||
       (!isSystemAdmin(activeUser) &&
-        !isSupervisorTier(activeUser.role) &&
+        !hasSupervisorRole(activeUser) &&
         !canUnlockApprovedRecord(activeUser))
     ) {
       return;
@@ -4090,8 +4963,7 @@ export default function App() {
       targetProgress.total > 0 && !targetProgress.allConfirmed;
 
     if (
-      (targetTask.status === 'approved' ||
-        targetTask.status === 'approved_by_supervisor') &&
+      (targetTask.status === 'approved' || Boolean(targetTask.locked)) &&
       !canUnlockApprovedRecord(activeUser) &&
       !hasMissingAssigneeConfirmation
     ) {
@@ -4223,6 +5095,14 @@ export default function App() {
       return null;
     }
 
+    const fingerprint = [
+      'investigation',
+      activeUser.id,
+      String(payload.title || '').trim(),
+      payload.floor,
+      payload.area,
+    ].join('|');
+    return runDeduplicatedSubmission(fingerprint, async () => {
     const nowIso = new Date().toISOString();
     const riyadhTs = formatMakkahTimestamp(nowIso, true);
     const makkahYear = getMakkahCurrentYear();
@@ -4231,9 +5111,8 @@ export default function App() {
       makkahYear
     );
 
-    const isManagerActor = isExclusiveSafetyManager(activeUser);
-    const immediateApprove =
-      isManagerActor && payload.approveImmediatelyByManager;
+    const isManagerActor = isExclusiveSafetyManager(activeUser, isPreviewMode);
+    const immediateApprove = isManagerActor;
 
     const actorNameAr =
       getLocalizedUserName(activeUser, 'ar')
@@ -4287,14 +5166,16 @@ export default function App() {
     const newReport: HseReport = {
       id: reportId,
       category: 'incident',
+      approvalTrack: 'emergency_entrapment',
       title: payload.title.slice(0, 290),
       floor: payload.floor || 'G',
       area: payload.area || 'فندق بولمان زمزم مكة',
       severity: payload.severity || 'high',
-      status: immediateApprove ? 'approved' : 'approved_by_supervisor',
+      status: immediateApprove ? 'approved' : 'pending_manager',
       notes: payload.notes,
       photos: payload.photos,
       createdById: activeUser.id,
+      createdByLoginId: activeUser.loginId,
       createdByName: actorNameAr,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -4305,8 +5186,15 @@ export default function App() {
         !isManagerActor && payload.signatureDataUrl
           ? payload.signatureDataUrl
           : undefined,
+      ...(!isManagerActor
+        ? {
+            reviewedById: activeUser.id,
+            reviewedByLoginId: activeUser.loginId,
+          }
+        : {}),
       reviewedByName: !isManagerActor ? actorNameAr : '',
       reviewedAt: !isManagerActor ? nowIso : '',
+      ...(immediateApprove ? { approvedAt: nowIso } : {}),
       managerNotified: true,
       managerNotifiedAt: nowIso,
       managerSignature:
@@ -4362,6 +5250,40 @@ export default function App() {
     );
 
     if (writeRes.ok) {
+      // Notify Safety Manager in real time once the investigation document is persisted
+      if (!immediateApprove && !writeRes.queuedOffline) {
+        const invRecipients = buildTargetedRecipientIds(
+          stateRef.current.users,
+          [
+            activeUser,
+            ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
+          ]
+        );
+        const invNotif: HseNotification = {
+          id: `NTF-INV-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          targetRole: 'manager',
+          recipientIds: invRecipients,
+          isGlobalEmergency: false,
+          targetRoute: 'final_reports',
+          reportId: savedReport.id,
+          priority: 'urgent',
+          titleAr: `تقرير تحقيق في حادث بانتظار اعتماد مدير السلامة: ${savedReport.id}`,
+          titleEn: `Incident Investigation Awaiting Manager Approval: ${savedReport.id}`,
+          bodyAr: `أعدّ ${actorNameAr} تقرير التحقيق في الحادث (${savedReport.title}) ورفعه للاعتماد والختم النهائي.`,
+          bodyEn: `${actorNameAr} submitted Incident Investigation (${savedReport.title}) for final Safety Manager approval.`,
+          read: false,
+          createdAt: nowIso,
+        };
+        knownNotificationIdsRef.current.add(invNotif.id);
+        const nextWithNotif = updateLocalState((prev) => ({
+          ...prev,
+          notifications: [invNotif, ...prev.notifications],
+        }));
+        void trackCloudWrite(
+          saveNotificationsToFirestore([invNotif], nextWithNotif, activeUser.id),
+          false
+        );
+      }
       pushToast(
         immediateApprove
           ? `تم حفظ واعتماد تقرير التحقيق (${reportId}) نهائياً بنجاح.`
@@ -4371,6 +5293,7 @@ export default function App() {
     }
 
     return savedReport;
+    });
   };
 
   const handleManagerApproveReport = (
@@ -4430,6 +5353,7 @@ export default function App() {
     const updatedReport: HseReport = {
       ...target,
       status: 'approved',
+      approvedAt: nowIso,
       managerNotes: cleanNotes,
       managerSignature: signatureDataUrl || target.managerSignature,
       managerStamp: appliedManagerStamp,
@@ -4570,6 +5494,7 @@ export default function App() {
       updatedReportsMap.set(r.id, {
         ...r,
         status: 'approved',
+        approvedAt: nowIso,
         managerApprovedBy: officialManagerLabel,
         managerApprovedAt: nowIso,
         managerStamp: executiveStamp,
@@ -4738,6 +5663,8 @@ export default function App() {
     }
     for (const m of verifiedMedical) {
       (m.photos || []).forEach(collectHttpsStorage);
+      collectHttpsStorage(m.employeeSignature);
+      collectHttpsStorage(m.supervisorSignature);
       collectHttpsStorage(m.dutyManagerSignature);
     }
     for (const d of verifiedDaily) {
@@ -4935,7 +5862,9 @@ export default function App() {
     const saved = persistState(imported, true);
     stateRef.current = saved;
     setState(saved);
-    void trackCloudWrite(saveStateToFirestore(saved, activeUser.id));
+    void trackCloudWrite(
+      saveStateToFirestore(saved, activeUser.id, { explicitUserAction: true })
+    );
     pushToast(
       saved.lang === 'ar'
         ? 'تمت استعادة البيانات وجاري رفعها لقاعدة البيانات السحابية.'
@@ -4944,10 +5873,10 @@ export default function App() {
     );
   };
 
-  const handleSubmitShiftAttendance = (
+  const handleSubmitShiftAttendance = async (
     record: ShiftAttendanceRecord,
     options?: { silent?: boolean }
-  ) => {
+  ): Promise<void> => {
     if (!activeUser) return;
     if (isPreviewMode) {
       if (!options?.silent) {
@@ -4990,10 +5919,8 @@ export default function App() {
       );
       return;
     }
-    if (
-      isRecordLockedAfterApproval(existingRec) &&
-      !canUnlockApprovedRecord(activeUser)
-    ) {
+    const isExistingLocked = isRecordLockedAfterApproval(existingRec);
+    if (isExistingLocked && !canUnlockApprovedRecord(activeUser)) {
       pushToast(
         state.lang === 'ar'
           ? 'هذا الكشف معتمد ومقفل نهائياً من مدير السلامة ولا يمكن تعديله.'
@@ -5005,6 +5932,17 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const updatedByName = activeUser.name || getLocalizedUserName(activeUser, 'ar');
     const canonicalDocId = buildShiftAttendanceDocId(record.date, record.shift);
+    // If an authorized Safety Manager / Support edits an approved-locked roster directly,
+    // include the authorized unlock transition fields so Firestore security rules accept the update.
+    const unlockTransitionPatch =
+      isExistingLocked && canUnlockApprovedRecord(activeUser)
+        ? {
+            locked: false,
+            unlockedById: activeUser.id,
+            unlockedByName: updatedByName,
+            unlockedAt: nowIso,
+          }
+        : {};
     const recordWithTimestamp: ShiftAttendanceRecord = {
       ...record,
       id: canonicalDocId,
@@ -5013,6 +5951,7 @@ export default function App() {
       editedByName: record.editedByName || updatedByName,
       editedAt: nowIso,
       updatedAt: nowIso,
+      ...unlockTransitionPatch,
     };
     const isExistingEdit = Boolean(existingRec);
 
@@ -5045,7 +5984,7 @@ export default function App() {
           recordWithTimestamp
         ),
       }));
-      void trackCloudWrite(
+      await trackCloudWrite(
         saveShiftAttendanceToFirestore(recordWithTimestamp, next, activeUser.id),
         false
       );
@@ -5061,9 +6000,29 @@ export default function App() {
     }));
 
     // Strictly ONE Firestore write on explicit save ("اعتماد وحفظ كشف الوردية")
-    void trackCloudWrite(
+    const writeRes = await trackCloudWrite(
       saveShiftAttendanceToFirestore(recordWithTimestamp, next, activeUser.id)
     );
+
+    if (writeRes.ok && writeRes.queuedOffline) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تم حفظ كشف الوردية محلياً وسيتم مزامنته سحابياً تلقائياً فور عودة الاتصال.'
+          : 'Shift attendance saved locally and queued for automatic cloud sync.',
+        'info'
+      );
+      return;
+    }
+
+    if (!writeRes.ok) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'تعذّر حفظ كشف الوردية سحابياً حالياً — يرجى التحقق من الاتصال والمحاولة مجدداً.'
+          : 'Could not sync shift attendance to cloud — please check connection and retry.',
+        'warning'
+      );
+      return;
+    }
 
     pushToast(
       isExistingEdit
@@ -5102,6 +6061,19 @@ export default function App() {
     ) {
       pushToast(
         'صلاحية حذف أو تعديل التحضير مخصصة للمشرفين ومدير السلامة، أو للموظف المناوب (حاضر) عند عدم وجود مشرف مناوب.',
+        'warning'
+      );
+      return false;
+    }
+
+    if (
+      !canEditEmployeeShiftSchedule(activeUser) &&
+      date !== getOperationalDateForShift(shift)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'لا يمكن حذف بيانات كشوف التحضير السابقة — صلاحية حذف السجلات السابقة مخصصة للمدير والدعم الفني فقط.'
+          : 'Previous attendance records cannot be deleted — delete access is restricted to Safety Manager and Technical Support.',
         'warning'
       );
       return false;
@@ -5594,9 +6566,18 @@ export default function App() {
     const res = await trackCloudWrite(saveAdminMinuteToFirestore(minute));
     if (res.ok) {
       const nowIso = new Date().toISOString();
+      const createAdminRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        [
+          minute.employeeId,
+          minute.employeeLoginId,
+          activeUser,
+          ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+        ]
+      );
       const notif: HseNotification = {
         id: `NTF-ADM-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        recipientIds: [minute.employeeId, minute.employeeLoginId].filter(Boolean),
+        recipientIds: createAdminRecipients,
         targetUserId: minute.employeeId,
         targetRoute: 'admin_minutes',
         priority: 'urgent',
@@ -5613,10 +6594,12 @@ export default function App() {
         adminMinutes: [minute, ...(prev.adminMinutes || [])],
         notifications: [notif, ...prev.notifications],
       }));
-      void trackCloudWrite(
-        saveNotificationsToFirestore([notif], nextState, activeUser.id),
-        false
-      );
+      if (!res.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([notif], nextState, activeUser.id),
+          false
+        );
+      }
       pushToast(
         `تم إنشاء المحضر الإداري (${minute.id}) وإرساله لإقرار الموظف.`,
         'success'
@@ -5630,7 +6613,7 @@ export default function App() {
     employeeResponseNote?: string;
   }) => {
     if (!activeUser) return;
-    const existing = (state.adminMinutes || []).find(
+    const existing = (stateRef.current.adminMinutes || []).find(
       (m) => m.id === params.minuteId
     );
     if (!existing || existing.approvalStage !== 'pending_employee') return;
@@ -5646,9 +6629,25 @@ export default function App() {
     };
     const res = await trackCloudWrite(saveAdminMinuteToFirestore(updated));
     if (res.ok) {
+      const ackAdminRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        [
+          existing.employeeId,
+          existing.employeeLoginId,
+          existing.createdById,
+          activeUser,
+          ...resolveActiveShiftSupervisors(
+            stateRef.current.users,
+            stateRef.current.shiftAttendances
+          ),
+          ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+        ]
+      );
       const notif: HseNotification = {
         id: `NTF-ADM-SUP-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         targetRole: 'supervisor',
+        recipientIds: ackAdminRecipients,
+        isGlobalEmergency: false,
         targetRoute: 'admin_minutes',
         priority: 'urgent',
         titleAr: `إحالة محضر إداري لاعتماد المشرف (${updated.id})`,
@@ -5666,10 +6665,12 @@ export default function App() {
         ),
         notifications: [notif, ...prev.notifications],
       }));
-      void trackCloudWrite(
-        saveNotificationsToFirestore([notif], nextState, activeUser.id),
-        false
-      );
+      if (!res.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([notif], nextState, activeUser.id),
+          false
+        );
+      }
       pushToast(
         'تم تسجيل إقرار الموظف بالتوقيع الإلكتروني وإحالة المحضر للمشرف.',
         'success'
@@ -5683,7 +6684,7 @@ export default function App() {
     supervisorVerificationNote?: string;
   }) => {
     if (!activeUser) return;
-    const existing = (state.adminMinutes || []).find(
+    const existing = (stateRef.current.adminMinutes || []).find(
       (m) => m.id === params.minuteId
     );
     if (!existing || existing.approvalStage !== 'pending_supervisor') return;
@@ -5704,9 +6705,20 @@ export default function App() {
     };
     const res = await trackCloudWrite(saveAdminMinuteToFirestore(updated));
     if (res.ok) {
+      const supAdminRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        [
+          existing.employeeId,
+          existing.employeeLoginId,
+          activeUser,
+          ...resolveManagementApprovalRecipientTokens(stateRef.current.users),
+        ]
+      );
       const notif: HseNotification = {
         id: `NTF-ADM-MGR-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         targetRole: 'manager',
+        recipientIds: supAdminRecipients,
+        isGlobalEmergency: false,
         targetRoute: 'admin_minutes',
         priority: 'urgent',
         titleAr: `محضر إداري بانتظار الاعتماد النهائي والختم (${updated.id})`,
@@ -5724,10 +6736,12 @@ export default function App() {
         ),
         notifications: [notif, ...prev.notifications],
       }));
-      void trackCloudWrite(
-        saveNotificationsToFirestore([notif], nextState, activeUser.id),
-        false
-      );
+      if (!res.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([notif], nextState, activeUser.id),
+          false
+        );
+      }
       pushToast(
         'تم اعتماد المشرف وإحالة المحضر لمدير السلامة للاعتماد النهائي.',
         'success'
@@ -5741,7 +6755,7 @@ export default function App() {
     managerDecisionNote?: string;
   }) => {
     if (!activeUser) return;
-    const existing = (state.adminMinutes || []).find(
+    const existing = (stateRef.current.adminMinutes || []).find(
       (m) => m.id === params.minuteId
     );
     if (!existing || existing.approvalStage !== 'pending_manager') return;
@@ -5763,10 +6777,20 @@ export default function App() {
     };
     const res = await trackCloudWrite(saveAdminMinuteToFirestore(updated));
     if (res.ok) {
+      const finalAdminRecipients = buildTargetedRecipientIds(
+        stateRef.current.users,
+        [
+          updated.employeeId,
+          updated.employeeLoginId,
+          updated.supervisorReviewedById,
+          activeUser,
+        ]
+      );
       const notif: HseNotification = {
         id: `NTF-ADM-FIN-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        recipientIds: [updated.employeeId, updated.employeeLoginId].filter(Boolean),
+        recipientIds: finalAdminRecipients,
         targetUserId: updated.employeeId,
+        isGlobalEmergency: false,
         targetRoute: 'admin_minutes',
         priority: 'urgent',
         titleAr: `اعتماد نهائي لمحضر إداري (${updated.id})`,
@@ -5784,10 +6808,12 @@ export default function App() {
         ),
         notifications: [notif, ...prev.notifications],
       }));
-      void trackCloudWrite(
-        saveNotificationsToFirestore([notif], nextState, activeUser.id),
-        false
-      );
+      if (!res.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([notif], nextState, activeUser.id),
+          false
+        );
+      }
       pushToast(
         `تم الاعتماد النهائي والختم الرقمي للمحضر (${updated.id}) وتحديث مؤشر الانضباط.`,
         'success'
@@ -5855,11 +6881,12 @@ export default function App() {
     });
   };
 
-  // On-demand hydration of /admin_minutes when viewing Admin Minutes, Performance, or Profile
+  // On-demand fallback hydration of /admin_minutes if not already loaded on login
   useEffect(() => {
     if (
       !activeUser ||
-      (effectiveRoute !== 'admin_minutes' &&
+      (effectiveRoute !== 'dashboard' &&
+        effectiveRoute !== 'admin_minutes' &&
         effectiveRoute !== 'employee_performance' &&
         !profileModalOpen)
     ) {
@@ -5867,7 +6894,10 @@ export default function App() {
     }
     if (loadedOperationalCollectionsRef.current.has('admin_minutes')) return;
     loadedOperationalCollectionsRef.current.add('admin_minutes');
-    loadAdminMinutesFromFirestore()
+    const scope = isIsolatedEmployeeRole(activeUser)
+      ? { user: activeUser }
+      : undefined;
+    loadAdminMinutesFromFirestore(scope)
       .then((minutes) => {
         if (minutes.length > 0) {
           updateLocalState((prev) => ({
@@ -6211,12 +7241,15 @@ export default function App() {
       notifications: [targetNotif, ...(prev.notifications || [])],
     }));
 
-    const [alertRes] = await Promise.all([
-      trackCloudWrite(savePerformanceAlertToFirestore(alert)),
-      trackCloudWrite(
-        saveNotificationsToFirestore([targetNotif], nextState, activeUser.id)
-      ),
-    ]);
+    const alertRes = await trackCloudWrite(
+      savePerformanceAlertToFirestore(alert)
+    );
+    if (alertRes.ok && !alertRes.queuedOffline) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore([targetNotif], nextState, activeUser.id),
+        false
+      );
+    }
 
     if (alertRes.ok) {
       pushToast(
@@ -6285,9 +7318,12 @@ export default function App() {
         acknowledgedAt: nowIso,
       })
     );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([ackNotif], nextState, activeUser.id)
-    );
+    if (res.ok && !res.queuedOffline) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore([ackNotif], nextState, activeUser.id),
+        false
+      );
+    }
 
     if (res.ok) {
       pushToast(
@@ -6473,11 +7509,14 @@ export default function App() {
       saveShiftHandoverToFirestore(recordWithTimestamp, next, activeUser.id).then(
         (r) => r.result
       )
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([receiverNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([receiverNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
@@ -6542,11 +7581,14 @@ export default function App() {
       saveShiftHandoverToFirestore(confirmedRecord, next, activeUser.id).then(
         (r) => r.result
       )
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([senderNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([senderNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
@@ -6646,7 +7688,7 @@ export default function App() {
           isGlobalEmergency: false,
           targetRoute:
             nextStatus === 'pending_manager'
-              ? 'final_reports'
+              ? 'supervisor_daily_report'
               : 'supervisor_review',
           reportId: resolvedId,
           titleAr: isResubmission
@@ -6681,7 +7723,7 @@ export default function App() {
       };
     });
 
-    void trackCloudWrite(
+    const dailyWriteRes = await trackCloudWrite(
       saveSupervisorDailyReportToFirestore(
         reportWithTimestamp,
         next,
@@ -6699,7 +7741,7 @@ export default function App() {
         return result;
       })
     );
-    if (newNotif) {
+    if (newNotif && dailyWriteRes.ok && !dailyWriteRes.queuedOffline) {
       void trackCloudWrite(
         saveNotificationsToFirestore([newNotif], next, activeUser.id),
         false
@@ -6726,7 +7768,7 @@ export default function App() {
   ) => {
     if (
       !activeUser ||
-      (!isSupervisorTier(activeUser.role) && !isSystemAdmin(activeUser))
+      (!hasSupervisorRole(activeUser) && !isSystemAdmin(activeUser))
     ) {
       return;
     }
@@ -6741,6 +7783,9 @@ export default function App() {
           : 'This daily report is finally approved and locked.',
         'warning'
       );
+      return;
+    }
+    if (!isDailyReportPendingSupervisorReview(target)) {
       return;
     }
 
@@ -6775,6 +7820,11 @@ export default function App() {
       returnedByName: undefined,
       returnedAt: undefined,
       returnNotes: undefined,
+      managerApprovedAt: undefined,
+      managerApprovedBy: undefined,
+      managerStamp: undefined,
+      managerNotes: undefined,
+      locked: false,
       updatedAt: nowIso,
     };
 
@@ -6792,7 +7842,7 @@ export default function App() {
       targetRole: 'manager',
       recipientIds: dailyEscalationRecipients,
       isGlobalEmergency: false,
-      targetRoute: 'final_reports',
+      targetRoute: 'supervisor_daily_report',
       reportId: target.id,
       titleAr: `تقرير يومي مؤكد من المشرف بانتظار اعتماد المدير: ${serial}`,
       titleEn: `Supervisor-Confirmed Daily Report Awaiting Manager Sign-off: ${serial}`,
@@ -6816,11 +7866,14 @@ export default function App() {
         next,
         activeUser.id
       ).then(({ result }) => result)
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([managerNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([managerNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
@@ -6836,7 +7889,7 @@ export default function App() {
   ) => {
     if (
       !activeUser ||
-      (!isSupervisorTier(activeUser.role) &&
+      (!hasSupervisorRole(activeUser) &&
         !isSystemAdmin(activeUser) &&
         !isManagerTier(activeUser.role))
     ) {
@@ -6911,11 +7964,14 @@ export default function App() {
         next,
         activeUser.id
       ).then(({ result }) => result)
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([returnNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([returnNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
@@ -7047,11 +8103,14 @@ export default function App() {
       saveSupervisorDailyReportToFirestore(updatedReport, next, activeUser.id).then(
         ({ result }) => result
       )
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([approvalNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([approvalNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
@@ -7061,7 +8120,8 @@ export default function App() {
     );
   };
 
-  // Client-side catch-up auto-compilation of Daily Unified Operations Reports directly from live Firestore collections
+  // Explicit user-triggered compilation of Daily Unified Operations Reports from live records.
+  // Silent/background invocations (e.g. on page mount) strictly NEVER write to Cloud Firestore.
   const ensureDailyReportForDate = useCallback(
     async (
       targetDate: string,
@@ -7069,25 +8129,26 @@ export default function App() {
     ): Promise<SupervisorDailyReport | null> => {
       if (!activeUser) return null;
       if (previewRole !== null && !options?.forceEvenIfPreview) return null;
-      if (options?.silent && !isDailyAutoCompileReady) return null;
 
       const cleanDate = (targetDate || '').trim();
       if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
-
-      // Never auto-recreate a daily consolidated report date explicitly deleted by the Safety Manager
-      if (options?.silent && isDailyReportDateDeleted(cleanDate)) {
-        autoCompileCheckedDatesRef.current.add(cleanDate);
-        return null;
-      }
-      if (!options?.silent && isDailyReportDateDeleted(cleanDate)) {
-        autoCompileCheckedDatesRef.current.delete(cleanDate);
-        void unmarkDailyReportDateDeletedInFirestore(cleanDate);
-      }
 
       // 1. Check in-memory daily reports list first
       const existingLocal = (stateRef.current.supervisorDailyReports || []).find(
         (d) => d.date === cleanDate
       );
+
+      // Protect Spark quota: silent/background checks are strictly read-only in memory
+      if (options?.silent) {
+        if (!isDailyAutoCompileReady) return null;
+        return existingLocal || null;
+      }
+
+      if (isDailyReportDateDeleted(cleanDate)) {
+        autoCompileCheckedDatesRef.current.delete(cleanDate);
+        void unmarkDailyReportDateDeletedInFirestore(cleanDate);
+      }
+
       if (existingLocal) {
         if (
           (existingLocal.status === 'open' ||
@@ -7176,7 +8237,7 @@ export default function App() {
           targetRole: 'manager',
           recipientIds: autoDailyRecipients,
           isGlobalEmergency: false,
-          targetRoute: 'final_reports',
+          targetRoute: 'supervisor_daily_report',
           reportId: compiledReport.id,
           titleAr: `تجميع وتسليم تلقائي للتقرير اليومي الموحد (${cleanDate}): ${compiledReport.id}`,
           titleEn: `Auto-Compiled Daily HSE Report (${cleanDate}): ${compiledReport.id}`,
@@ -7202,7 +8263,7 @@ export default function App() {
           };
         });
 
-        await trackCloudWrite(
+        const autoWriteRes = await trackCloudWrite(
           saveSupervisorDailyReportToFirestore(
             compiledReport,
             next,
@@ -7210,10 +8271,12 @@ export default function App() {
           ).then(({ result }) => result),
           false
         );
-        void trackCloudWrite(
-          saveNotificationsToFirestore([autoNotif], next, activeUser.id),
-          false
-        );
+        if (autoWriteRes.ok && !autoWriteRes.queuedOffline) {
+          void trackCloudWrite(
+            saveNotificationsToFirestore([autoNotif], next, activeUser.id),
+            false
+          );
+        }
 
         if (!options?.silent) {
           pushToast(
@@ -7318,67 +8381,22 @@ export default function App() {
     ]
   );
 
-  // One-time-per-session automatic sync for unapproved auto-compiled daily reports whose
-  // stored attendance/operations digest is stale compared to live Firestore records.
-  useEffect(() => {
-    if (!activeUser || previewRole !== null || isPreviewMode) return;
-    if (!isDailyAutoCompileReady) return;
-    if (
-      effectiveRoute !== 'final_reports' &&
-      effectiveRoute !== 'supervisor_daily_report'
-    ) {
-      return;
-    }
-
-    const pendingAutoReports = (state.supervisorDailyReports || []).filter(
-      (dr) =>
-        dr.supervisorId === 'system-auto-daily' &&
-        dr.status !== 'approved' &&
-        !dr.managerApprovedAt &&
-        !dr.locked &&
-        !autoRefreshedDailyIdsRef.current.has(dr.id) &&
-        Boolean(
-          dr.generalNotes?.startsWith('ملخص التجميع الآلي لدورة العمليات اليومية')
-        )
-    );
-
-    if (pendingAutoReports.length === 0) return;
-
-    const snapshot = stateRef.current;
-    for (const dr of pendingAutoReports) {
-      autoRefreshedDailyIdsRef.current.add(dr.id);
-      const fresh = compileDailyUnifiedReportFromRecords({
-        targetDate: dr.date,
-        reportId: dr.id,
-        shiftAttendances: snapshot.shiftAttendances || [],
-        reports: snapshot.reports || [],
-        medicalCases: snapshot.medicalCases || [],
-        shiftHandovers: snapshot.shiftHandovers || [],
-        users: snapshot.users || [],
-        inspectionAxes: effectiveDailyInspectionAxes,
-      });
-      if (fresh.generalNotes.trim() !== (dr.generalNotes || '').trim()) {
-        void handleRecompileDailyReport(dr, { silent: true });
-      }
-    }
-  }, [
-    activeUser,
-    previewRole,
-    isPreviewMode,
-    isDailyAutoCompileReady,
-    effectiveRoute,
-    state.supervisorDailyReports,
-    state.shiftAttendances,
-    state.shiftHandovers,
-    effectiveDailyInspectionAxes,
-    handleRecompileDailyReport,
-  ]);
-
-  // Background 60-second daily report auto-compile/auto-route interval removed
-  // to prevent Firestore write quota exhaustion (writes now occur ONLY on explicit user submit/approve).
+  // Background automatic daily-report recompile & Firestore writes removed to preserve Spark quota
+  // (daily report compilation/updates write to Firestore ONLY when explicitly clicked by the user).
 
   const handleCreateMedicalCase = async (mc: MedicalCase): Promise<MedicalCase> => {
     if (!activeUser) return mc;
+    const fingerprint = [
+      'medical',
+      activeUser.id,
+      String(mc.patientName || '').trim(),
+      mc.floor,
+      String(mc.roomOrLocation || '').trim(),
+      mc.date,
+      mc.time,
+      mc.medicalCaseType,
+    ].join('|');
+    return runDeduplicatedSubmission(fingerprint, async () => {
     const nowIso = new Date().toISOString();
     const sequentialId = await allocateSequentialReferenceId(
       'MED',
@@ -7388,6 +8406,11 @@ export default function App() {
     const record: MedicalCase = {
       ...mc,
       id: sequentialId,
+      createdByLoginId: mc.createdByLoginId || activeUser.loginId,
+      employeeSignedByName: mc.employeeSignedByName || activeUser.name,
+      employeeSignedById:
+        mc.employeeSignedById || activeUser.loginId || activeUser.id,
+      employeeSignedAt: mc.employeeSignedAt || nowIso,
       createdAt: mc.createdAt || nowIso,
       updatedAt: nowIso,
     };
@@ -7403,31 +8426,38 @@ export default function App() {
       'en'
     );
 
-    // Critical Emergency / Medical Alert: Global broadcast to ALL staff (`isGlobalEmergency: true`)
+    // Medical Case Alert: Routed EXCLUSIVELY to Safety Manager ONLY (never to supervisors or other roles)
+    const safetyManagerRecipients = resolveSafetyManagerRecipientTokens(
+      stateRef.current.users
+    );
     const newNotif: HseNotification = {
       id: `NTF-MED-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      recipientIds: [],
-      isGlobalEmergency: true,
+      targetRole: 'manager',
+      targetUserIds: safetyManagerRecipients,
+      recipientIds: safetyManagerRecipients,
+      isGlobalEmergency: false,
       targetRoute: 'medical_cases',
       medicalCaseId: record.id,
       priority: 'urgent',
       titleAr: `🚨 بلاغ حالة إسعافية عاجل: ${record.id}`,
       titleEn: `🚨 New Medical / Emergency Case: ${record.id}`,
-      bodyAr: `سجّل ${activeUser.name} حالة (${caseTypeAr}) للمصاب ${record.patientName} — الطابق ${record.floor}${
+      bodyAr: `سجّل ${activeUser.name} (#${activeUser.loginId || activeUser.id}) حالة (${caseTypeAr}) للمصاب ${record.patientName} — الطابق ${record.floor}${
         record.roomOrLocation ? ` (${record.roomOrLocation})` : ''
       }.`,
-      bodyEn: `${activeUser.name} logged a ${caseTypeEn} case for ${record.patientName} — Floor ${record.floor}${
+      bodyEn: `${activeUser.name} (#${activeUser.loginId || activeUser.id}) logged a ${caseTypeEn} case for ${record.patientName} — Floor ${record.floor}${
         record.roomOrLocation ? ` (${record.roomOrLocation})` : ''
       }.`,
       read: false,
       createdAt: nowIso,
     };
 
-    // Track locally before Firestore echoes so we play the chime once on creator's device
+    // Track locally before Firestore echoes; play urgent alert only if logged-in viewer is Safety Manager
     knownMedicalCaseIdsRef.current.add(record.id);
     knownNotificationIdsRef.current.add(newNotif.id);
-    playMedicalAlertChime('emergency');
-    setLiveMedicalAlert(record);
+    if (isExclusiveSafetyManager(activeUser)) {
+      playMedicalAlertChime('emergency');
+      setLiveMedicalAlert(record);
+    }
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -7435,11 +8465,13 @@ export default function App() {
       notifications: [newNotif, ...prev.notifications],
     }));
 
-    void trackCloudWrite(
+    const medWriteRes = await trackCloudWrite(
       saveMedicalCaseToFirestore(record, next, activeUser.id).then(
         ({ result, medicalCase: savedMc }) => {
           const mediaChanged =
             savedMc.photos.join('|') !== record.photos.join('|') ||
+            savedMc.employeeSignature !== record.employeeSignature ||
+            savedMc.supervisorSignature !== record.supervisorSignature ||
             savedMc.dutyManagerSignature !== record.dutyManagerSignature;
           if (mediaChanged) {
             updateLocalState((prev) => ({
@@ -7449,6 +8481,8 @@ export default function App() {
                   ? {
                       ...item,
                       photos: savedMc.photos,
+                      employeeSignature: savedMc.employeeSignature,
+                      supervisorSignature: savedMc.supervisorSignature,
                       dutyManagerSignature: savedMc.dutyManagerSignature,
                     }
                   : item
@@ -7459,23 +8493,33 @@ export default function App() {
         }
       )
     );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([newNotif], next, activeUser.id),
-      false
-    );
-
-    pushToast(
-      `تم توثيق الحالة الإسعافية (${record.id}) وإرسال التنبيه اللحظي لجميع المستخدمين.`,
-      'success'
-    );
+    if (medWriteRes.ok && !medWriteRes.queuedOffline) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore([newNotif], next, activeUser.id),
+        false
+      );
+      pushToast(
+        `تم توثيق الحالة الإسعافية (${record.id}) وإرسال الإشعار إلى مدير السلامة.`,
+        'success'
+      );
+    }
     return record;
+    });
   };
 
   const handleSignMedicalCase = (
     caseId: string,
     dutyManagerName: string,
     signatureDataUrl: string,
-    dutyManagerConfirmed: boolean
+    dutyManagerConfirmed: boolean,
+    extraSignatures?: {
+      employeeSignature?: string;
+      employeeSignedByName?: string;
+      employeeSignedById?: string;
+      supervisorSignature?: string;
+      supervisorSignedByName?: string;
+      supervisorSignedById?: string;
+    }
   ) => {
     if (!activeUser) return;
     const target = (stateRef.current.medicalCases || []).find(
@@ -7484,37 +8528,92 @@ export default function App() {
     if (!target) return;
 
     const nowIso = new Date().toISOString();
+    const nextEmployeeSig =
+      extraSignatures?.employeeSignature || target.employeeSignature;
+    const employeeSigAdded =
+      Boolean(extraSignatures?.employeeSignature) &&
+      extraSignatures?.employeeSignature !== target.employeeSignature;
+
+    const nextSupervisorSig =
+      extraSignatures?.supervisorSignature || target.supervisorSignature;
+    const supervisorSigAdded =
+      Boolean(extraSignatures?.supervisorSignature) &&
+      extraSignatures?.supervisorSignature !== target.supervisorSignature;
+    const supervisorTextAdded =
+      Boolean(extraSignatures?.supervisorSignedByName) &&
+      !target.supervisorSignedByName;
+
     const updatedCase: MedicalCase = {
       ...target,
+      employeeSignature: nextEmployeeSig,
+      employeeSignedByName: employeeSigAdded
+        ? normalizeInput(extraSignatures?.employeeSignedByName || activeUser.name)
+        : target.employeeSignedByName || target.createdByName,
+      employeeSignedById: employeeSigAdded
+        ? normalizeInput(
+            extraSignatures?.employeeSignedById ||
+              activeUser.loginId ||
+              activeUser.id
+          )
+        : target.employeeSignedById || target.createdByLoginId,
+      employeeSignedAt: employeeSigAdded
+        ? nowIso
+        : target.employeeSignedAt || target.createdAt,
+      supervisorSignature: nextSupervisorSig,
+      supervisorSignedByName:
+        supervisorSigAdded || supervisorTextAdded
+          ? normalizeInput(extraSignatures?.supervisorSignedByName || activeUser.name)
+          : target.supervisorSignedByName,
+      supervisorSignedById:
+        supervisorSigAdded || supervisorTextAdded
+          ? normalizeInput(
+              extraSignatures?.supervisorSignedById ||
+                activeUser.loginId ||
+                activeUser.id
+            )
+          : target.supervisorSignedById,
+      supervisorSignedAt:
+        supervisorSigAdded || supervisorTextAdded
+          ? nowIso
+          : target.supervisorSignedAt,
       dutyManagerName: normalizeInput(dutyManagerName) || target.dutyManagerName,
       dutyManagerConfirmed,
       dutyManagerSignature: signatureDataUrl || target.dutyManagerSignature,
       dutyManagerApprovedAt:
         dutyManagerConfirmed || signatureDataUrl
-          ? nowIso
+          ? target.dutyManagerApprovedAt || nowIso
           : target.dutyManagerApprovedAt,
       updatedAt: nowIso,
     };
 
+    const dutyReceiptComplete = Boolean(
+      updatedCase.dutyManagerSignature && updatedCase.dutyManagerConfirmed
+    );
+
+    const safetyManagerRecipients = resolveSafetyManagerRecipientTokens(
+      stateRef.current.users
+    );
     const updateNotif: HseNotification = {
       id: `NTF-MED-UPD-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      recipientIds: [],
-      isGlobalEmergency: true,
+      targetRole: 'manager',
+      targetUserIds: safetyManagerRecipients,
+      recipientIds: safetyManagerRecipients,
+      isGlobalEmergency: false,
       targetRoute: 'medical_cases',
       medicalCaseId: updatedCase.id,
       priority: 'urgent',
-      titleAr: dutyManagerConfirmed
-        ? `✅ اعتماد حالة إسعافية (${updatedCase.id})`
-        : `🩺 تحديث حالة إسعافية (${updatedCase.id})`,
-      titleEn: dutyManagerConfirmed
-        ? `✅ Medical Case Confirmed (${updatedCase.id})`
-        : `🩺 Medical Case Updated (${updatedCase.id})`,
-      bodyAr: `قام ${activeUser.name} ${
-        dutyManagerConfirmed ? 'باعتماد وتوقيع' : 'بتحديث بيانات'
-      } الحالة الإسعافية للمصاب ${updatedCase.patientName} — الطابق ${updatedCase.floor}.`,
-      bodyEn: `${activeUser.name} ${
-        dutyManagerConfirmed ? 'confirmed and signed' : 'updated'
-      } the medical case for ${updatedCase.patientName} — Floor ${updatedCase.floor}.`,
+      titleAr: dutyReceiptComplete
+        ? `✅ توقيع المدير المناوب وإغلاق الحالة الإسعافية (${updatedCase.id})`
+        : supervisorSigAdded || supervisorTextAdded
+          ? `🩺 توثيق مراجعة مشرف السلامة للحالة الإسعافية (${updatedCase.id})`
+          : `🩺 تحديث حالة إسعافية (${updatedCase.id})`,
+      titleEn: dutyReceiptComplete
+        ? `✅ Duty Manager Receipt Signed & Closed (${updatedCase.id})`
+        : supervisorSigAdded || supervisorTextAdded
+          ? `🩺 Safety Supervisor Recorded Review (${updatedCase.id})`
+          : `🩺 Medical Case Updated (${updatedCase.id})`,
+      bodyAr: `قام ${activeUser.name} بتحديث توثيق واستلام الحالة الإسعافية للمصاب ${updatedCase.patientName} — الطابق ${updatedCase.floor}.`,
+      bodyEn: `${activeUser.name} updated receipt confirmation for ${updatedCase.patientName} — Floor ${updatedCase.floor}.`,
       read: false,
       createdAt: nowIso,
     };
@@ -7531,12 +8630,21 @@ export default function App() {
     void trackCloudWrite(
       saveMedicalCaseToFirestore(updatedCase, next, activeUser.id).then(
         ({ result, medicalCase: savedMc }) => {
-          if (savedMc.dutyManagerSignature !== updatedCase.dutyManagerSignature) {
+          const mediaChanged =
+            savedMc.employeeSignature !== updatedCase.employeeSignature ||
+            savedMc.supervisorSignature !== updatedCase.supervisorSignature ||
+            savedMc.dutyManagerSignature !== updatedCase.dutyManagerSignature;
+          if (mediaChanged) {
             updateLocalState((prev) => ({
               ...prev,
               medicalCases: (prev.medicalCases || []).map((item) =>
                 item.id === savedMc.id
-                  ? { ...item, dutyManagerSignature: savedMc.dutyManagerSignature }
+                  ? {
+                      ...item,
+                      employeeSignature: savedMc.employeeSignature,
+                      supervisorSignature: savedMc.supervisorSignature,
+                      dutyManagerSignature: savedMc.dutyManagerSignature,
+                    }
                   : item
               ),
             }));
@@ -7544,20 +8652,23 @@ export default function App() {
           return result;
         }
       )
-    );
-    void trackCloudWrite(
-      saveNotificationsToFirestore([updateNotif], next, activeUser.id),
-      false
-    );
+    ).then((writeRes) => {
+      if (writeRes.ok && !writeRes.queuedOffline) {
+        void trackCloudWrite(
+          saveNotificationsToFirestore([updateNotif], next, activeUser.id),
+          false
+        );
+      }
+    });
 
     pushToast(
       state.lang === 'ar'
-        ? dutyManagerConfirmed
-          ? 'تم تأكيد واعتماد الحالة الإسعافية وحفظ التوقيع سحابياً.'
-          : 'تم تحديث بيانات المدير المناوب والتوقيع سحابياً.'
-        : dutyManagerConfirmed
-          ? 'Medical case confirmed & approved by Duty Manager and synced to cloud.'
-          : 'Duty Manager details and signature synced to cloud.',
+        ? dutyReceiptComplete
+          ? 'تم حفظ توقيع استلام وإغلاق المدير المناوب للحالة الإسعافية سحابياً.'
+          : 'تم تحديث وتوثيق الحالة الإسعافية سحابياً.'
+        : dutyReceiptComplete
+          ? 'Duty Manager receipt signature saved and synced to cloud.'
+          : 'Medical case attribution updated and synced to cloud.',
       'success'
     );
   };
@@ -8214,10 +9325,15 @@ export default function App() {
           );
           if (res.ok) {
             const nowEditIso = new Date().toISOString();
+            const safetyManagerRecipients = resolveSafetyManagerRecipientTokens(
+              stateRef.current.users
+            );
             const medEditNotif: HseNotification = {
               id: `NTF-MED-EDIT-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              recipientIds: [],
-              isGlobalEmergency: true,
+              targetRole: 'manager',
+              targetUserIds: safetyManagerRecipients,
+              recipientIds: safetyManagerRecipients,
+              isGlobalEmergency: false,
               targetRoute: 'medical_cases',
               medicalCaseId: updatedTarget.record.id,
               priority: 'urgent',
@@ -9074,15 +10190,13 @@ export default function App() {
               </div>
             )}
 
-            {isSystemAdmin(activeUser) &&
-              (awaitingManagerReports.length > 0 ||
-                awaitingManagerDailyReportsCount > 0) && (
+            {isSystemAdmin(activeUser) && awaitingManagerReports.length > 0 && (
                 <div className="bg-[#EEF2EE] border-b border-[#D8DFD8] px-4 sm:px-6 py-3">
                   <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                     <p className="text-[#1E251E] text-xs sm:text-sm font-bold">
                       {state.lang === 'ar'
-                        ? `إشعار مدير السلامة: يوجد (${awaitingManagerReports.length + awaitingManagerDailyReportsCount}) تقرير مؤكد من المشرف وبانتظار اعتماد وتوقيع المدير النهائي${awaitingManagerReports[0]?.title ? ` — أحدث تقرير: ${awaitingManagerReports[0].title}` : ''}`
-                        : `Safety Manager Alert: (${awaitingManagerReports.length + awaitingManagerDailyReportsCount}) supervisor-confirmed report(s) awaiting Manager sign-off${awaitingManagerReports[0]?.title ? ` — Latest: ${awaitingManagerReports[0].title}` : ''}`}
+                        ? `إشعار مدير السلامة: يوجد (${awaitingManagerReports.length}) بلاغ طوارئ/احتجاز أو تحقيق مؤكد من المشرف وبانتظار اعتماد وتوقيع المدير النهائي${awaitingManagerReports[0]?.title ? ` — أحدث تقرير: ${awaitingManagerReports[0].title}` : ''}`
+                        : `Safety Manager Alert: (${awaitingManagerReports.length}) emergency/entrapment/investigation report(s) awaiting Manager sign-off${awaitingManagerReports[0]?.title ? ` — Latest: ${awaitingManagerReports[0].title}` : ''}`}
                     </p>
                     <button
                       type="button"
@@ -9098,7 +10212,7 @@ export default function App() {
                 </div>
               )}
 
-            {isSupervisorTier(activeUser.role) &&
+            {hasSupervisorRole(activeUser) &&
               !isSystemAdmin(activeUser) &&
               pendingSupervisorItemsCount > 0 && (
                 <div className="bg-[#EEF2EE] border-b border-[#D8DFD8] px-4 sm:px-6 py-3">
@@ -9166,13 +10280,17 @@ export default function App() {
                 <DashboardView
                   lang={state.lang}
                   user={activeUser}
-                  users={operationalUsers}
+                  users={isIsolatedEmployee ? [activeUser] : operationalUsers}
                   floors={state.floors}
                   reports={visibleReportsForUser}
-                  tasks={state.tasks}
-                  medicalCases={state.medicalCases || []}
-                  dailyReports={state.supervisorDailyReports || []}
+                  tasks={visibleTasksForUser}
+                  medicalCases={visibleMedicalCasesForUser}
+                  dailyReports={
+                    isIsolatedEmployee ? [] : state.supervisorDailyReports || []
+                  }
                   shiftAttendances={state.shiftAttendances || []}
+                  adminMinutes={visibleAdminMinutesForUser}
+                  performanceAlerts={visiblePerformanceAlertsForUser}
                   onNavigate={(route) => setActiveRoute(route)}
                   onOpenFilteredTasks={(filter) => {
                     setPendingTasksFilter(filter);
@@ -9182,12 +10300,24 @@ export default function App() {
                     setPendingFinalReportsFilter(filter);
                     setActiveRoute('final_reports');
                   }}
+                  onAssignFloorTask={(fl, zoneLabel) => {
+                    setPrefilledDirective({
+                      floor: fl,
+                      area: zoneLabel || undefined,
+                      title:
+                        state.lang === 'ar'
+                          ? `توجيه جولة تفتيش — الطابق ${fl}${zoneLabel ? ` (${zoneLabel})` : ''}`
+                          : `Inspection Round Directive — Floor ${fl}`,
+                    });
+                    setActiveRoute('tasks');
+                  }}
                   onInspectReport={(id) => setInspectedReportId(id)}
                   onPrintReport={handlePrintReport}
                 />
               )}
 
-              {effectiveRoute === 'kpi' && (
+              {effectiveRoute === 'kpi' &&
+                canAccessRouteForUser('kpi', activeUser) && (
                 <KpiView
                   lang={state.lang}
                   reports={visibleReportsForUser}
@@ -9209,7 +10339,7 @@ export default function App() {
                   lang={state.lang}
                   currentUser={activeUser}
                   floors={state.floors}
-                  medicalCases={state.medicalCases || []}
+                  medicalCases={visibleMedicalCasesForUser}
                   onCreateMedicalCase={handleCreateMedicalCase}
                   onSignMedicalCase={handleSignMedicalCase}
                   onPrintMedicalCase={handlePrintMedicalCase}
@@ -9302,14 +10432,16 @@ export default function App() {
                 <TasksView
                   lang={state.lang}
                   user={activeUser}
-                  users={operationalUsers}
+                  users={isIsolatedEmployee ? [activeUser] : operationalUsers}
                   floors={state.floors}
                   hotelAreas={state.hotelAreas}
                   canManageHotelAreas={canManageHotelAreas(activeUser)}
                   onOpenManageHotelAreas={() => setHotelAreasModalOpen(true)}
-                  tasks={state.tasks}
+                  tasks={visibleTasksForUser}
                   reports={visibleReportsForUser}
-                  shiftAttendances={state.shiftAttendances || []}
+                  shiftAttendances={
+                    isIsolatedEmployee ? [] : state.shiftAttendances || []
+                  }
                   autoTaskConfig={autoTaskConfig}
                   onSaveAutoTaskConfig={handleSaveAutoTaskConfig}
                   onAutoDistributeTasks={handleAutoDistributeShiftTasks}
@@ -9387,8 +10519,8 @@ export default function App() {
                 <AdminMinutesView
                   lang={state.lang}
                   currentUser={activeUser}
-                  users={state.users}
-                  adminMinutes={state.adminMinutes || []}
+                  users={isIsolatedEmployee ? [activeUser] : state.users}
+                  adminMinutes={visibleAdminMinutesForUser}
                   onCreateMinute={handleCreateAdminMinute}
                   onEmployeeAcknowledge={handleEmployeeAcknowledgeAdminMinute}
                   onSupervisorApprove={handleSupervisorApproveAdminMinute}
@@ -9397,7 +10529,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'shift_attendance' && (
+              {effectiveRoute === 'shift_attendance' &&
+                canAccessRouteForUser('shift_attendance', activeUser) && (
                 <ShiftAttendanceView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9420,7 +10553,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'employee_performance' && (
+              {effectiveRoute === 'employee_performance' &&
+                canAccessRouteForUser('employee_performance', activeUser) && (
                 <EmployeePerformanceView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9469,7 +10603,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'supervisor_daily_report' && (
+              {effectiveRoute === 'supervisor_daily_report' &&
+                canAccessRouteForUser('supervisor_daily_report', activeUser) && (
                 <DailyReportsView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9501,7 +10636,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'supervisor_review' && (
+              {effectiveRoute === 'supervisor_review' &&
+                canAccessRouteForUser('supervisor_review', activeUser) && (
                 <SupervisorReviewView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9540,12 +10676,14 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'final_reports' && (
+              {effectiveRoute === 'final_reports' &&
+                canAccessRouteForUser('final_reports', activeUser) && (
                 <FinalReportsView
                   lang={state.lang}
                   userRole={activeUser.role}
                   currentUser={activeUser}
                   reports={state.reports}
+                  tasks={state.tasks}
                   dailyReports={state.supervisorDailyReports || []}
                   inspectionAxes={effectiveDailyInspectionAxes}
                   initialApprovalFilter={pendingFinalReportsFilter}
@@ -9558,6 +10696,8 @@ export default function App() {
                   onShareWhatsApp={handleOpenWhatsAppShare}
                   onManagerApproveReport={handleManagerApproveReport}
                   onManagerReturnToSupervisor={handleManagerReturnToSupervisor}
+                  onManagerApproveTask={handleConfirmTask}
+                  onManagerReturnTask={handleReturnTask}
                   onManagerApproveDailyReport={handleApproveDailyReport}
                   onManagerReturnDailyReport={handleSupervisorReturnDailyReport}
                   onUnlockReport={handleUnlockReport}
@@ -9588,7 +10728,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'oversight' && (
+              {effectiveRoute === 'oversight' &&
+                canAccessRouteForUser('oversight', activeUser) && (
                 <OversightView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9624,7 +10765,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'floors' && (
+              {effectiveRoute === 'floors' &&
+                canAccessRouteForUser('floors', activeUser) && (
                 <FloorsDirectoryView
                   lang={state.lang}
                   userRole={activeUser.role}
@@ -9651,7 +10793,8 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'users' && (
+              {effectiveRoute === 'users' &&
+                canAccessRouteForUser('users', activeUser) && (
                 <UsersManagementView
                   lang={state.lang}
                   currentUser={activeUser}
@@ -9754,58 +10897,276 @@ export default function App() {
         onClearAllNotifications={() => void handleClearAllNotifications()}
         onClose={handleCloseNotifications}
         onNavigateRoute={(route, notif) => {
+          const ensureTargetLoaded = (targetId?: string) => {
+            if (!targetId) return;
+            const upperId = targetId.trim().toUpperCase();
+            if (upperId.startsWith('TSK-')) {
+              const hasTask = stateRef.current.tasks.some(
+                (tk) => tk.id === targetId
+              );
+              if (hasTask) return;
+              void fetchSingleTaskFromFirestore(targetId).then((fetchedTask) => {
+                if (!fetchedTask) return;
+                updateLocalState((prev) =>
+                  prev.tasks.some((tk) => tk.id === fetchedTask.id)
+                    ? prev
+                    : { ...prev, tasks: [fetchedTask, ...prev.tasks] }
+                );
+              });
+              return;
+            }
+            const hasRep = stateRef.current.reports.some(
+              (r) => r.id === targetId
+            );
+            const hasDaily = (
+              stateRef.current.supervisorDailyReports || []
+            ).some((dr) => dr.id === targetId || dr.reportNumber === targetId);
+            if (hasRep || hasDaily) return;
+            void fetchSingleReportOrDailyFromFirestore(targetId).then(
+              (fetched) => {
+                if (!fetched) return;
+                if (fetched.kind === 'report') {
+                  updateLocalState((prev) =>
+                    prev.reports.some((r) => r.id === fetched.report.id)
+                      ? prev
+                      : { ...prev, reports: [fetched.report, ...prev.reports] }
+                  );
+                } else {
+                  updateLocalState((prev) =>
+                    (prev.supervisorDailyReports || []).some(
+                      (dr) => dr.id === fetched.dailyReport.id
+                    )
+                      ? prev
+                      : {
+                          ...prev,
+                          supervisorDailyReports: [
+                            fetched.dailyReport,
+                            ...(prev.supervisorDailyReports || []),
+                          ],
+                        }
+                  );
+                }
+              }
+            );
+          };
+
+          const targetId = notif?.reportId;
+          const upperTargetId = (targetId || '').trim().toUpperCase();
+          if (targetId) {
+            ensureTargetLoaded(targetId);
+          }
+
+          // If the current user cannot access the notification's targetRoute
+          // (e.g. Safety Officer clicking a supervisor_review/final_reports notification),
+          // remap directly to the screen where their record is visible instead of dumping to dashboard.
+          if (activeUser && !canAccessRouteForUser(route, activeUser)) {
+            if (upperTargetId.startsWith('TSK-')) {
+              setActiveRoute('tasks');
+              return;
+            }
+            if (
+              upperTargetId.startsWith('ADM-') ||
+              upperTargetId.startsWith('MIN-')
+            ) {
+              setActiveRoute('admin_minutes');
+              return;
+            }
+            if (upperTargetId.startsWith('INSP-')) {
+              setActiveRoute('inspections');
+              if (targetId) setInspectedReportId(targetId);
+              return;
+            }
+            setActiveRoute('reports_archive');
+            if (targetId) setInspectedReportId(targetId);
+            return;
+          }
+
+          // Safety Manager / Admin opening a supervisor_review notification
           if (
             activeUser &&
             isSystemAdmin(activeUser) &&
             route === 'supervisor_review'
           ) {
-            if (notif?.reportId) {
-              const matchedDaily = (state.supervisorDailyReports || []).find(
-                (dr) =>
-                  dr.id === notif.reportId ||
-                  dr.reportNumber === notif.reportId
+            if (targetId) {
+              if (upperTargetId.startsWith('TSK-')) {
+                setActiveRoute('tasks');
+                return;
+              }
+              const matchedDaily = (
+                stateRef.current.supervisorDailyReports || []
+              ).find(
+                (dr) => dr.id === targetId || dr.reportNumber === targetId
               );
               if (matchedDaily) {
-                const stage = getDailyReportEffectiveStage(matchedDaily);
-                if (stage === 'pending_manager') {
-                  setPendingFinalReportsFilter('awaiting_manager');
-                  setActiveRoute('final_reports');
-                } else {
-                  setActiveRoute('oversight');
-                }
-              } else {
-                setActiveRoute('oversight');
-                setInspectedReportId(notif.reportId);
+                setActiveRoute('supervisor_daily_report');
+                return;
               }
+              const matchedReport = stateRef.current.reports.find(
+                (r) => r.id === targetId
+              );
+              if (
+                matchedReport &&
+                requiresManagerFinalSeal(matchedReport) &&
+                (matchedReport.status === 'pending_manager' ||
+                  matchedReport.status === 'approved_by_supervisor') &&
+                !matchedReport.managerApprovedAt
+              ) {
+                setPendingFinalReportsFilter('awaiting_manager');
+                setActiveRoute('final_reports');
+                return;
+              }
+              setActiveRoute('oversight');
+              setInspectedReportId(targetId);
               return;
             }
             setActiveRoute('oversight');
             return;
           }
+
+          // When opening final_reports for a specific item, pre-select the matching approval filter
+          if (route === 'final_reports') {
+            if (targetId) {
+              const matchedRep = stateRef.current.reports.find(
+                (r) => r.id === targetId
+              );
+              const matchedTk = stateRef.current.tasks.find(
+                (tk) => tk.id === targetId
+              );
+              const matchedDaily = (
+                stateRef.current.supervisorDailyReports || []
+              ).find(
+                (dr) => dr.id === targetId || dr.reportNumber === targetId
+              );
+              const isAlreadyApproved =
+                matchedRep?.status === 'approved' ||
+                Boolean(matchedRep?.managerApprovedAt) ||
+                matchedTk?.status === 'approved' ||
+                Boolean(matchedTk?.managerApprovedAt) ||
+                (matchedDaily &&
+                  getDailyReportEffectiveStage(matchedDaily) === 'approved');
+              setPendingFinalReportsFilter(
+                isAlreadyApproved ? 'all' : 'awaiting_manager'
+              );
+            }
+            setActiveRoute('final_reports');
+            return;
+          }
+
+          // If a Supervisor clicks supervisor_review for a record that has already been confirmed/approved,
+          // open its appropriate viewable archive/tasks screen rather than an empty review queue.
+          if (
+            activeUser &&
+            hasSupervisorRole(activeUser) &&
+            !isSystemAdmin(activeUser) &&
+            route === 'supervisor_review' &&
+            targetId
+          ) {
+            if (upperTargetId.startsWith('TSK-')) {
+              const matchedTk = stateRef.current.tasks.find(
+                (tk) => tk.id === targetId
+              );
+              if (
+                matchedTk &&
+                matchedTk.status !== 'pending_supervisor' &&
+                matchedTk.status !== 'completed_by_staff' &&
+                matchedTk.status !== 'open'
+              ) {
+                setActiveRoute('tasks');
+                return;
+              }
+            } else {
+              const matchedRep = stateRef.current.reports.find(
+                (r) => r.id === targetId
+              );
+              if (matchedRep && matchedRep.status !== 'pending_supervisor') {
+                setActiveRoute(
+                  upperTargetId.startsWith('INSP-') && !matchedRep.workflowTrack
+                    ? 'inspections'
+                    : 'reports_archive'
+                );
+                setInspectedReportId(targetId);
+                return;
+              }
+            }
+          }
+
           setActiveRoute(route);
         }}
         onInspectReport={(id) => {
-          const matchedDaily = (state.supervisorDailyReports || []).find(
-            (dr) => dr.id === id || dr.reportNumber === id
-          );
-          if (matchedDaily) {
+          const upperId = id.trim().toUpperCase();
+          if (upperId.startsWith('TSK-')) {
+            const matchedTk = stateRef.current.tasks.find((tk) => tk.id === id);
+            if (!matchedTk) {
+              void fetchSingleTaskFromFirestore(id).then((fetchedTask) => {
+                if (!fetchedTask) return;
+                updateLocalState((prev) =>
+                  prev.tasks.some((tk) => tk.id === fetchedTask.id)
+                    ? prev
+                    : { ...prev, tasks: [fetchedTask, ...prev.tasks] }
+                );
+              });
+            }
+            setActiveRoute('tasks');
+            return;
+          }
+
+          const routeDaily = (matchedDaily: SupervisorDailyReport) => {
             const stage = getDailyReportEffectiveStage(matchedDaily);
-            if (stage === 'pending_manager' && activeUser && isSystemAdmin(activeUser)) {
-              setPendingFinalReportsFilter('awaiting_manager');
-              setActiveRoute('final_reports');
-            } else if (
+            if (
               stage === 'pending_supervisor' &&
               activeUser &&
-              isSupervisorTier(activeUser.role) &&
+              hasSupervisorRole(activeUser) &&
               !isSystemAdmin(activeUser)
             ) {
               setActiveRoute('supervisor_review');
             } else {
               setActiveRoute('supervisor_daily_report');
             }
+          };
+
+          const matchedDaily = (
+            stateRef.current.supervisorDailyReports || []
+          ).find((dr) => dr.id === id || dr.reportNumber === id);
+          if (matchedDaily) {
+            routeDaily(matchedDaily);
             return;
           }
-          setInspectedReportId(id);
+          const matchedReport = stateRef.current.reports.find(
+            (r) => r.id === id
+          );
+          if (matchedReport) {
+            setInspectedReportId(id);
+            return;
+          }
+          void fetchSingleReportOrDailyFromFirestore(id).then((fetched) => {
+            if (!fetched) {
+              setInspectedReportId(id);
+              return;
+            }
+            if (fetched.kind === 'daily') {
+              updateLocalState((prev) =>
+                (prev.supervisorDailyReports || []).some(
+                  (dr) => dr.id === fetched.dailyReport.id
+                )
+                  ? prev
+                  : {
+                      ...prev,
+                      supervisorDailyReports: [
+                        fetched.dailyReport,
+                        ...(prev.supervisorDailyReports || []),
+                      ],
+                    }
+              );
+              routeDaily(fetched.dailyReport);
+            } else {
+              updateLocalState((prev) =>
+                prev.reports.some((r) => r.id === fetched.report.id)
+                  ? prev
+                  : { ...prev, reports: [fetched.report, ...prev.reports] }
+              );
+              setInspectedReportId(fetched.report.id);
+            }
+          });
         }}
         onPrintReport={(id) => {
           const matchedDaily = (state.supervisorDailyReports || []).find(

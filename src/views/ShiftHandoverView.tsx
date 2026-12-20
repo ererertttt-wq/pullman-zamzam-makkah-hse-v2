@@ -36,7 +36,6 @@ import {
   OfficialPullmanReportCard,
   buildShiftHandoverOfficialCard,
 } from '../components/OfficialPullmanReportCard';
-import { SignaturePad } from '../components/SignaturePad';
 import { SuperAdminRecordActions } from '../components/SuperAdminRecordActions';
 import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
 import { getLocalizedUserName, getShiftLabel } from '../i18n';
@@ -300,7 +299,6 @@ export function ShiftHandoverView({
   const [medicalCasesSummary, setMedicalCasesSummary] = useState('');
   const [handledEvents, setHandledEvents] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
-  const [senderSignature, setSenderSignature] = useState('');
 
   // Auto-computed Shift Handover Statistics (Attendance + Medical Cases + Field Inspections)
   const autoStats = useMemo(
@@ -353,11 +351,6 @@ export function ShiftHandoverView({
     applyAutoStatsToForm(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoStatsSignature, showCreateForm]);
-
-  // Receiver confirmation signature per pending handover ID
-  const [receiverSignatures, setReceiverSignatures] = useState<
-    Record<string, string>
-  >({});
 
   // Share PNG Modal state (ONLY opens for confirmed handovers)
   const [sharingHandover, setSharingHandover] =
@@ -472,7 +465,6 @@ export function ShiftHandoverView({
     lastAutoSummaryRef.current = nextStats.handledEventsSummaryText;
     setGeneralNotes(nextStats.followUpNotesText);
     lastAutoFollowUpNotesRef.current = nextStats.followUpNotesText;
-    setSenderSignature('');
   };
 
   const handleSubmit = (e: FormEvent) => {
@@ -519,7 +511,6 @@ export function ShiftHandoverView({
       manualPresentStaffCount: autoStats.manualPresentStaffCount,
       completedInspectionsCount: autoStats.completedInspectionsCount,
       shiftComplianceRate: autoStats.shiftComplianceRate,
-      senderSignature: senderSignature || undefined,
       senderSignedAt: nowIso,
       status: 'pending_receiver',
       createdAt: nowIso,
@@ -1073,17 +1064,75 @@ export function ShiftHandoverView({
               </div>
             </div>
 
-            {/* Sender Electronic Signature */}
-            <SignaturePad
-              lang={lang}
-              label={
-                isAr
-                  ? `توقيع الموظف المُسلِّم (${currentUser.name})`
-                  : `Outgoing Staff Signature (${currentUser.name})`
-              }
-              value={senderSignature}
-              onChange={setSenderSignature}
-            />
+            {/* Automated System Attribution (No manual signature required) */}
+            {(() => {
+              const selectedReceiver = receiverCandidates.find(
+                (u) => u.id === receiverUserId || u.loginId === receiverUserId
+              );
+              const mobileCustodyLabel = getEquipmentCustodyLabel(
+                departmentMobileStatus,
+                lang
+              );
+              const radioCustodyLabel = getEquipmentCustodyLabel(
+                radioDeviceStatus,
+                lang
+              );
+              return (
+                <div className="p-4 rounded-xl bg-[#EEFBF2]/75 border border-[#4ADE80]/70 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-[#1B241D]">
+                    <ShieldCheck className="w-4 h-4 text-[#2D6A42]" />
+                    <span>
+                      {isAr
+                        ? 'توثيق التسليم التلقائي من النظام (بدون توقيع يدوي)'
+                        : 'Automated System Handover Attribution (No Manual Signature)'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                    <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                      <span className="block text-[10px] font-bold text-[#647066]">
+                        {isAr ? 'الموظف المُسلِّم' : 'Outgoing Staff'}
+                      </span>
+                      <span className="font-extrabold text-[#1B241D]">
+                        {getLocalizedUserName(currentUser, lang)} (#{currentUser.loginId})
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                      <span className="block text-[10px] font-bold text-[#647066]">
+                        {isAr ? 'الموظف المُستلِم' : 'Incoming Staff'}
+                      </span>
+                      <span className="font-extrabold text-[#1B241D]">
+                        {selectedReceiver
+                          ? `${getLocalizedUserName(selectedReceiver, lang)} (#${selectedReceiver.loginId})`
+                          : isAr
+                            ? 'يُحدد من القائمة أعلاه'
+                            : 'Select receiver above'}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                      <span className="block text-[10px] font-bold text-[#647066]">
+                        {isAr ? 'حالة العهدة المحددة' : 'Selected Custody Status'}
+                      </span>
+                      <span className="font-extrabold text-[#1B241D]">
+                        {isAr
+                          ? `الجوال: ${mobileCustodyLabel} · اللاسلكي: ${radioCustodyLabel}`
+                          : `Mobile: ${mobileCustodyLabel} · Radio: ${radioCustodyLabel}`}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                      <span className="block text-[10px] font-bold text-[#647066]">
+                        {isAr ? 'الوقت والتاريخ' : 'Date & Time'}
+                      </span>
+                      <span
+                        dir="ltr"
+                        className="font-mono-tabular font-extrabold text-[#1B241D]"
+                      >
+                        {toWesternDigits(`${date} — ${time || getCurrentTimeHHMM()}`)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#E2E8E3]">
               <button
@@ -1426,31 +1475,51 @@ export function ShiftHandoverView({
                       </div>
                     </div>
 
-                    <SignaturePad
-                      lang={lang}
-                      label={`توقيع المُستلم (${formatArabicOnlyName(
-                        currentUser.name,
-                        users,
-                        currentUser.id,
-                        currentUser.loginId
-                      )}) — اختياري`}
-                      value={receiverSignatures[selectedHandover.id] || ''}
-                      onChange={(sig) =>
-                        setReceiverSignatures((prev) => ({
-                          ...prev,
-                          [selectedHandover.id]: sig,
-                        }))
-                      }
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                      <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                        <span className="block text-[10px] font-bold text-[#647066]">
+                          الموظف المُسلِّم
+                        </span>
+                        <span className="font-extrabold text-[#1B241D]">
+                          {senderAr}
+                          {selectedHandover.senderId
+                            ? ` (#${selectedHandover.senderId})`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                        <span className="block text-[10px] font-bold text-[#647066]">
+                          الموظف المُستلِم
+                        </span>
+                        <span className="font-extrabold text-[#1B241D]">
+                          {receiverAr}
+                          {selectedHandover.receiverId
+                            ? ` (#${selectedHandover.receiverId})`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
+                        <span className="block text-[10px] font-bold text-[#647066]">
+                          حالة العهدة المسجلة
+                        </span>
+                        <span className="font-extrabold text-[#1B241D]">
+                          الجوال:{' '}
+                          {getEquipmentCustodyLabel(
+                            selectedHandover.departmentMobileStatus,
+                            'ar'
+                          )}{' '}
+                          · اللاسلكي:{' '}
+                          {getEquipmentCustodyLabel(
+                            selectedHandover.radioDeviceStatus,
+                            'ar'
+                          )}
+                        </span>
+                      </div>
+                    </div>
 
                     <button
                       type="button"
-                      onClick={() =>
-                        onConfirmHandover(
-                          selectedHandover.id,
-                          receiverSignatures[selectedHandover.id]
-                        )
-                      }
+                      onClick={() => onConfirmHandover(selectedHandover.id)}
                       className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1B241D] text-xs sm:text-sm font-extrabold shadow-sm transition cursor-pointer"
                     >
                       <ShieldCheck className="w-4 h-4" />
@@ -1645,8 +1714,8 @@ export function ShiftHandoverView({
         refId={sharingHandover?.id || ''}
         titleAr="مشاركة تقرير تسليم العهدة والوردية"
         titleEn="Share Shift & Equipment Handover"
-        subtitleAr="بطاقة بولمان الرسمية بتوقيع المُسلّم والمُستلم فقط"
-        subtitleEn="Official Pullman Two-Party Handover Card"
+        subtitleAr="بطاقة بولمان الرسمية لتسليم العهدة (توثيق تلقائي بين المُسلّم والمُستلم)"
+        subtitleEn="Official Pullman Automated Two-Party Handover Card"
         filenamePrefix="pullman-handover"
         initialText={
           sharingHandover

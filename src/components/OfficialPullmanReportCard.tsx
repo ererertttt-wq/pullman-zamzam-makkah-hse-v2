@@ -24,6 +24,7 @@ import {
   formatMakkahTimestamp,
 } from '../utils/makkahTime';
 import { sanitizeImageDataUrl } from '../utils/security';
+import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
 import {
   getActionStatusLabel,
   resolveReportCardMetadata,
@@ -72,6 +73,8 @@ export interface OfficialCardSignature {
   signerName: string;
   signatureImage?: string;
   timestamp: string;
+  textOnly?: boolean;
+  subtitle?: string;
 }
 
 export interface OfficialPullmanCardData {
@@ -90,7 +93,9 @@ export interface OfficialPullmanCardData {
   summaryTitleEn: string;
   summaryRows: OfficialCardSummaryRow[];
   attachedPhoto?: string;
-  signatures: [OfficialCardSignature, OfficialCardSignature];
+  signaturesTitleAr?: string;
+  signaturesTitleEn?: string;
+  signatures: OfficialCardSignature[];
 }
 
 export function buildMedicalCaseOfficialCard(
@@ -238,9 +243,13 @@ export function buildMedicalCaseOfficialCard(
         value: `الطابق ${mc.floor}${mc.roomOrLocation ? ` — ${mc.roomOrLocation}` : ''}`,
       },
       {
-        labelAr: 'مُعد البلاغ',
-        labelEn: 'Reporting Officer',
-        value: mc.createdByName || 'فريق السلامة',
+        labelAr: 'مُعد البلاغ (الاسم والرقم)',
+        labelEn: 'Reporting Officer & ID',
+        value: `${mc.employeeSignedByName || mc.createdByName || 'فريق السلامة'}${
+          mc.employeeSignedById || mc.createdByLoginId
+            ? ` (#${mc.employeeSignedById || mc.createdByLoginId})`
+            : ''
+        }`,
       },
       {
         labelAr: 'المدير المناوب',
@@ -284,16 +293,54 @@ export function buildMedicalCaseOfficialCard(
     summaryTitleAr: 'ملخص الحالة والإجراءات المنفذة',
     summaryTitleEn: 'Case & Medical Response Summary',
     summaryRows,
-    signatures: [
-      {
-        roleAr: 'مُعد البلاغ (إدارة السلامة)',
-        roleEn: 'Reporting Officer',
-        signerName: mc.createdByName || 'موظف السلامة',
-        timestamp: formatMakkahDateAndTimeWithShift(mc.date, mc.time, mc.createdAt, 'ar'),
-      },
-      {
-        roleAr: 'اعتماد وتأكيد المدير المناوب',
-        roleEn: 'Duty Manager Confirmation',
+    signatures: (() => {
+      const legacyEmpSig = sanitizeImageDataUrl(mc.employeeSignature) || undefined;
+      const legacySupSig = sanitizeImageDataUrl(mc.supervisorSignature) || undefined;
+      const empId = mc.employeeSignedById || mc.createdByLoginId;
+      const empNameDisplay = `${mc.employeeSignedByName || mc.createdByName || 'موظف السلامة'}${
+        empId ? ` (#${empId})` : ''
+      }`;
+      const list: OfficialCardSignature[] = [
+        {
+          roleAr: legacyEmpSig
+            ? 'الموظف (مُعد الحالة)'
+            : 'الموظف مُعد الحالة (توثيق تلقائي)',
+          roleEn: legacyEmpSig
+            ? 'Safety Officer'
+            : 'Safety Officer (Auto-Recorded)',
+          signerName: empNameDisplay,
+          signatureImage: legacyEmpSig,
+          textOnly: !legacyEmpSig,
+          subtitle: legacyEmpSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          timestamp: mc.employeeSignedAt
+            ? formatMakkahTimestamp(mc.employeeSignedAt)
+            : formatMakkahDateAndTimeWithShift(mc.date, mc.time, mc.createdAt, 'ar'),
+        },
+      ];
+
+      if (mc.supervisorSignedByName || legacySupSig) {
+        list.push({
+          roleAr: legacySupSig
+            ? 'مشرف السلامة'
+            : 'مشرف السلامة (توثيق تلقائي)',
+          roleEn: legacySupSig
+            ? 'Safety Supervisor'
+            : 'Safety Supervisor (Auto-Recorded)',
+          signerName: `${mc.supervisorSignedByName || 'مشرف السلامة'}${
+            mc.supervisorSignedById ? ` (#${mc.supervisorSignedById})` : ''
+          }`,
+          signatureImage: legacySupSig,
+          textOnly: !legacySupSig,
+          subtitle: legacySupSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          timestamp: mc.supervisorSignedAt
+            ? formatMakkahTimestamp(mc.supervisorSignedAt)
+            : formatMakkahDateAndTimeWithShift(mc.date, mc.time, mc.createdAt, 'ar'),
+        });
+      }
+
+      list.push({
+        roleAr: 'التوقيع الإلكتروني للمدير المناوب (للاستلام والإغلاق)',
+        roleEn: 'Duty Manager Receipt & Closure E-Signature',
         signerName:
           mc.dutyManagerName ||
           (mc.dutyManagerConfirmed ? 'المدير المناوب' : ''),
@@ -302,9 +349,11 @@ export function buildMedicalCaseOfficialCard(
           ? formatMakkahTimestamp(mc.dutyManagerApprovedAt)
           : mc.dutyManagerConfirmed
             ? formatMakkahDateAndTimeWithShift(mc.date, mc.time, mc.createdAt, 'ar')
-            : 'بانتظار التوقيع',
-      },
-    ],
+            : 'بانتظار توقيع الاستلام',
+      });
+
+      return list;
+    })(),
   };
 }
 
@@ -328,10 +377,15 @@ export function buildFieldReportOfficialCard(
     'ar'
   );
 
+  const isRoutineDirectApproved = isDirectSupervisorApprovedRoutineReport(report);
   const isManagerFinalApproved =
-    Boolean(report.managerApprovedAt) || report.status === 'approved';
+    !isRoutineDirectApproved &&
+    (Boolean(report.managerApprovedAt) || report.status === 'approved');
   const isSupervisorConfirmed =
-    report.status === 'approved_by_supervisor' && !isManagerFinalApproved;
+    (report.status === 'approved_by_supervisor' ||
+      report.status === 'pending_manager') &&
+    !isManagerFinalApproved &&
+    !isRoutineDirectApproved;
 
   const summaryRows: OfficialCardSummaryRow[] = [
     {
@@ -389,20 +443,32 @@ export function buildFieldReportOfficialCard(
       report.photos.find((p) => Boolean(p && p.trim()))) ||
     '';
 
+  const officerDisplay = `${report.createdByName || 'فريق السلامة'}${
+    report.createdByLoginId ? ` (#${report.createdByLoginId})` : ''
+  }`;
+  const supervisorDisplay = report.reviewedByName
+    ? `${report.reviewedByName}${
+        report.reviewedByLoginId ? ` (#${report.reviewedByLoginId})` : ''
+      }`
+    : '';
+
   return {
     moduleTitleAr: resolved.moduleTitleAr,
     moduleTitleEn: resolved.moduleTitleEn,
     refId: report.id,
-    statusPillText: isManagerFinalApproved
-      ? 'معتمد نهائياً من مدير السلامة | MANAGER APPROVED'
-      : isSupervisorConfirmed
-        ? 'معتمد من المشرف — بانتظار اعتماد المدير | PENDING MANAGER'
-        : `${statusAr} | ${statusEn.toUpperCase()}`,
-    statusTone: isManagerFinalApproved
-      ? 'ok'
-      : report.severity === 'high'
-        ? 'danger'
-        : 'warn',
+    statusPillText: isRoutineDirectApproved
+      ? 'اعتماد مباشر (بلاغ روتيني — الموظف والمشرف دون تصعيد) | ROUTINE APPROVED'
+      : isManagerFinalApproved
+        ? 'معتمد ومختوم نهائياً من مدير السلامة | MANAGER SEALED'
+        : isSupervisorConfirmed
+          ? 'مؤكد من المشرف — بانتظار ختم مدير السلامة | PENDING MANAGER SEAL'
+          : `${statusAr} | ${statusEn.toUpperCase()}`,
+    statusTone:
+      isRoutineDirectApproved || isManagerFinalApproved
+        ? 'ok'
+        : report.severity === 'high'
+          ? 'danger'
+          : 'warn',
     detailsTitleAr: 'بيانات البلاغ والموقع',
     detailsTitleEn: 'Report & Location Details',
     detailsGrid: [
@@ -437,14 +503,19 @@ export function buildFieldReportOfficialCard(
         value: executorAr,
       },
       {
-        labelAr: 'مُعد البلاغ',
-        labelEn: 'Reporting Officer',
-        value: report.createdByName || 'فريق السلامة',
+        labelAr: 'مُعد البلاغ (الاسم والرقم)',
+        labelEn: 'Reporting Officer & ID',
+        value: officerDisplay,
       },
       {
-        labelAr: 'الاعتماد والمراجعة',
-        labelEn: 'Reviewer / Approver',
-        value: report.managerApprovedBy || report.reviewedByName || 'قيد المراجعة',
+        labelAr: isRoutineDirectApproved
+          ? 'اعتماد المشرف المباشر (الاسم والرقم)'
+          : 'الاعتماد والمراجعة',
+        labelEn: isRoutineDirectApproved
+          ? 'Supervisor Direct Approval & ID'
+          : 'Reviewer / Approver',
+        value:
+          report.managerApprovedBy || supervisorDisplay || 'قيد المراجعة',
       },
     ],
     statusSectionTitleAr: 'حالة التصنيف والاستجابة الميدانية',
@@ -467,6 +538,7 @@ export function buildFieldReportOfficialCard(
         value: actionAr,
         tone:
           report.actionStatus === 'resolved' ||
+          isRoutineDirectApproved ||
           isManagerFinalApproved ||
           isSupervisorConfirmed
             ? 'ok'
@@ -481,12 +553,14 @@ export function buildFieldReportOfficialCard(
       {
         labelAr: 'التأكيد والاعتماد',
         labelEn: 'Approval Status',
-        value: isManagerFinalApproved
-          ? 'معتمد نهائياً من مدير السلامة'
-          : isSupervisorConfirmed
-            ? 'معتمد من المشرف — بانتظار المدير'
-            : 'بانتظار مراجعة المشرف',
-        tone: isManagerFinalApproved ? 'ok' : 'warn',
+        value: isRoutineDirectApproved
+          ? 'اعتماد مباشر بالمشرف (بلاغ روتيني دون تصعيد)'
+          : isManagerFinalApproved
+            ? 'معتمد ومختوم نهائياً من مدير السلامة'
+            : isSupervisorConfirmed
+              ? 'مؤكد من المشرف — بانتظار ختم المدير'
+              : 'بانتظار مراجعة المشرف',
+        tone: isRoutineDirectApproved || isManagerFinalApproved ? 'ok' : 'warn',
       },
     ],
     summaryTitleAr: 'ملخص البلاغ والإجراءات المنفذة',
@@ -495,19 +569,25 @@ export function buildFieldReportOfficialCard(
     attachedPhoto: sanitizeImageDataUrl(firstPhoto) || undefined,
     signatures: [
       {
-        roleAr: 'مُعد البلاغ (إدارة السلامة)',
+        roleAr: 'مُعد البلاغ (الاسم والرقم الوظيفي)',
         roleEn: 'Reporting Officer',
-        signerName: report.createdByName || 'موظف السلامة',
+        signerName: officerDisplay,
         timestamp: makkahCreatedDisplay,
       },
       {
-        roleAr: report.managerApprovedAt
-          ? 'اعتماد مدير السلامة'
-          : 'تأكيد واعتماد المشرف / المدير',
-        roleEn: report.managerApprovedAt
-          ? 'Safety Manager Approval'
-          : 'Supervisor / Manager Confirmation',
-        signerName: approverName,
+        roleAr: isRoutineDirectApproved
+          ? 'اعتماد مشرف السلامة المباشر (دون تصعيد)'
+          : report.managerApprovedAt
+            ? 'الختم والاعتماد النهائي لمدير السلامة'
+            : 'تأكيد واعتماد المشرف / المدير',
+        roleEn: isRoutineDirectApproved
+          ? 'Supervisor Direct Approval'
+          : report.managerApprovedAt
+            ? 'Safety Manager Final Seal'
+            : 'Supervisor / Manager Confirmation',
+        signerName: isRoutineDirectApproved
+          ? supervisorDisplay || approverName
+          : approverName,
         signatureImage: approverSig,
         timestamp: approverTime,
       },
@@ -582,14 +662,14 @@ export function buildShiftHandoverOfficialCard(
         value: `${rec.date} — ${rec.time}`,
       },
       {
-        labelAr: 'الموظف المُسلِّم',
-        labelEn: 'Outgoing Officer',
-        value: rec.senderName,
+        labelAr: 'الموظف المُسلِّم (الاسم والرقم)',
+        labelEn: 'Outgoing Officer & ID',
+        value: `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`,
       },
       {
-        labelAr: 'الموظف المُستلِم',
-        labelEn: 'Incoming Officer',
-        value: rec.receiverName,
+        labelAr: 'الموظف المُستلِم (الاسم والرقم)',
+        labelEn: 'Incoming Officer & ID',
+        value: `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`,
       },
       {
         labelAr: 'الموظفون الحاضرون',
@@ -643,19 +723,25 @@ export function buildShiftHandoverOfficialCard(
     summaryTitleAr: 'ملخص الحالات والأحداث والملاحظات المسلمة',
     summaryTitleEn: 'Shift Summary & Handover Notes',
     summaryRows,
+    signaturesTitleAr: 'توثيق تسليم واستلام العهدة (تلقائي من النظام)',
+    signaturesTitleEn: 'Automated Handover & Custody Attribution',
     signatures: [
       {
-        roleAr: 'توقيع الموظف المُسلِّم',
+        roleAr: 'الموظف المُسلِّم (الاسم والرقم الوظيفي)',
         roleEn: 'Outgoing Officer',
-        signerName: rec.senderName,
-        signatureImage: sanitizeImageDataUrl(rec.senderSignature) || undefined,
+        signerName: `${rec.senderName}${rec.senderId ? ` (#${rec.senderId})` : ''}`,
+        textOnly: true,
+        subtitle: `حالة العهدة: جوال القسم (${mobileAr}) · اللاسلكي (${radioAr})`,
         timestamp: formatMakkahTimestamp(rec.senderSignedAt || rec.createdAt),
       },
       {
-        roleAr: 'توقيع واعتماد المُستلِم',
-        roleEn: 'Incoming Officer Confirmation',
-        signerName: isConfirmed ? rec.receiverName : '',
-        signatureImage: sanitizeImageDataUrl(rec.receiverSignature) || undefined,
+        roleAr: 'الموظف المُستلِم (الاسم والرقم الوظيفي)',
+        roleEn: 'Incoming Officer',
+        signerName: `${rec.receiverName}${rec.receiverId ? ` (#${rec.receiverId})` : ''}`,
+        textOnly: true,
+        subtitle: isConfirmed
+          ? `تم تأكيد الاستلام — جوال القسم (${mobileAr}) · اللاسلكي (${radioAr})`
+          : 'بانتظار تأكيد استلام العهدة في النظام',
         timestamp: rec.receiverConfirmedAt
           ? formatMakkahTimestamp(rec.receiverConfirmedAt)
           : 'بانتظار تأكيد المستلم',
@@ -957,23 +1043,29 @@ export function OfficialPullmanReportCard({
           </section>
         )}
 
-        {/* Section D: Signatures & Approvals (Two Distinct White Cards with Blue Cursive Signatures) */}
+        {/* Section D: Signatures & Automated Attribution */}
         <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
           <div className="bg-[#F4F6F4] px-4 py-2.5 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
-              التوقيعات والاعتماد
+              {data.signaturesTitleAr || 'التوقيعات والاعتماد'}
             </h3>
             <span
               dir="ltr"
               className="text-[10.5px] sm:text-[11px] font-bold text-[#4F5B50]"
             >
-              Signatures & Approvals
+              {data.signaturesTitleEn || 'Signatures & Approvals'}
             </span>
           </div>
 
           <div
             className={`p-3 grid gap-3 ${
-              printMode ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2'
+              data.signatures.length >= 3
+                ? printMode
+                  ? 'grid-cols-3'
+                  : 'grid-cols-1 sm:grid-cols-3'
+                : printMode
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1 sm:grid-cols-2'
             }`}
           >
             {data.signatures.map((sig, idx) => (
@@ -1000,6 +1092,17 @@ export function OfficialPullmanReportCard({
                       alt={sig.roleAr}
                       className="h-14 max-w-full object-contain"
                     />
+                  ) : sig.textOnly && sig.signerName ? (
+                    <div className="flex flex-col items-center gap-1 px-1">
+                      <span className="text-sm sm:text-[15px] font-extrabold text-[#133A2A] leading-snug">
+                        {sig.signerName}
+                      </span>
+                      {sig.subtitle && (
+                        <span className="text-[10.5px] font-semibold text-[#2D6A42] leading-snug">
+                          {sig.subtitle}
+                        </span>
+                      )}
+                    </div>
                   ) : sig.signerName ? (
                     <div className="flex flex-col items-center">
                       <span
