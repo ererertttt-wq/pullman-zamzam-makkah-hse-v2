@@ -1551,12 +1551,33 @@ export function sanitizeShiftHandovers(
           ? 'confirmed'
           : 'pending_receiver';
 
+      const sanitizedDate = normalizeInput(h.date) || createdAt.slice(0, 10);
+      const sanitizedShift = sanitizeShift(h.shift) || 'morning';
+      const sanitizeIdArray = (raw: unknown): string[] | undefined => {
+        if (!Array.isArray(raw)) return undefined;
+        const cleaned = Array.from(
+          new Set(raw.map((v) => normalizeInput(v)).filter(Boolean))
+        );
+        return cleaned.length > 0 ? cleaned : undefined;
+      };
+
       return stripUndefinedDeep({
         ...h,
         id: normalizeInput(h.id),
-        date: normalizeInput(h.date) || createdAt.slice(0, 10),
+        date: sanitizedDate,
         time: normalizeInput(h.time) || createdAt.slice(11, 16),
-        shift: sanitizeShift(h.shift) || 'morning',
+        shift: sanitizedShift,
+        shiftKey: h.shiftKey
+          ? normalizeInput(h.shiftKey)
+          : `${sanitizedDate}__${sanitizedShift}`,
+        shiftRosterIds: sanitizeIdArray(h.shiftRosterIds),
+        receivingShift: h.receivingShift
+          ? sanitizeShift(h.receivingShift) || undefined
+          : undefined,
+        receivingShiftDate: h.receivingShiftDate
+          ? normalizeInput(h.receivingShiftDate)
+          : undefined,
+        receivingShiftRosterIds: sanitizeIdArray(h.receivingShiftRosterIds),
         senderId: normalizeInput(h.senderId),
         senderUserId: h.senderUserId ? normalizeInput(h.senderUserId) : undefined,
         senderName: normalizeSupportDisplayName(normalizeInput(h.senderName)),
@@ -1565,6 +1586,12 @@ export function sanitizeShiftHandovers(
           ? normalizeInput(h.receiverUserId)
           : undefined,
         receiverName: normalizeSupportDisplayName(normalizeInput(h.receiverName)),
+        confirmedById: h.confirmedById
+          ? normalizeInput(h.confirmedById)
+          : undefined,
+        confirmedByName: h.confirmedByName
+          ? normalizeSupportDisplayName(normalizeInput(h.confirmedByName))
+          : undefined,
         departmentMobileStatus: validEquip(h.departmentMobileStatus),
         departmentMobileNote: h.departmentMobileNote
           ? String(h.departmentMobileNote).trim()

@@ -50,14 +50,22 @@ import type {
   UserAccount,
 } from '../types';
 import {
+  buildShiftTeamKey,
   canAccessHandoverRecord,
   canConfirmHandoverReceipt,
   canShareHandoverWhatsApp,
+  getNextShiftType,
   getOperationalStaffUsers,
+  getReceivingShiftDate,
+  isHandoverOutgoingTeamMember,
   isHandoverReceiver,
   isHandoverSender,
   isSystemAdmin,
 } from '../utils/permissions';
+import {
+  getDeduplicatedShiftEntries,
+  isOnDutyAttendanceEntry,
+} from '../utils/attendanceHelpers';
 import { generateShiftHandoverCardBlob } from '../utils/pullmanCardEngine';
 import {
   computeShiftHandoverStatsFromAppState,
@@ -248,29 +256,32 @@ export function ShiftHandoverView({
     );
   }, [users, currentUser]);
 
-  // Strictly Two-Party visibility for staff; System Admins (0000 / 3569) can also manage all handover records
+  // Shift/Team-linked visibility for staff (sender, receiver, and outgoing/receiving shift roster); System Admins manage all records
   const myVisibleHandovers = useMemo(() => {
     return handovers
       .filter(
         (h) =>
           canManageRecords ||
           isSystemAdmin(currentUser) ||
-          canAccessHandoverRecord(h, currentUser)
+          canAccessHandoverRecord(h, currentUser, shiftAttendances)
       )
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }, [handovers, currentUser, canManageRecords]);
+  }, [handovers, currentUser, canManageRecords, shiftAttendances]);
 
   const pendingIncoming = useMemo(
     () =>
       myVisibleHandovers.filter((h) =>
-        canConfirmHandoverReceipt(h, currentUser)
+        canConfirmHandoverReceipt(h, currentUser, shiftAttendances)
       ),
-    [myVisibleHandovers, currentUser]
+    [myVisibleHandovers, currentUser, shiftAttendances]
   );
 
   const sentByMe = useMemo(
-    () => myVisibleHandovers.filter((h) => isHandoverSender(h, currentUser)),
-    [myVisibleHandovers, currentUser]
+    () =>
+      myVisibleHandovers.filter((h) =>
+        isHandoverOutgoingTeamMember(h, currentUser, shiftAttendances)
+      ),
+    [myVisibleHandovers, currentUser, shiftAttendances]
   );
 
   const confirmedList = useMemo(
@@ -486,11 +497,51 @@ export function ShiftHandoverView({
     const shiftCode = shift === 'morning' ? 'M' : shift === 'evening' ? 'E' : 'N';
     const compactDate = date.replace(/-/g, '');
     const seq = String(Math.floor(10 + Math.random() * 89));
+    const shiftKey = buildShiftTeamKey(date, shift);
+    const outgoingEntries = getDeduplicatedShiftEntries(
+      shiftAttendances,
+      date,
+      shift
+    ).filter((ent) => isOnDutyAttendanceEntry(ent));
+    const shiftRosterIds = Array.from(
+      new Set(
+        [
+          currentUser.id,
+          currentUser.loginId,
+          ...outgoingEntries.flatMap((ent) => [ent.userId, ent.loginId]),
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
+    const receivingShift = getNextShiftType(shift);
+    const receivingShiftDate = getReceivingShiftDate(date, shift);
+    const receivingEntries = getDeduplicatedShiftEntries(
+      shiftAttendances,
+      receivingShiftDate,
+      receivingShift
+    ).filter((ent) => isOnDutyAttendanceEntry(ent));
+    const receivingShiftRosterIds = Array.from(
+      new Set(
+        [
+          targetReceiver.id,
+          targetReceiver.loginId,
+          ...receivingEntries.flatMap((ent) => [ent.userId, ent.loginId]),
+        ]
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+      )
+    );
     const record: ShiftHandoverRecord = {
       id: `HND-${compactDate}-${shiftCode}${seq}`,
       date,
       time: time || getCurrentTimeHHMM(),
       shift,
+      shiftKey,
+      shiftRosterIds,
+      receivingShift,
+      receivingShiftDate,
+      receivingShiftRosterIds,
       senderId: currentUser.loginId,
       senderUserId: currentUser.id,
       senderName: currentUser.name,
@@ -1182,7 +1233,11 @@ export function ShiftHandoverView({
         <div className="space-y-2">
           {displayedHandovers.map((rec) => {
             const isConfirmed = canShareHandoverWhatsApp(rec);
-            const canConfirm = canConfirmHandoverReceipt(rec, currentUser);
+            const canConfirm = canConfirmHandoverReceipt(
+              rec,
+              currentUser,
+              shiftAttendances
+            );
             const senderAr = formatArabicOnlyName(
               rec.senderName,
               users,
@@ -1349,7 +1404,8 @@ export function ShiftHandoverView({
         const isConfirmed = canShareHandoverWhatsApp(selectedHandover);
         const canConfirm = canConfirmHandoverReceipt(
           selectedHandover,
-          currentUser
+          currentUser,
+          shiftAttendances
         );
         const amReceiver = isHandoverReceiver(selectedHandover, currentUser);
         const amSender = isHandoverSender(selectedHandover, currentUser);

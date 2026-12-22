@@ -12,8 +12,12 @@ import type {
   UserRole,
   WorkflowStatus,
 } from '../types';
-import { isOffOrLeaveEntry, isPresentEntry } from './attendanceHelpers';
-import { getMakkahDateParts } from './makkahTime';
+import {
+  getDeduplicatedShiftEntries,
+  isOffOrLeaveEntry,
+  isOnDutyAttendanceEntry,
+} from './attendanceHelpers';
+import { getMakkahDateParts, getOperationalShiftDate } from './makkahTime';
 
 export type KpiScopeFilter = 'all' | '7d' | '30d' | 'high_risk';
 
@@ -222,15 +226,31 @@ export function computeShiftAttendanceCompliance(
   let presentCount = 0;
   let scheduledCount = 0;
 
+  // Deduplicate by shared shift identifier (`date__shift`) so multiple saves or legacy docs
+  // for the same shift never double-count and compliance is anchored to the shift team, not creator.
+  const shiftPairs = new Map<string, { date: string; shift: ShiftType }>();
   for (const rec of records) {
-    for (const entry of rec.entries || []) {
+    const cleanDate = String(rec?.date || '').trim().slice(0, 10);
+    if (!cleanDate || !rec?.shift) continue;
+    const key = `${cleanDate}__${rec.shift}`;
+    if (!shiftPairs.has(key)) {
+      shiftPairs.set(key, { date: cleanDate, shift: rec.shift });
+    }
+  }
+
+  for (const { date, shift } of shiftPairs.values()) {
+    const entries = getDeduplicatedShiftEntries(records, date, shift);
+    for (const entry of entries) {
       const uid = String(entry.userId || '').trim().toLowerCase();
       const loginId = String(entry.loginId || '').trim().toLowerCase();
-      // Exclude Technical Support (0000) & Safety Manager (3569 / manager) from field shift discipline
+      // Exclude Technical Support (0000), QA Test (9999), & Safety Manager (3569 / manager) from field shift discipline
       if (
         uid === '0000' ||
         uid === 'core-sup-0000' ||
         loginId === '0000' ||
+        uid === '9999' ||
+        uid === 'core-qa-9999' ||
+        loginId === '9999' ||
         uid === '3569' ||
         uid === 'core-mgr-3569' ||
         loginId === '3569' ||
@@ -244,7 +264,7 @@ export function computeShiftAttendanceCompliance(
         continue;
       }
 
-      if (isPresentEntry(entry)) {
+      if (isOnDutyAttendanceEntry(entry)) {
         presentCount += 1;
         scheduledCount += 1;
       } else {
@@ -874,17 +894,106 @@ export function computeKpiSummary(params: {
     };
   });
 
-  // Three-Shift Operational Summary (Morning 07:00-16:00, Evening 15:00-00:00, Night 22:00-07:00)
+  // Build a shared shift-roster lookup (`date__employeeToken` -> ShiftType) from deduplicated
+  // attendance records so shift KPIs are linked to the active shift team rather than relying solely
+  // on timestamp heuristics or the single creator of an attendance sheet (full legacy fallback intact).
+  const userCrossTokensForKpi = new Map<string, string[]>();
+  for (const u of users) {
+    const toks = Array.from(
+      new Set(
+        [u.id, u.loginId, u.username]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    for (const tok of toks) {
+      userCrossTokensForKpi.set(tok, toks);
+    }
+  }
+  const rosterShiftByDateAndMember = new Map<string, ShiftType>();
+  const seenAttendanceShiftKeys = new Set<string>();
+  for (const rec of filteredShiftAttendances) {
+    const cleanDate = String(rec?.date || '').trim().slice(0, 10);
+    if (!cleanDate || !rec?.shift) continue;
+    const shiftKey = `${cleanDate}__${rec.shift}`;
+    if (seenAttendanceShiftKeys.has(shiftKey)) continue;
+    seenAttendanceShiftKeys.add(shiftKey);
+    const dedupedEntries = getDeduplicatedShiftEntries(
+      filteredShiftAttendances,
+      cleanDate,
+      rec.shift
+    );
+    for (const ent of dedupedEntries) {
+      if (!isOnDutyAttendanceEntry(ent)) continue;
+      const baseToks = [ent.userId, ent.loginId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      const expanded = new Set<string>(baseToks);
+      for (const tok of baseToks) {
+        const cross = userCrossTokensForKpi.get(tok);
+        if (cross) {
+          for (const c of cross) expanded.add(c);
+        }
+      }
+      for (const tok of expanded) {
+        rosterShiftByDateAndMember.set(`${cleanDate}__${tok}`, rec.shift);
+      }
+    }
+  }
+
+  const resolveReportShift = (r: HseReport): ShiftType => {
+    const parsed = r.createdAt ? new Date(r.createdAt) : null;
+    const opDate =
+      parsed && !Number.isNaN(parsed.getTime())
+        ? getOperationalShiftDate(parsed)
+        : '';
+    const calDate =
+      parsed && !Number.isNaN(parsed.getTime())
+        ? getMakkahDateParts(parsed).isoDate
+        : '';
+    const actorTokens = [r.createdById, r.createdByLoginId]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    for (const d of [opDate, calDate]) {
+      if (!d) continue;
+      for (const tok of actorTokens) {
+        const sh = rosterShiftByDateAndMember.get(`${d}__${tok}`);
+        if (sh) return sh;
+      }
+    }
+    return inferShiftFromTimestamp(r.createdAt);
+  };
+
+  const resolveTaskShift = (tk: HseTask): ShiftType => {
+    if (tk.shift) return tk.shift;
+    const targetDate =
+      String(tk.dueDate || '').trim().slice(0, 10) ||
+      (tk.createdAt && !Number.isNaN(Date.parse(tk.createdAt))
+        ? getOperationalShiftDate(new Date(tk.createdAt))
+        : '');
+    const assigneeTokens = [tk.assignedToId, ...(tk.assignedToIds || [])]
+      .map((v) => String(v || '').trim().toLowerCase())
+      .filter(Boolean);
+    if (targetDate) {
+      for (const tok of assigneeTokens) {
+        const sh = rosterShiftByDateAndMember.get(`${targetDate}__${tok}`);
+        if (sh) return sh;
+      }
+    }
+    return inferShiftFromTimestamp(tk.createdAt);
+  };
+
+  // Three-Shift Operational Summary (Morning 08:00-17:00, Evening 15:00-00:00, Night 23:00-08:00)
   const shifts: ShiftKpiSummary[] = SHIFT_DEFINITIONS.map((def) => {
     const shiftReports = filteredReports.filter(
-      (r) => inferShiftFromTimestamp(r.createdAt) === def.shift
+      (r) => resolveReportShift(r) === def.shift
     );
     const closedShiftReports = shiftReports.filter((r) =>
       isClosedWorkflowStatus(r.status)
     ).length;
 
     const shiftTasks = filteredTasks.filter(
-      (tk) => (tk.shift || inferShiftFromTimestamp(tk.createdAt)) === def.shift
+      (tk) => resolveTaskShift(tk) === def.shift
     );
     const completedShiftTasks = shiftTasks.filter((tk) =>
       isClosedWorkflowStatus(tk.status)

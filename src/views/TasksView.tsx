@@ -60,6 +60,7 @@ import {
   type SequentialFloorAssignment,
   buildSequentialFloorDistributionPreview,
   buildShiftAutoDistributionPreview,
+  getAlreadyAssignedFloorsInShift,
   getDefaultAutoTaskConfig,
   getNextSequentialFloors,
   PREVENTIVE_AUTO_TASK_TEMPLATES,
@@ -487,7 +488,7 @@ export function TasksView({
     );
   }, [activeShiftOfficersResult.officers, seqExcludedOfficerIds]);
 
-  const defaultSeqFloorCount = Math.max(1, seqIncludedOfficers.length);
+  const defaultSeqFloorCount = seqIncludedOfficers.length;
 
   const sequentialFloorSuggestion = useMemo(
     () =>
@@ -496,12 +497,16 @@ export function TasksView({
         lastDistributedFloor: effectiveAutoTaskConfig.lastDistributedFloor,
         count: defaultSeqFloorCount,
         tasks,
+        date: seqOperationalDate,
+        shift: seqShift,
       }),
     [
       floors,
       effectiveAutoTaskConfig.lastDistributedFloor,
       defaultSeqFloorCount,
       tasks,
+      seqOperationalDate,
+      seqShift,
     ]
   );
 
@@ -564,20 +569,26 @@ export function TasksView({
   const handleAddExtraSeqFloor = () => {
     const cycle = sequentialFloorSuggestion.orderedCycle;
     if (cycle.length === 0) return;
+    const alreadyAssignedInShift = getAlreadyAssignedFloorsInShift(
+      tasks,
+      seqOperationalDate,
+      seqShift
+    );
     setSeqFloors((prev) => {
       const lastFloor = prev[prev.length - 1];
       const lastIdx = lastFloor ? cycle.indexOf(lastFloor) : -1;
-      const usedSet = new Set(prev);
+      const usedSet = new Set(prev.map((f) => String(f || '').trim().toUpperCase()));
       let nextFloor: string | null = null;
       for (let step = 1; step <= cycle.length; step++) {
         const candidate = cycle[(lastIdx + step + cycle.length) % cycle.length];
-        if (!usedSet.has(candidate)) {
+        const norm = candidate.trim().toUpperCase();
+        if (!usedSet.has(norm) && !alreadyAssignedInShift.has(norm)) {
           nextFloor = candidate;
           break;
         }
       }
       if (!nextFloor) {
-        nextFloor = cycle[(lastIdx + 1 + cycle.length) % cycle.length];
+        return prev;
       }
       return [...prev, nextFloor];
     });

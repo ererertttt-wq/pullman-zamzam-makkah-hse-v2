@@ -3,7 +3,9 @@ import {
   isSupervisorTier,
   type RouteId,
   type ShiftAttendanceEntry,
+  type ShiftAttendanceRecord,
   type ShiftHandoverRecord,
+  type ShiftType,
   type UserAccount,
 } from '../types';
 
@@ -645,7 +647,117 @@ export function matchesEmployeeIdentifier(
 }
 
 /**
- * Shift & Equipment Handover (Strictly Two-Party):
+ * Canonical shared shift identifier (`YYYY-MM-DD__shift`) linking handovers,
+ * shift reports, and KPIs to the shift/team rather than only a single creator.
+ */
+export function buildShiftTeamKey(date: string, shift: ShiftType): string {
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  return `${cleanDate}__${shift}`;
+}
+
+export function getNextShiftType(shift: ShiftType): ShiftType {
+  if (shift === 'morning') return 'evening';
+  if (shift === 'evening') return 'night';
+  return 'morning';
+}
+
+export function getReceivingShiftDate(date: string, shift: ShiftType): string {
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (shift !== 'night' || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return cleanDate;
+  }
+  const [y, m, d] = cleanDate.split('-').map(Number);
+  const nextUtc = new Date(Date.UTC(y, m - 1, d + 1));
+  return nextUtc.toISOString().slice(0, 10);
+}
+
+function isAttendanceEntryOnDutyStatus(
+  entry?: Pick<ShiftAttendanceEntry, 'status'> | null
+): boolean {
+  if (!entry || !entry.status) return false;
+  const s = cleanToken(entry.status);
+  return (
+    s === 'present' ||
+    s === 'auto_present' ||
+    s === 'manual_present' ||
+    s === 'substitute' ||
+    s === 'late' ||
+    s === 'حاضر' ||
+    s === 'حاضر آلي' ||
+    s === 'حاضر يدوي' ||
+    s === 'بديل' ||
+    s === 'متأخر'
+  );
+}
+
+function getLatestShiftEntriesForTeamCheck(
+  shiftAttendances: ShiftAttendanceRecord[] | undefined,
+  date: string,
+  shift: ShiftType
+): ShiftAttendanceEntry[] {
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (!cleanDate || !Array.isArray(shiftAttendances) || shiftAttendances.length === 0) {
+    return [];
+  }
+  const matching = shiftAttendances
+    .filter(
+      (rec) =>
+        String(rec?.date || '').trim().slice(0, 10) === cleanDate &&
+        rec.shift === shift
+    )
+    .sort((a, b) => {
+      const tsA = Date.parse(a.updatedAt || a.submittedAt || '') || 0;
+      const tsB = Date.parse(b.updatedAt || b.submittedAt || '') || 0;
+      return tsA - tsB;
+    });
+  if (matching.length === 0) return [];
+
+  const deduped = new Map<string, ShiftAttendanceEntry>();
+  for (const rec of matching) {
+    for (const ent of rec.entries || []) {
+      const key =
+        cleanToken(ent.userId) ||
+        cleanToken(ent.loginId) ||
+        cleanToken(ent.userName);
+      if (!key) continue;
+      const existing = deduped.get(key);
+      if (existing && existing.status !== 'unmarked' && ent.status === 'unmarked') {
+        continue;
+      }
+      deduped.set(key, ent);
+    }
+  }
+  return Array.from(deduped.values());
+}
+
+function isUserOnDutyInShiftSheet(
+  entries: ShiftAttendanceEntry[],
+  user?: Pick<UserAccount, 'id' | 'loginId' | 'username'> | null
+): boolean {
+  if (!user || entries.length === 0) return false;
+  return entries.some(
+    (ent) =>
+      isAttendanceEntryOnDutyStatus(ent) &&
+      matchesEmployeeIdentifier([ent.userId, ent.loginId], user)
+  );
+}
+
+function isIdentifierOnDutyInShiftSheet(
+  entries: ShiftAttendanceEntry[],
+  identifiers: Array<string | undefined | null>
+): boolean {
+  const targetTokens = new Set(identifiers.map(cleanToken).filter(Boolean));
+  if (targetTokens.size === 0 || entries.length === 0) return false;
+  return entries.some((ent) => {
+    if (!isAttendanceEntryOnDutyStatus(ent)) return false;
+    const uid = cleanToken(ent.userId);
+    const lid = cleanToken(ent.loginId);
+    return (uid && targetTokens.has(uid)) || (lid && targetTokens.has(lid));
+  });
+}
+
+/**
+ * Shift & Equipment Handover:
  * Returns true if `user` is the Sender (`senderId` / `senderUserId`).
  */
 export function isHandoverSender(
@@ -656,7 +768,7 @@ export function isHandoverSender(
 }
 
 /**
- * Shift & Equipment Handover (Strictly Two-Party):
+ * Shift & Equipment Handover:
  * Returns true if `user` is the Designated Receiver (`receiverId` / `receiverUserId`).
  */
 export function isHandoverReceiver(
@@ -667,33 +779,228 @@ export function isHandoverReceiver(
 }
 
 /**
- * Shift & Equipment Handover visibility rule:
- * Visible and actionable ONLY between the Sender and the Designated Receiver.
- * NO Safety Manager approval step or third-party visibility.
+ * Returns true if `user` belongs to the outgoing shift team for this handover
+ * (via stored `shiftRosterIds` or live/historical `shiftAttendances` for `(date, shift)`).
+ */
+export function isHandoverOutgoingTeamMember(
+  record: Pick<
+    ShiftHandoverRecord,
+    'date' | 'shift' | 'senderId' | 'senderUserId' | 'shiftRosterIds'
+  >,
+  user?: Pick<
+    UserAccount,
+    'id' | 'loginId' | 'username' | 'assignedShift' | 'defaultShift'
+  > | null,
+  shiftAttendances?: ShiftAttendanceRecord[]
+): boolean {
+  if (!user) return false;
+  if (isHandoverSender(record, user)) return true;
+  if (
+    Array.isArray(record.shiftRosterIds) &&
+    record.shiftRosterIds.length > 0 &&
+    matchesEmployeeIdentifier(record.shiftRosterIds, user)
+  ) {
+    return true;
+  }
+  if (record.date && record.shift && Array.isArray(shiftAttendances)) {
+    const outgoingEntries = getLatestShiftEntriesForTeamCheck(
+      shiftAttendances,
+      record.date,
+      record.shift
+    );
+    if (outgoingEntries.length > 0) {
+      return isUserOnDutyInShiftSheet(outgoingEntries, user);
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns true if `user` belongs to the receiving shift team for this handover
+ * (via designated receiver, stored `receivingShiftRosterIds`, or `shiftAttendances`
+ * for the receiving shift).
+ */
+export function isHandoverReceivingTeamMember(
+  record: Pick<
+    ShiftHandoverRecord,
+    | 'date'
+    | 'shift'
+    | 'receiverId'
+    | 'receiverUserId'
+    | 'receivingShift'
+    | 'receivingShiftDate'
+    | 'receivingShiftRosterIds'
+  >,
+  user?: Pick<
+    UserAccount,
+    'id' | 'loginId' | 'username' | 'assignedShift' | 'defaultShift'
+  > | null,
+  shiftAttendances?: ShiftAttendanceRecord[]
+): boolean {
+  if (!user) return false;
+  if (isHandoverReceiver(record, user)) return true;
+  if (
+    Array.isArray(record.receivingShiftRosterIds) &&
+    record.receivingShiftRosterIds.length > 0 &&
+    matchesEmployeeIdentifier(record.receivingShiftRosterIds, user)
+  ) {
+    return true;
+  }
+  if (record.date && record.shift && Array.isArray(shiftAttendances)) {
+    const nextShift = record.receivingShift || getNextShiftType(record.shift);
+    const nextDate =
+      record.receivingShiftDate ||
+      getReceivingShiftDate(record.date, record.shift);
+    const receivingEntries = getLatestShiftEntriesForTeamCheck(
+      shiftAttendances,
+      nextDate,
+      nextShift
+    );
+    if (receivingEntries.length > 0) {
+      return isUserOnDutyInShiftSheet(receivingEntries, user);
+    }
+  }
+  return false;
+}
+
+/**
+ * Shift & Equipment Handover visibility rule (Shift/Team-linked with full legacy fallback):
+ * Visible to Sender, Designated Receiver, and members of the outgoing or receiving shift
+ * roster so handover continuity stays intact even if the original creator/receiver is absent.
  */
 export function canAccessHandoverRecord(
   record: Pick<
     ShiftHandoverRecord,
-    'senderId' | 'senderUserId' | 'receiverId' | 'receiverUserId'
+    | 'senderId'
+    | 'senderUserId'
+    | 'receiverId'
+    | 'receiverUserId'
+    | 'confirmedById'
+    | 'date'
+    | 'shift'
+    | 'shiftRosterIds'
+    | 'receivingShift'
+    | 'receivingShiftDate'
+    | 'receivingShiftRosterIds'
   >,
-  user?: Pick<UserAccount, 'id' | 'loginId' | 'username'> | null
+  user?: Pick<
+    UserAccount,
+    'id' | 'loginId' | 'username' | 'assignedShift' | 'defaultShift'
+  > | null,
+  shiftAttendances?: ShiftAttendanceRecord[]
 ): boolean {
   if (!user) return false;
-  return isHandoverSender(record, user) || isHandoverReceiver(record, user);
+  if (isHandoverSender(record, user) || isHandoverReceiver(record, user)) {
+    return true;
+  }
+  if (
+    record.confirmedById &&
+    matchesEmployeeIdentifier([record.confirmedById], user)
+  ) {
+    return true;
+  }
+  if (
+    isHandoverOutgoingTeamMember(record, user, shiftAttendances) ||
+    isHandoverReceivingTeamMember(record, user, shiftAttendances)
+  ) {
+    return true;
+  }
+
+  // Backward-compatible legacy fallback for historical records that predate roster metadata
+  // when shift attendance sheets are not loaded or absent for that date/shift.
+  const hasStoredRoster =
+    (Array.isArray(record.shiftRosterIds) && record.shiftRosterIds.length > 0) ||
+    (Array.isArray(record.receivingShiftRosterIds) &&
+      record.receivingShiftRosterIds.length > 0);
+  const userShift = user.assignedShift || user.defaultShift;
+  if (!hasStoredRoster && userShift && record.shift) {
+    const nextShift = record.receivingShift || getNextShiftType(record.shift);
+    if (userShift === record.shift || userShift === nextShift) {
+      if (!Array.isArray(shiftAttendances) || shiftAttendances.length === 0) {
+        return true;
+      }
+      const outEntries = getLatestShiftEntriesForTeamCheck(
+        shiftAttendances,
+        record.date,
+        record.shift
+      );
+      const nextDate =
+        record.receivingShiftDate ||
+        getReceivingShiftDate(record.date, record.shift);
+      const inEntries = getLatestShiftEntriesForTeamCheck(
+        shiftAttendances,
+        nextDate,
+        nextShift
+      );
+      if (outEntries.length === 0 && inEntries.length === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
- * Only the Designated Receiver can confirm custody receipt and approve the handover report.
+ * Confirmation continuity rule:
+ * - Primary: the Designated Receiver can always confirm custody receipt.
+ * - Shift-team continuity: if the Designated Receiver is NOT on duty on the receiving
+ *   shift's attendance roster (e.g., absent/off/left the shift), any on-duty member
+ *   of the receiving shift team (excluding the sender) can confirm receipt so the
+ *   shift handover is never blocked.
  */
 export function canConfirmHandoverReceipt(
   record: Pick<
     ShiftHandoverRecord,
-    'status' | 'receiverId' | 'receiverUserId'
+    | 'status'
+    | 'date'
+    | 'shift'
+    | 'senderId'
+    | 'senderUserId'
+    | 'receiverId'
+    | 'receiverUserId'
+    | 'receivingShift'
+    | 'receivingShiftDate'
+    | 'receivingShiftRosterIds'
   >,
-  user?: Pick<UserAccount, 'id' | 'loginId' | 'username'> | null
+  user?: Pick<
+    UserAccount,
+    'id' | 'loginId' | 'username' | 'assignedShift' | 'defaultShift'
+  > | null,
+  shiftAttendances?: ShiftAttendanceRecord[]
 ): boolean {
   if (!user || record.status !== 'pending_receiver') return false;
-  return isHandoverReceiver(record, user);
+  if (isHandoverReceiver(record, user)) return true;
+
+  // Never let the sender self-confirm their own outgoing handover
+  if (isHandoverSender(record, user)) return false;
+
+  // Team continuity: allow an on-duty receiving-shift teammate to confirm when the
+  // designated receiver is absent / not on duty in the receiving shift roster.
+  if (record.date && record.shift && Array.isArray(shiftAttendances)) {
+    const nextShift = record.receivingShift || getNextShiftType(record.shift);
+    const nextDate =
+      record.receivingShiftDate ||
+      getReceivingShiftDate(record.date, record.shift);
+    const receivingEntries = getLatestShiftEntriesForTeamCheck(
+      shiftAttendances,
+      nextDate,
+      nextShift
+    );
+    if (receivingEntries.length > 0) {
+      const designatedReceiverOnDuty = isIdentifierOnDutyInShiftSheet(
+        receivingEntries,
+        [record.receiverId, record.receiverUserId]
+      );
+      const currentUserOnDutyInReceivingShift = isUserOnDutyInShiftSheet(
+        receivingEntries,
+        user
+      );
+      if (!designatedReceiverOnDuty && currentUserOnDutyInReceivingShift) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**

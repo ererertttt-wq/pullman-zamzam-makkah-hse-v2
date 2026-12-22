@@ -10,11 +10,12 @@ import type {
   UserAccount,
 } from '../types';
 import {
+  getDeduplicatedShiftEntries,
   isAttendanceExcludedEntry,
   matchesAttendanceEntryUser,
 } from './attendanceHelpers';
 import {
-  getEmployeeAssignedShift,
+  getMakkahDateParts,
   getMakkahTodayDateStr,
 } from './makkahTime';
 import {
@@ -278,6 +279,32 @@ export function countOfficerMonthlyAutoTasks(
 }
 
 /**
+ * Counts how many auto-distributed tasks `officer` already has for `(date, shift)`.
+ */
+export function countOfficerAutoTasksForShift(
+  officer: UserAccount,
+  tasks: HseTask[],
+  date: string,
+  shift: ShiftType
+): number {
+  const expectedPrefix = buildAutoDistributionKey(date, shift, officer.id);
+  return tasks.filter((tk) => {
+    if (tk.status === 'cancelled') return false;
+    if (
+      tk.autoDistributionKey === expectedPrefix ||
+      (tk.autoDistributionKey &&
+        tk.autoDistributionKey.startsWith(`${expectedPrefix}__`))
+    ) {
+      return true;
+    }
+    if (!tk.isAutoDistributed) return false;
+    const tkDate = (tk.dueDate || tk.createdAt || '').trim().slice(0, 10);
+    if (tkDate !== date || tk.shift !== shift) return false;
+    return isTaskAssignedToUser(tk, officer);
+  }).length;
+}
+
+/**
  * Checks if `officer` has already received an auto-distributed task for `(date, shift)`.
  */
 export function hasAutoTaskForShift(
@@ -286,14 +313,7 @@ export function hasAutoTaskForShift(
   date: string,
   shift: ShiftType
 ): boolean {
-  const expectedKey = buildAutoDistributionKey(date, shift, officer.id);
-  return tasks.some((tk) => {
-    if (tk.autoDistributionKey === expectedKey) return true;
-    if (!tk.isAutoDistributed) return false;
-    const tkDate = (tk.dueDate || tk.createdAt || '').trim().slice(0, 10);
-    if (tkDate !== date || tk.shift !== shift) return false;
-    return isTaskAssignedToUser(tk, officer);
-  });
+  return countOfficerAutoTasksForShift(officer, tasks, date, shift) > 0;
 }
 
 function extractTaskFloorsList(tk: HseTask): string[] {
@@ -306,10 +326,106 @@ function extractTaskFloorsList(tk: HseTask): string[] {
     .filter(Boolean);
 }
 
+function normalizeFloorToken(floor: string): string {
+  return String(floor || '').trim().toUpperCase();
+}
+
+/**
+ * Returns the normalized set of hotel floors already assigned in any non-cancelled task
+ * during the same `(date, shift)` so auto-distribution avoids duplicates in the same shift.
+ */
+export function getAlreadyAssignedFloorsInShift(
+  tasks: HseTask[] | undefined,
+  date: string,
+  shift: ShiftType
+): Set<string> {
+  const assigned = new Set<string>();
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (!cleanDate || !Array.isArray(tasks) || tasks.length === 0) {
+    return assigned;
+  }
+
+  for (const tk of tasks) {
+    if (!tk || tk.status === 'cancelled') continue;
+    if (tk.shift && tk.shift !== shift) continue;
+    const dueKey = String(tk.dueDate || '').trim().slice(0, 10);
+    let createdKey = '';
+    if (tk.createdAt) {
+      const parsed = new Date(tk.createdAt);
+      if (!Number.isNaN(parsed.getTime())) {
+        createdKey = getMakkahDateParts(parsed).isoDate;
+      } else {
+        createdKey = String(tk.createdAt).trim().slice(0, 10);
+      }
+    }
+    if (dueKey !== cleanDate && createdKey !== cleanDate) continue;
+    for (const fl of extractTaskFloorsList(tk)) {
+      const tok = normalizeFloorToken(fl);
+      if (tok) assigned.add(tok);
+    }
+  }
+  return assigned;
+}
+
+/**
+ * Resolves strictly present/on-duty operational field officers from the deduplicated
+ * active shift attendance roster for `(date, shift)` (never falls back to absent/unconfirmed staff).
+ */
+function getPresentShiftRosterOfficers(params: {
+  date: string;
+  shift: ShiftType;
+  users: UserAccount[];
+  shiftAttendances: ShiftAttendanceRecord[];
+}): { officers: UserAccount[]; hasAttendanceSheet: boolean } {
+  const cleanDate = String(params.date || '').trim().slice(0, 10);
+  const matchingSheets = (params.shiftAttendances || []).filter(
+    (rec) =>
+      String(rec?.date || '').trim().slice(0, 10) === cleanDate &&
+      rec.shift === params.shift
+  );
+  const hasAttendanceSheet = matchingSheets.length > 0;
+  if (!hasAttendanceSheet) {
+    return { officers: [], hasAttendanceSheet: false };
+  }
+
+  const dedupedEntries = getDeduplicatedShiftEntries(
+    params.shiftAttendances,
+    cleanDate,
+    params.shift
+  );
+  const onDutyEntries: ShiftAttendanceEntry[] = dedupedEntries.filter(
+    (entry) =>
+      Boolean(entry) &&
+      !isAttendanceExcludedEntry(entry) &&
+      isConfirmedOnDutyEntry(entry)
+  );
+
+  if (onDutyEntries.length === 0) {
+    return { officers: [], hasAttendanceSheet: true };
+  }
+
+  const seenOfficerIds = new Set<string>();
+  const presentOfficers: UserAccount[] = [];
+  for (const u of params.users) {
+    if (!isAutoDistributableOfficer(u)) continue;
+    if (seenOfficerIds.has(u.id)) continue;
+    if (onDutyEntries.some((entry) => matchesAttendanceEntryUser(entry, u))) {
+      seenOfficerIds.add(u.id);
+      presentOfficers.push(u);
+    }
+  }
+
+  presentOfficers.sort((a, b) =>
+    String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
+  );
+
+  return { officers: presentOfficers, hasAttendanceSheet: true };
+}
+
 /**
  * Selects the least-recently-inspected floor from the hotel floor pool
- * (`P11`–`P13`, `M1`–`M2`, `01`–`33`) for a given officer, avoiding duplicates
- * already chosen in the same shift distribution batch when possible.
+ * (`P11`–`P13`, `M1`–`M2`, `01`–`33`) for a given officer, strictly avoiding duplicates
+ * already assigned in the same shift or chosen in the same distribution batch.
  */
 function pickLeastRecentlyInspectedFloor(params: {
   officer: UserAccount;
@@ -318,7 +434,7 @@ function pickLeastRecentlyInspectedFloor(params: {
   reports: HseReport[];
   alreadyChosenInBatch: Set<string>;
   officerIndex: number;
-}): { floor: string; lastInspectedAtMs: number } {
+}): { floor: string; lastInspectedAtMs: number } | null {
   const {
     officer,
     floorPool,
@@ -365,15 +481,20 @@ function pickLeastRecentlyInspectedFloor(params: {
     ...normalizedPool.slice(0, offset),
   ];
 
-  const sortedCandidates = rotatedPool
+  const availablePool = rotatedPool.filter(
+    (floor) => !alreadyChosenInBatch.has(normalizeFloorToken(floor))
+  );
+  if (availablePool.length === 0) {
+    return null;
+  }
+
+  const sortedCandidates = availablePool
     .map((floor, orderIdx) => ({
       floor,
       lastInspectedAtMs: lastSeenMap.get(floor) || 0,
-      usedInBatch: alreadyChosenInBatch.has(floor) ? 1 : 0,
       orderIdx,
     }))
     .sort((a, b) => {
-      if (a.usedInBatch !== b.usedInBatch) return a.usedInBatch - b.usedInBatch;
       if (a.lastInspectedAtMs !== b.lastInspectedAtMs) {
         return a.lastInspectedAtMs - b.lastInspectedAtMs;
       }
@@ -482,69 +603,51 @@ export function buildShiftAutoDistributionPreview(params: {
   const floorPool =
     params.floors && params.floors.length > 0 ? params.floors : HOTEL_FLOORS;
 
-  const matchingSheets = (params.shiftAttendances || [])
-    .filter(
-      (rec) =>
-        String(rec.date || '').trim().slice(0, 10) === date &&
-        rec.shift === params.shift
-    )
-    .sort((a, b) =>
-      String(b.updatedAt || b.submittedAt || '').localeCompare(
-        String(a.updatedAt || a.submittedAt || '')
-      )
-    );
-  const latestSheet = matchingSheets[0] || null;
-  const hasAttendanceSheet = Boolean(latestSheet);
-
-  // Gather confirmed on-duty (`حاضر` / `بديل`) entries strictly from the single latest sheet for this date & shift
-  const onDutyEntries: ShiftAttendanceEntry[] = [];
-  if (latestSheet) {
-    for (const entry of latestSheet.entries || []) {
-      if (!entry || isAttendanceExcludedEntry(entry)) continue;
-      if (!isConfirmedOnDutyEntry(entry)) continue;
-      onDutyEntries.push(entry);
-    }
-  }
-
-  // Match to operational Safety Officers ONLY (strictly excluding 0000, 9999, 3569, managers, supervisors)
-  const seenOfficerIds = new Set<string>();
-  const presentOfficers: UserAccount[] = [];
-  for (const u of params.users) {
-    if (!isAutoDistributableOfficer(u)) continue;
-    if (seenOfficerIds.has(u.id)) continue;
-    const isOnDuty = onDutyEntries.some((entry) =>
-      matchesAttendanceEntryUser(entry, u)
-    );
-    if (isOnDuty) {
-      seenOfficerIds.add(u.id);
-      presentOfficers.push(u);
-    }
-  }
-
-  // Deterministic ordering by loginId so floor/template spread is fair and stable
-  presentOfficers.sort((a, b) =>
-    String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
-  );
+  const { officers: presentOfficers, hasAttendanceSheet } =
+    getPresentShiftRosterOfficers({
+      date,
+      shift: params.shift,
+      users: params.users,
+      shiftAttendances: params.shiftAttendances,
+    });
 
   const assignments: AutoDistributionAssignment[] = [];
   const skipped: SkippedAutoOfficer[] = [];
-  const chosenFloorsInBatch = new Set<string>();
+  // Pre-seed with all floors already assigned in this shift (manual or auto) to avoid duplicates
+  const chosenFloorsInBatch = getAlreadyAssignedFloorsInShift(
+    params.tasks,
+    date,
+    params.shift
+  );
 
-  presentOfficers.forEach((officer, idx) => {
+  const tasksPerOfficerTarget = Math.max(1, config.tasksPerPresentShift || 1);
+  const monthlyUsedByOfficer = new Map<string, number>();
+  const shiftAutoUsedByOfficer = new Map<string, number>();
+  const eligibleOfficers: UserAccount[] = [];
+
+  for (const officer of presentOfficers) {
     const monthlyUsed = countOfficerMonthlyAutoTasks(
       officer,
       params.tasks,
       monthKey
     );
+    const shiftAutoUsed = countOfficerAutoTasksForShift(
+      officer,
+      params.tasks,
+      date,
+      params.shift
+    );
+    monthlyUsedByOfficer.set(officer.id, monthlyUsed);
+    shiftAutoUsedByOfficer.set(officer.id, shiftAutoUsed);
 
-    if (hasAutoTaskForShift(officer, params.tasks, date, params.shift)) {
+    if (shiftAutoUsed >= tasksPerOfficerTarget) {
       skipped.push({
         officer,
         reason: 'already_distributed_shift',
         monthlyUsed,
         monthlyCap: config.monthlyAutoTaskCap,
       });
-      return;
+      continue;
     }
 
     if (monthlyUsed >= config.monthlyAutoTaskCap) {
@@ -554,41 +657,63 @@ export function buildShiftAutoDistributionPreview(params: {
         monthlyUsed,
         monthlyCap: config.monthlyAutoTaskCap,
       });
-      return;
+      continue;
     }
 
-    const pickedFloor = pickLeastRecentlyInspectedFloor({
-      officer,
-      floorPool,
-      tasks: params.tasks,
-      reports: params.reports,
-      alreadyChosenInBatch: chosenFloorsInBatch,
-      officerIndex: idx,
-    });
-    chosenFloorsInBatch.add(pickedFloor.floor);
+    eligibleOfficers.push(officer);
+  }
 
-    const template = pickLeastRecentlyAssignedTemplate(
-      officer,
-      params.tasks,
-      idx
-    );
+  // Distribute remaining unassigned floors evenly across present officers (1 per present officer per round)
+  for (let round = 0; round < tasksPerOfficerTarget; round += 1) {
+    eligibleOfficers.forEach((officer, idx) => {
+      const currentShiftCount = shiftAutoUsedByOfficer.get(officer.id) || 0;
+      const currentMonthlyCount = monthlyUsedByOfficer.get(officer.id) || 0;
+      if (
+        currentShiftCount >= tasksPerOfficerTarget ||
+        currentMonthlyCount >= config.monthlyAutoTaskCap
+      ) {
+        return;
+      }
 
-    assignments.push({
-      officer,
-      floor: pickedFloor.floor,
-      template,
-      date,
-      shift: params.shift,
-      autoDistributionKey: buildAutoDistributionKey(
+      const pickedFloor = pickLeastRecentlyInspectedFloor({
+        officer,
+        floorPool,
+        tasks: params.tasks,
+        reports: params.reports,
+        alreadyChosenInBatch: chosenFloorsInBatch,
+        officerIndex: idx + round,
+      });
+      if (!pickedFloor) {
+        return;
+      }
+      chosenFloorsInBatch.add(normalizeFloorToken(pickedFloor.floor));
+
+      const template = pickLeastRecentlyAssignedTemplate(
+        officer,
+        params.tasks,
+        idx + round
+      );
+
+      const baseKey = buildAutoDistributionKey(date, params.shift, officer.id);
+      const autoDistributionKey =
+        currentShiftCount === 0 ? baseKey : `${baseKey}__${currentShiftCount + 1}`;
+
+      assignments.push({
+        officer,
+        floor: pickedFloor.floor,
+        template,
         date,
-        params.shift,
-        officer.id
-      ),
-      monthlyUsedBefore: monthlyUsed,
-      monthlyCap: config.monthlyAutoTaskCap,
-      lastFloorInspectedAtMs: pickedFloor.lastInspectedAtMs,
+        shift: params.shift,
+        autoDistributionKey,
+        monthlyUsedBefore: currentMonthlyCount,
+        monthlyCap: config.monthlyAutoTaskCap,
+        lastFloorInspectedAtMs: pickedFloor.lastInspectedAtMs,
+      });
+
+      shiftAutoUsedByOfficer.set(officer.id, currentShiftCount + 1);
+      monthlyUsedByOfficer.set(officer.id, currentMonthlyCount + 1);
     });
-  });
+  }
 
   return {
     date,
@@ -710,12 +835,15 @@ export function getNextSequentialFloors(params: {
   lastDistributedFloor?: string;
   count?: number;
   tasks?: HseTask[];
+  date?: string;
+  shift?: ShiftType;
 }): SequentialFloorSuggestion {
   const orderedCycle = buildSequentialFloorOrder(params.floors);
-  const batchSize = Math.max(
-    1,
-    Math.min(params.count ?? 4, orderedCycle.length || 1)
-  );
+  const requestedCount = params.count ?? 4;
+  const batchSize =
+    requestedCount <= 0
+      ? 0
+      : Math.min(requestedCount, orderedCycle.length || 0);
 
   if (orderedCycle.length === 0) {
     return {
@@ -738,6 +866,7 @@ export function getNextSequentialFloors(params: {
     const latestSeqTask = [...params.tasks]
       .filter(
         (tk) =>
+          tk.status !== 'cancelled' &&
           tk.autoTaskTemplateId === 'sequential_floor_round' &&
           Boolean(tk.floor)
       )
@@ -766,16 +895,30 @@ export function getNextSequentialFloors(params: {
     }
   }
 
+  // Skip floors already assigned in the same `(date, shift)` to prevent duplicate assignments
+  const alreadyAssignedInShift =
+    params.date && params.shift && Array.isArray(params.tasks)
+      ? getAlreadyAssignedFloorsInShift(params.tasks, params.date, params.shift)
+      : new Set<string>();
+
   const suggestedFloors: string[] = [];
   let wrappedAround = false;
-  for (let i = 0; i < batchSize; i += 1) {
-    const pos = (startIndex + i) % orderedCycle.length;
-    if (i > 0 && pos < startIndex) {
+  for (
+    let offset = 0;
+    offset < orderedCycle.length && suggestedFloors.length < batchSize;
+    offset += 1
+  ) {
+    const pos = (startIndex + offset) % orderedCycle.length;
+    const candidate = orderedCycle[pos];
+    if (alreadyAssignedInShift.has(normalizeFloorToken(candidate))) {
+      continue;
+    }
+    if (offset > 0 && pos < startIndex) {
       wrappedAround = true;
     }
-    suggestedFloors.push(orderedCycle[pos]);
+    suggestedFloors.push(candidate);
   }
-  if (effectiveLastFloor && startIndex === 0) {
+  if (effectiveLastFloor && startIndex === 0 && suggestedFloors.length > 0) {
     wrappedAround = true;
   }
 
@@ -795,10 +938,9 @@ export interface ActiveShiftOfficersResult {
 }
 
 /**
- * Resolves field officers currently on duty for the active/receiving shift.
- * 1. Prefers confirmed on-duty officers (`حاضر`, `بديل`, `متأخر`) from today's Shift Attendance sheet.
- * 2. Falls back cleanly to active field officers assigned to that shift (excluding anyone marked absent/off/leave today)
- *    when the shift attendance sheet has not yet been submitted.
+ * Resolves field officers currently present on duty for the active shift STRICTLY
+ * from the active shift attendance roster (`حاضر` / `حاضر آلي` / `حاضر يدوي` / `بديل` / `متأخر`).
+ * Never includes absent, unmarked, off, or unconfirmed scheduled employees.
  */
 export function resolveActiveShiftOfficers(params: {
   shift: ShiftType;
@@ -807,62 +949,16 @@ export function resolveActiveShiftOfficers(params: {
   shiftAttendances: ShiftAttendanceRecord[];
 }): ActiveShiftOfficersResult {
   const date = params.date || getMakkahTodayDateStr();
-  const fieldOfficers = params.users.filter(isAutoDistributableOfficer);
-
-  const matchingSheets = (params.shiftAttendances || [])
-    .filter((rec) => rec.date === date && rec.shift === params.shift)
-    .sort((a, b) =>
-      String(b.updatedAt || b.submittedAt || '').localeCompare(
-        String(a.updatedAt || a.submittedAt || '')
-      )
-    );
-
-  const hasAttendanceSheet = matchingSheets.length > 0;
-  const latestSheet = matchingSheets[0] || null;
-
-  if (latestSheet && Array.isArray(latestSheet.entries)) {
-    const onDuty = fieldOfficers.filter((officer) => {
-      const entry = latestSheet.entries.find((e) =>
-        matchesAttendanceEntryUser(e, officer)
-      );
-      return isConfirmedOnDutyEntry(entry);
-    });
-
-    if (onDuty.length > 0) {
-      onDuty.sort((a, b) =>
-        String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
-      );
-      return {
-        officers: onDuty,
-        source: 'attendance_sheet',
-        hasAttendanceSheet: true,
-      };
-    }
-  }
-
-  // Fallback: scheduled field officers on this shift who are NOT marked absent/leave/day_off today
-  const sameDaySheets = (params.shiftAttendances || []).filter(
-    (rec) => rec.date === date
-  );
-  const scheduled = fieldOfficers.filter((officer) => {
-    if (getEmployeeAssignedShift(officer) !== params.shift) return false;
-    const excludedToday = sameDaySheets.some((sheet) =>
-      (sheet.entries || []).some(
-        (entry) =>
-          matchesAttendanceEntryUser(entry, officer) &&
-          isAttendanceExcludedEntry(entry)
-      )
-    );
-    return !excludedToday;
+  const { officers, hasAttendanceSheet } = getPresentShiftRosterOfficers({
+    date,
+    shift: params.shift,
+    users: params.users,
+    shiftAttendances: params.shiftAttendances,
   });
 
-  scheduled.sort((a, b) =>
-    String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
-  );
-
   return {
-    officers: scheduled,
-    source: scheduled.length > 0 ? 'assigned_shift_fallback' : 'none',
+    officers,
+    source: officers.length > 0 ? 'attendance_sheet' : 'none',
     hasAttendanceSheet,
   };
 }
@@ -899,11 +995,16 @@ export function buildSequentialFloorDistributionPreview(params: {
   officerOffset?: number;
   priority?: SeverityLevel;
 }): SequentialFloorDistributionPreview {
+  const alreadyAssignedInShift = getAlreadyAssignedFloorsInShift(
+    params.tasks,
+    params.date,
+    params.shift
+  );
   const cleanFloors = Array.from(
     new Set(
       params.selectedFloors
         .map((f) => String(f || '').trim())
-        .filter(Boolean)
+        .filter((f) => f && !alreadyAssignedInShift.has(normalizeFloorToken(f)))
     )
   );
   const cleanTaskItems = Array.from(
@@ -927,11 +1028,12 @@ export function buildSequentialFloorDistributionPreview(params: {
     };
   }
 
-  // Count how many tasks each officer already has in this shift/date for fair load balancing
+  // Count how many non-cancelled tasks each officer already has in this shift/date for fair load balancing
   const dailyTaskCount = new Map<string, number>();
   for (const officer of params.officers) {
     const count = (params.tasks || []).filter(
       (tk) =>
+        tk.status !== 'cancelled' &&
         (tk.dueDate === params.date ||
           String(tk.createdAt || '').slice(0, 10) === params.date) &&
         tk.shift === params.shift &&

@@ -279,6 +279,47 @@ export function compileDailyUnifiedReportFromRecords(
   };
 
   const presentShiftByUserId = new Map<string, ShiftType>();
+  const userCrossTokens = new Map<string, string[]>();
+  for (const u of users) {
+    const toks = Array.from(
+      new Set(
+        [u.id, u.loginId, u.username]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    for (const tok of toks) {
+      userCrossTokens.set(tok, toks);
+    }
+  }
+  const registerPresentShiftToken = (rawToken: string | undefined, sh: ShiftType) => {
+    const clean = String(rawToken || '').trim();
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    presentShiftByUserId.set(clean, sh);
+    presentShiftByUserId.set(low, sh);
+    const related = userCrossTokens.get(low);
+    if (related) {
+      for (const rTok of related) {
+        presentShiftByUserId.set(rTok, sh);
+      }
+    }
+  };
+  const lookupRosterShift = (
+    primaryId?: string,
+    secondaryId?: string
+  ): ShiftType | undefined => {
+    for (const candidate of [primaryId, secondaryId]) {
+      const clean = String(candidate || '').trim();
+      if (!clean) continue;
+      const found =
+        presentShiftByUserId.get(clean) ||
+        presentShiftByUserId.get(clean.toLowerCase());
+      if (found) return found;
+    }
+    return undefined;
+  };
+
   for (const sh of SHIFT_ORDER) {
     const entries = getDeduplicatedShiftEntries(
       shiftAttendances,
@@ -287,11 +328,9 @@ export function compileDailyUnifiedReportFromRecords(
       excludedUserIds
     );
     for (const ent of entries) {
-      if (isOnDutyAttendanceEntry(ent) && ent.userId) {
-        presentShiftByUserId.set(ent.userId, sh);
-        if (ent.loginId) {
-          presentShiftByUserId.set(ent.loginId, sh);
-        }
+      if (isOnDutyAttendanceEntry(ent)) {
+        registerPresentShiftToken(ent.userId, sh);
+        registerPresentShiftToken(ent.loginId, sh);
       }
     }
     const summary = computeAttendanceSummary(entries);
@@ -437,9 +476,7 @@ export function compileDailyUnifiedReportFromRecords(
       }
     }
 
-    const rosterShift = mc.createdById
-      ? presentShiftByUserId.get(mc.createdById)
-      : undefined;
+    const rosterShift = lookupRosterShift(mc.createdById);
 
     if (matchedShift) {
       // If the officer is explicitly marked present on a specific shift on targetDate,
@@ -534,21 +571,43 @@ export function compileDailyUnifiedReportFromRecords(
     const b = shiftBoundsMap[sh];
     const att = shiftAttendanceBreakdown[sh];
     const shInspections = cycleInspections.filter((r) => {
-      const rosterSh = r.createdById
-        ? presentShiftByUserId.get(r.createdById)
-        : undefined;
+      const rosterSh = lookupRosterShift(r.createdById, r.createdByLoginId);
       if (rosterSh) return rosterSh === sh;
       return Boolean(b && isIsoInRange(r.createdAt, b.startUtcMs, b.endUtcMs));
     });
     const shIncidents = cycleIncidentsAndReports.filter((r) => {
-      const rosterSh = r.createdById
-        ? presentShiftByUserId.get(r.createdById)
-        : undefined;
+      const rosterSh = lookupRosterShift(r.createdById, r.createdByLoginId);
       if (rosterSh) return rosterSh === sh;
       return Boolean(b && isIsoInRange(r.createdAt, b.startUtcMs, b.endUtcMs));
     });
     const shMed = medicalCasesByShift[sh];
-    const shHandover = cycleHandovers.find((h) => h.shift === sh);
+    const targetShiftKey = `${targetDate}__${sh}`;
+    const shHandover = [...cycleHandovers]
+      .filter(
+        (h) =>
+          h.shiftKey === targetShiftKey ||
+          (normalizeDateKey(h.date) === targetDate && h.shift === sh) ||
+          h.shift === sh
+      )
+      .sort((a, b) => {
+        const aExact =
+          a.shiftKey === targetShiftKey ||
+          (normalizeDateKey(a.date) === targetDate && a.shift === sh)
+            ? 1
+            : 0;
+        const bExact =
+          b.shiftKey === targetShiftKey ||
+          (normalizeDateKey(b.date) === targetDate && b.shift === sh)
+            ? 1
+            : 0;
+        if (aExact !== bExact) return bExact - aExact;
+        const aConf = a.status === 'confirmed' ? 1 : 0;
+        const bConf = b.status === 'confirmed' ? 1 : 0;
+        if (aConf !== bConf) return bConf - aConf;
+        return (b.updatedAt || b.createdAt || '').localeCompare(
+          a.updatedAt || a.createdAt || ''
+        );
+      })[0];
 
     const shiftNoteParts = [
       `الحضور: ${att.present} (غياب: ${att.absent}، إجازة مرضية: ${att.sickLeave})`,

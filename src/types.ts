@@ -573,6 +573,16 @@ export interface ShiftHandoverRecord {
   date: string;
   time: string;
   shift: ShiftType;
+  /** Canonical shared shift identifier (`YYYY-MM-DD__shift`) linking handover to the shift/team */
+  shiftKey?: string;
+  /** Normalized employee IDs / badge loginIds on the outgoing shift roster for team continuity */
+  shiftRosterIds?: string[];
+  /** Receiving (incoming) shift type for team-level continuity if designated receiver is absent */
+  receivingShift?: ShiftType;
+  /** Operational date (YYYY-MM-DD) of the receiving shift */
+  receivingShiftDate?: string;
+  /** Normalized employee IDs / badge loginIds on the receiving shift roster */
+  receivingShiftRosterIds?: string[];
   /** Employee badge ID (`loginId`) of Outgoing Staff / Sender */
   senderId: string;
   senderUserId?: string;
@@ -581,6 +591,9 @@ export interface ShiftHandoverRecord {
   receiverId: string;
   receiverUserId?: string;
   receiverName: string;
+  /** Optional actual confirmer when a receiving-shift teammate confirms for continuity */
+  confirmedById?: string;
+  confirmedByName?: string;
   departmentMobileStatus: EquipmentCustodyStatus;
   departmentMobileNote?: string;
   radioDeviceStatus: EquipmentCustodyStatus;

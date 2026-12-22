@@ -149,17 +149,29 @@ import {
   flushOfflineWriteQueueToFirestore,
   getDeletedNotificationIds,
   getPendingLocalWriteDocIds,
+  invalidateCollectionReadCache,
   isDailyReportDateDeleted,
   isWriteQuotaExhausted,
   loadAdminMinutesFromFirestore,
   loadAuthUsersFromFirestore,
   loadDailyInspectionAxesFromFirestore,
+  loadMedicalCasesFromFirestore,
+  loadPerformanceAlertsFromFirestore,
+  loadReportsFromFirestore,
+  loadShiftAttendancesFromFirestore,
+  loadShiftHandoversFromFirestore,
+  loadSingleShiftAttendanceFromFirestore,
+  loadSupervisorDailyReportsFromFirestore,
   loadSystemSettingsFromFirestore,
+  loadTasksFromFirestore,
   markDailyReportDateDeletedLocally,
   markNotificationIdsDeleted,
   markNotificationsReadInFirestore,
   mergeStates,
   onQuotaStateChange,
+  patchReportInFirestore,
+  patchSupervisorDailyReportInFirestore,
+  patchTaskInFirestore,
   recordAutoLoginCheckInToFirestore,
   resetQuotaCircuitBreaker,
   saveAdminMinuteToFirestore,
@@ -179,14 +191,9 @@ import {
   confirmTaskAssigneeInFirestore,
   saveSupervisorDailyReportToFirestore,
   saveTaskToFirestore,
-  subscribeToAdminMinutes,
-  subscribeToMedicalCases,
   subscribeToNotifications,
-  subscribeToPerformanceAlerts,
-  subscribeToReports,
-  subscribeToShiftAttendances,
-  subscribeToShiftHandovers,
-  subscribeToSupervisorDailyReports,
+  subscribeToPendingReportsQueue,
+  subscribeToPendingTasksQueue,
   subscribeToTasks,
   syncLocalWithRemote,
   testFirestoreConnection,
@@ -253,6 +260,7 @@ import {
   type AutoDistributionAssignment,
   type AutoTaskConfig,
   type SequentialFloorAssignment,
+  getAlreadyAssignedFloorsInShift,
   getDefaultAutoTaskConfig,
   loadCachedAutoTaskConfig,
   sanitizeAutoTaskConfig,
@@ -350,6 +358,7 @@ import {
   type MonthlyArchiveDataset,
 } from './utils/monthlyArchiveExport';
 import {
+  buildShiftTeamKey,
   canAccessIncidentInvestigation,
   canAccessRouteForUser,
   canAutoCheckInUser,
@@ -368,6 +377,7 @@ import {
   hasSupervisorRole,
   isControlRoomRole,
   isExclusiveSafetyManager,
+  isHandoverReceiver,
   isIncidentInvestigationReport,
   isIsolatedEmployeeRole,
   isQaTestAccount,
@@ -1199,8 +1209,6 @@ export default function App() {
     };
 
     const isIsolatedSession = isIsolatedEmployeeRole(activeUser);
-    const employeeQueryScope =
-      isIsolatedSession && activeUser ? { user: activeUser } : undefined;
 
     const mergeRemoteWithPendingLocal = <
       T extends { id: string; updatedAt?: string; createdAt?: string; submittedAt?: string }
@@ -1280,64 +1288,13 @@ export default function App() {
       }
     };
 
-    const unsubMedical = subscribeToMedicalCases(
-      (remoteCases) => {
-        if (!medicalSnapshotReadyRef.current) {
-          remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
-          medicalSnapshotReadyRef.current = true;
-        } else {
-        const newlyArrived = remoteCases.filter(
-          (c) => !knownMedicalCaseIdsRef.current.has(c.id)
-        );
-        remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
-
-        if (newlyArrived.length > 0) {
-          const currentViewer = stateRef.current.users.find(
-            (u) => u.id === activeUserId
-          );
-          // Live medical case emergency alert chime & device notification go EXCLUSIVELY to Safety Manager
-          if (isExclusiveSafetyManager(currentViewer)) {
-            const latest = newlyArrived[0];
-            playMedicalAlertChime('emergency');
-            setLiveMedicalAlert(latest);
-            const isAr = stateRef.current.lang === 'ar';
-            const caseTypeLabel = getMedicalCaseTypeLabel(
-              latest.medicalCaseType,
-              latest.medicalCaseTypeOther,
-              isAr ? 'ar' : 'en'
-            );
-            void showDeviceNotification(
-              isAr
-                ? `🚨 بلاغ حالة إسعافية طارئة (${latest.id})`
-                : `🚨 Emergency Medical Case (${latest.id})`,
-              isAr
-                ? `${caseTypeLabel} — المصاب: ${latest.patientName} | الطابق ${latest.floor}${
-                    latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
-                  }`
-                : `${caseTypeLabel} — ${latest.patientName} | Floor ${latest.floor}${
-                    latest.roomOrLocation ? ` (${latest.roomOrLocation})` : ''
-                  }`,
-              `med-${latest.id}`
-            );
-          }
-        }
-      }
-
-      queueSnapshotState((prev) => ({
-        ...prev,
-        medicalCases: mergeRemoteWithPendingLocal(
-          'medical_cases',
-          remoteCases,
-          prev.medicalCases || []
-        ),
-      }));
-      markOperationalCollectionReady('medical');
-    }, undefined, employeeQueryScope);
-
     const activeRecipientTokens = activeUser
       ? getUserNotificationQueryTokens(activeUser)
       : [activeUserId];
 
+    // Keep continuous real-time onSnapshot ONLY for active notifications on startup.
+    // All secondary/historical collections (medical_cases, admin_minutes, performance_alerts,
+    // shift_handovers, supervisor_daily_reports, shift_attendances) are lazy-loaded on demand.
     const unsubNotifications = subscribeToNotifications(
       activeRecipientTokens,
       (remoteNotifs) => {
@@ -1345,184 +1302,82 @@ export default function App() {
         const filteredRemote = remoteNotifs.filter((n) => !deletedIds.has(n.id));
         const activeRemoteIds = new Set(filteredRemote.map((n) => n.id));
 
-      if (!notificationsSnapshotReadyRef.current) {
-        filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
-        notificationsSnapshotReadyRef.current = true;
-      } else {
-        const currentViewer = stateRef.current.users.find(
-          (u) => u.id === activeUserId
-        );
-        const newlyArrivedForViewer = filteredRemote.filter((n) => {
-          if (knownNotificationIdsRef.current.has(n.id)) return false;
-          if (!currentViewer) return false;
-          if (isReadForViewer(n, currentViewer.id)) return false;
-          return matchesViewerNotification(n, currentViewer);
-        });
-        filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
-
-        if (newlyArrivedForViewer.length > 0) {
-          const first = newlyArrivedForViewer[0];
-          const isAttendanceNotif =
-            first.type === 'attendance' || first.id.startsWith('NTF-CHK');
-          const isPerformanceAlert =
-            Boolean(first.performanceAlertId) ||
-            first.targetRoute === 'employee_performance' ||
-            first.id.startsWith('NTF-ALT');
-          const isUrgent =
-            !isAttendanceNotif &&
-            !isPerformanceAlert &&
-            (first.priority === 'urgent' ||
-              first.targetRoute === 'medical_cases' ||
-              Boolean(first.medicalCaseId) ||
-              first.id.startsWith('NTF-MED'));
-          playMedicalAlertChime(isUrgent ? 'emergency' : 'standard');
-          const title =
-            stateRef.current.lang === 'ar' ? first.titleAr : first.titleEn;
-          const body =
-            stateRef.current.lang === 'ar' ? first.bodyAr : first.bodyEn;
-          pushToast(title, isUrgent ? 'warning' : 'info');
-          void showDeviceNotification(title, body, first.id);
-        }
-      }
-
-      queueSnapshotState((prev) => {
-        const prevMap = new Map(prev.notifications.map((n) => [n.id, n]));
-        const mergedMap = new Map<string, HseNotification>();
-        for (const n of filteredRemote) {
-          const prevItem = prevMap.get(n.id);
-          const mergedReadBy = Array.from(
-            new Set([
-              ...(Array.isArray(n.readByUserIds) ? n.readByUserIds : []),
-              ...(Array.isArray(prevItem?.readByUserIds)
-                ? prevItem!.readByUserIds
-                : []),
-            ])
+        if (!notificationsSnapshotReadyRef.current) {
+          filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
+          notificationsSnapshotReadyRef.current = true;
+        } else {
+          const currentViewer = stateRef.current.users.find(
+            (u) => u.id === activeUserId
           );
-          mergedMap.set(n.id, {
-            ...n,
-            read: Boolean(n.read || prevItem?.read),
-            ...(mergedReadBy.length > 0 ? { readByUserIds: mergedReadBy } : {}),
+          const newlyArrivedForViewer = filteredRemote.filter((n) => {
+            if (knownNotificationIdsRef.current.has(n.id)) return false;
+            if (!currentViewer) return false;
+            if (isReadForViewer(n, currentViewer.id)) return false;
+            return matchesViewerNotification(n, currentViewer);
           });
-        }
-        const mergedList = Array.from(mergedMap.values()).sort(
-          (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
-        );
-        return {
-          ...prev,
-          notifications: mergedList,
-        };
-      }, false);
+          filteredRemote.forEach((n) => knownNotificationIdsRef.current.add(n.id));
 
-      setOpenedUnreadNotifications((prev) =>
-        prev.length === 0
-          ? prev
-          : prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
-      );
-    });
-
-    const unsubTasks = subscribeToTasks(
-      (remoteTasks) => {
-        queueSnapshotState((prev) => ({
-          ...prev,
-          tasks: mergeRemoteWithPendingLocal(
-            'tasks',
-            remoteTasks,
-            prev.tasks || []
-          ),
-        }));
-      },
-      undefined,
-      employeeQueryScope
-    );
-
-    const unsubHandovers = subscribeToShiftHandovers(
-      (remoteHandovers) => {
-        queueSnapshotState((prev) => ({
-          ...prev,
-          shiftHandovers: mergeRemoteWithPendingLocal(
-            'shift_handovers',
-            remoteHandovers,
-            prev.shiftHandovers || []
-          ),
-        }));
-        markOperationalCollectionReady('handovers');
-      },
-      undefined,
-      employeeQueryScope
-    );
-
-    const unsubReports = subscribeToReports(
-      (remoteReports) => {
-        queueSnapshotState((prev) => ({
-          ...prev,
-          reports: mergeRemoteWithPendingLocal(
-            'reports',
-            remoteReports,
-            prev.reports || []
-          ),
-        }));
-        markOperationalCollectionReady('reports');
-      },
-      undefined,
-      employeeQueryScope
-    );
-
-    const unsubAttendances = subscribeToShiftAttendances(
-      (remoteAttendances) => {
-        if (!listenerActive) return;
-        queueSnapshotState((prev) => {
-          const mergedAttendances = mergeRemoteWithPendingLocal(
-            'shift_attendances',
-            remoteAttendances,
-            prev.shiftAttendances || []
-          );
-          // Strictly deduplicate by date + shift keeping newest updatedAt / canonical docId
-          const byDateShift = new Map<string, ShiftAttendanceRecord>();
-          for (const rec of mergedAttendances) {
-            const key = `${rec.date}__${rec.shift}`;
-            const existing = byDateShift.get(key);
-            if (!existing) {
-              byDateShift.set(key, rec);
-              continue;
-            }
-            const recMs = Date.parse(rec.updatedAt || rec.submittedAt || '') || 0;
-            const existingMs =
-              Date.parse(existing.updatedAt || existing.submittedAt || '') || 0;
-            const canonicalId = buildShiftAttendanceDocId(rec.date, rec.shift);
-            if (
-              recMs > existingMs ||
-              (recMs === existingMs && rec.id === canonicalId)
-            ) {
-              byDateShift.set(key, rec);
-            }
+          if (newlyArrivedForViewer.length > 0) {
+            const first = newlyArrivedForViewer[0];
+            const isAttendanceNotif =
+              first.type === 'attendance' || first.id.startsWith('NTF-CHK');
+            const isPerformanceAlert =
+              Boolean(first.performanceAlertId) ||
+              first.targetRoute === 'employee_performance' ||
+              first.id.startsWith('NTF-ALT');
+            const isUrgent =
+              !isAttendanceNotif &&
+              !isPerformanceAlert &&
+              (first.priority === 'urgent' ||
+                first.targetRoute === 'medical_cases' ||
+                Boolean(first.medicalCaseId) ||
+                first.id.startsWith('NTF-MED'));
+            playMedicalAlertChime(isUrgent ? 'emergency' : 'standard');
+            const title =
+              stateRef.current.lang === 'ar' ? first.titleAr : first.titleEn;
+            const body =
+              stateRef.current.lang === 'ar' ? first.bodyAr : first.bodyEn;
+            pushToast(title, isUrgent ? 'warning' : 'info');
+            void showDeviceNotification(title, body, first.id);
           }
-          const SHIFT_RANK: Record<ShiftType, number> = {
-            night: 3,
-            evening: 2,
-            morning: 1,
-          };
-          const dedupedAttendances = Array.from(byDateShift.values()).sort((a, b) => {
-            const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
-            if (dateCmp !== 0) return dateCmp;
-            return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
-          });
+        }
+
+        queueSnapshotState((prev) => {
+          const prevMap = new Map(prev.notifications.map((n) => [n.id, n]));
+          const mergedMap = new Map<string, HseNotification>();
+          for (const n of filteredRemote) {
+            const prevItem = prevMap.get(n.id);
+            const mergedReadBy = Array.from(
+              new Set([
+                ...(Array.isArray(n.readByUserIds) ? n.readByUserIds : []),
+                ...(Array.isArray(prevItem?.readByUserIds)
+                  ? prevItem!.readByUserIds
+                  : []),
+              ])
+            );
+            mergedMap.set(n.id, {
+              ...n,
+              read: Boolean(n.read || prevItem?.read),
+              ...(mergedReadBy.length > 0 ? { readByUserIds: mergedReadBy } : {}),
+            });
+          }
+          const mergedList = Array.from(mergedMap.values()).sort(
+            (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
+          );
           return {
             ...prev,
-            shiftAttendances: dedupedAttendances,
+            notifications: mergedList,
           };
-        });
-        setAttendanceLoadedForUserId(activeUserId);
-        markOperationalCollectionReady('attendances');
-      },
-      () => {
-        if (!listenerActive) return;
-        setAttendanceLoadedForUserId(activeUserId);
+        }, false);
+
+        setOpenedUnreadNotifications((prev) =>
+          prev.length === 0
+            ? prev
+            : prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
+        );
       }
     );
 
-    // Real-time bounded listener for Supervisor Daily Reports (non-isolated roles only)
-    // so submitted/confirmed/returned daily reports appear immediately without page refresh.
-    let unsubDailyReports: (() => void) | null = null;
     if (isIsolatedSession) {
       queueSnapshotState(
         (prev) => ({
@@ -1532,25 +1387,46 @@ export default function App() {
         false
       );
       markOperationalCollectionReady('dailyReports');
+    }
+
+    // Targeted single-document getDoc (1 read) for today's shift attendance check-in prompt
+    // instead of scanning or subscribing to the entire shift_attendances collection on startup.
+    if (activeUser && canAutoCheckInUser(activeUser, isPreviewMode)) {
+      const assignedShift = getEmployeeAssignedShift(activeUser);
+      const shiftOperationalDate = getOperationalDateForShift(assignedShift);
+      void loadSingleShiftAttendanceFromFirestore(
+        shiftOperationalDate,
+        assignedShift
+      )
+        .then((todayRec) => {
+          if (!listenerActive) return;
+          if (todayRec) {
+            queueSnapshotState((prev) => {
+              const existing = prev.shiftAttendances || [];
+              const merged = mergeRemoteWithPendingLocal(
+                'shift_attendances',
+                [
+                  todayRec,
+                  ...existing.filter(
+                    (r) =>
+                      r.id !== todayRec.id &&
+                      `${r.date}__${r.shift}` !==
+                        `${todayRec.date}__${todayRec.shift}`
+                  ),
+                ],
+                existing
+              );
+              return { ...prev, shiftAttendances: merged };
+            }, false);
+          }
+          setAttendanceLoadedForUserId(activeUserId);
+        })
+        .catch(() => {
+          if (!listenerActive) return;
+          setAttendanceLoadedForUserId(activeUserId);
+        });
     } else {
-      unsubDailyReports = subscribeToSupervisorDailyReports(
-        (remoteDailyReports) => {
-          if (!listenerActive) return;
-          queueSnapshotState((prev) => ({
-            ...prev,
-            supervisorDailyReports: mergeRemoteWithPendingLocal(
-              'supervisor_daily_reports',
-              remoteDailyReports,
-              prev.supervisorDailyReports || []
-            ),
-          }));
-          markOperationalCollectionReady('dailyReports');
-        },
-        () => {
-          if (!listenerActive) return;
-          markOperationalCollectionReady('dailyReports');
-        }
-      );
+      setAttendanceLoadedForUserId(activeUserId);
     }
 
     void loadSystemSettingsFromFirestore().then((remoteSettings) => {
@@ -1573,7 +1449,7 @@ export default function App() {
       markOperationalCollectionReady('settings');
     });
 
-    // One-time getDoc read for Support-managed dropdown options (zero background listeners)
+    // One-time getDoc reads for static config (zero background listeners)
     void loadDropdownOptionsConfigFromFirestore().then((remoteDropdowns) => {
       if (!listenerActive) return;
       if (remoteDropdowns) {
@@ -1592,33 +1468,6 @@ export default function App() {
       );
     });
 
-    // Real-time role-scoped listeners for Performance Alerts & Administrative Violation Minutes
-    // so new notices and triple-approval updates reflect instantaneously across all devices.
-    const unsubPerformanceAlerts = subscribeToPerformanceAlerts(
-      (remoteAlerts) => {
-        if (!listenerActive) return;
-        queueSnapshotState((prev) => ({
-          ...prev,
-          performanceAlerts: remoteAlerts,
-        }));
-      },
-      undefined,
-      employeeQueryScope
-    );
-
-    loadedOperationalCollectionsRef.current.add('admin_minutes');
-    const unsubAdminMinutes = subscribeToAdminMinutes(
-      (remoteMinutes) => {
-        if (!listenerActive) return;
-        queueSnapshotState((prev) => ({
-          ...prev,
-          adminMinutes: remoteMinutes,
-        }));
-      },
-      undefined,
-      employeeQueryScope
-    );
-
     return () => {
       listenerActive = false;
       if (flushTimer !== null) {
@@ -1626,15 +1475,7 @@ export default function App() {
         flushTimer = null;
       }
       pendingStateUpdaters = [];
-      unsubMedical();
       unsubNotifications();
-      unsubTasks();
-      unsubHandovers();
-      unsubReports();
-      unsubAttendances();
-      unsubDailyReports?.();
-      unsubPerformanceAlerts();
-      unsubAdminMinutes();
     };
   }, [
     activeUserId,
@@ -1642,6 +1483,7 @@ export default function App() {
     activeUser?.username,
     activeUser?.role,
     activeUserRolesKey,
+    isPreviewMode,
     markCloudSynced,
     pushToast,
   ]);
@@ -1670,6 +1512,7 @@ export default function App() {
       setCloudSyncStatus('syncing');
       let finalStatus: CloudSyncStatus = 'synced';
       try {
+        invalidateCollectionReadCache();
         const res = await syncLocalWithRemote(
           stateRef.current,
           activeUserId || undefined
@@ -2513,7 +2356,7 @@ export default function App() {
       : pendingDailyForSupervisorCount;
     const medicalCasesCount = (state.medicalCases || []).length;
     const pendingMyHandoversCount = (state.shiftHandovers || []).filter((h) =>
-      canConfirmHandoverReceipt(h, activeUser)
+      canConfirmHandoverReceipt(h, activeUser, state.shiftAttendances)
     ).length;
 
     const openFieldReportsCount = state.reports.filter(
@@ -3146,6 +2989,53 @@ export default function App() {
         }
         return result;
       })
+    );
+    if (
+      notifs.length > 0 &&
+      taskWriteResult.ok &&
+      !taskWriteResult.queuedOffline
+    ) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore(notifs, fallbackState, uid),
+        false
+      );
+    }
+    return taskWriteResult;
+  };
+
+  const syncReportPatchAndNotifications = async (
+    reportId: string,
+    patch: Partial<HseReport>,
+    notifs: HseNotification[],
+    fallbackState: HseState,
+    appendLogEntry?: ReportUpdateLogEntry
+  ): Promise<FirestoreWriteResult> => {
+    const uid = activeUser?.id;
+    const reportWriteResult = await trackCloudWrite(
+      patchReportInFirestore(reportId, patch, appendLogEntry)
+    );
+    if (
+      notifs.length > 0 &&
+      reportWriteResult.ok &&
+      !reportWriteResult.queuedOffline
+    ) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore(notifs, fallbackState, uid),
+        false
+      );
+    }
+    return reportWriteResult;
+  };
+
+  const syncTaskPatchAndNotifications = async (
+    taskId: string,
+    patch: Partial<HseTask>,
+    notifs: HseNotification[],
+    fallbackState: HseState
+  ): Promise<FirestoreWriteResult> => {
+    const uid = activeUser?.id;
+    const taskWriteResult = await trackCloudWrite(
+      patchTaskInFirestore(taskId, patch)
     );
     if (
       notifs.length > 0 &&
@@ -4034,7 +3924,16 @@ export default function App() {
         r.id === updatedReport.id ? updatedReport : r
       ),
     }));
-    syncReportAndNotifications(updatedReport, [], next);
+    void syncReportPatchAndNotifications(
+      updatedReport.id,
+      {
+        actionStatus: 'resolved',
+        notes: nextNotes,
+        updatedAt: nowIso,
+      },
+      [],
+      next
+    );
 
     pushToast(
       `تم إغلاق البلاغ (${updatedReport.id}) وتوثيق إتمام المعالجة بنجاح.`,
@@ -4467,7 +4366,13 @@ export default function App() {
       tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
     }));
 
-    const writeRes = await trackCloudWrite(updateTaskInFirestore(updatedTask));
+    const writeRes = await trackCloudWrite(
+      updateTaskInFirestore(taskId, {
+        startedAt: updatedTask.startedAt,
+        startedByIds: nextStartedIds,
+        updatedAt: nowIso,
+      })
+    );
     if (writeRes.ok) {
       pushToast(
         'تم بدء تنفيذ المهمة بنجاح — يمكنك الآن استكمال التنفيذ ثم الضغط على «إنجاز المهمة».',
@@ -4524,11 +4429,27 @@ export default function App() {
     const createdTasks: HseTask[] = [];
     const createdNotifications: HseNotification[] = [];
     const workingTasksForIdGen = [...existingTasksSnapshot];
+    const assignedFloorsCache = new Map<string, Set<string>>();
 
     for (const item of assignments) {
       if (existingAutoKeys.has(item.autoDistributionKey)) {
         continue;
       }
+      const shiftCacheKey = `${item.date}__${item.shift}`;
+      let assignedFloorsInShift = assignedFloorsCache.get(shiftCacheKey);
+      if (!assignedFloorsInShift) {
+        assignedFloorsInShift = getAlreadyAssignedFloorsInShift(
+          existingTasksSnapshot,
+          item.date,
+          item.shift
+        );
+        assignedFloorsCache.set(shiftCacheKey, assignedFloorsInShift);
+      }
+      const normFloor = String(item.floor || '').trim().toUpperCase();
+      if (normFloor && assignedFloorsInShift.has(normFloor)) {
+        continue;
+      }
+      if (normFloor) assignedFloorsInShift.add(normFloor);
       existingAutoKeys.add(item.autoDistributionKey);
 
       const officer = item.officer;
@@ -4657,8 +4578,24 @@ export default function App() {
     const workingTasksForIdGen = [...existingTasksSnapshot];
     const createdTasks: HseTask[] = [];
     const createdNotifications: HseNotification[] = [];
+    const assignedFloorsCache = new Map<string, Set<string>>();
 
     for (const item of payload.assignments) {
+      const shiftCacheKey = `${item.date}__${item.shift}`;
+      let assignedFloorsInShift = assignedFloorsCache.get(shiftCacheKey);
+      if (!assignedFloorsInShift) {
+        assignedFloorsInShift = getAlreadyAssignedFloorsInShift(
+          existingTasksSnapshot,
+          item.date,
+          item.shift
+        );
+        assignedFloorsCache.set(shiftCacheKey, assignedFloorsInShift);
+      }
+      const normFloor = String(item.floor || '').trim().toUpperCase();
+      if (normFloor && assignedFloorsInShift.has(normFloor)) {
+        continue;
+      }
+      if (normFloor) assignedFloorsInShift.add(normFloor);
       const officer = item.officer;
       const newTaskId = generateNextId('TSK', workingTasksForIdGen, 300);
       const newTask: HseTask = {
@@ -4735,6 +4672,14 @@ export default function App() {
         createdAt: nowIso,
       };
       createdNotifications.push(notif);
+    }
+
+    if (createdTasks.length === 0) {
+      pushToast(
+        'تم توزيع هذه الطوابق مسبقاً في نفس الوردية — لا توجد طوابق جديدة للتوزيع.',
+        'info'
+      );
+      return { createdCount: 0 };
     }
 
     const next = updateLocalState((prev) => ({
@@ -5184,7 +5129,51 @@ export default function App() {
       reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
       notifications: [...newNotifs, ...prev.notifications],
     }));
-    syncReportAndNotifications(updatedReport, newNotifs, next);
+    if (supervisorSignature && supervisorSignature.startsWith('data:image/')) {
+      void syncReportAndNotifications(updatedReport, newNotifs, next);
+    } else {
+      const reportPatch: Partial<HseReport> = isRoutineDirect
+        ? {
+            approvalTrack: 'routine',
+            status: 'approved',
+            createdByLoginId: employeeBadge,
+            supervisorNotes: cleanNote,
+            supervisorStamp: appliedSupervisorStamp,
+            reviewedById: activeUser.id,
+            reviewedByLoginId: supervisorBadge,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            supervisorApprovedAt: nowIso,
+            approvedAt: nowIso,
+            updatedAt: nowIso,
+            managerNotified: false,
+            managerNotifiedAt: '',
+            locked: true,
+          }
+        : {
+            approvalTrack: 'emergency_entrapment',
+            status: 'pending_manager',
+            createdByLoginId: employeeBadge,
+            supervisorNotes: cleanNote,
+            supervisorStamp: appliedSupervisorStamp,
+            reviewedById: activeUser.id,
+            reviewedByLoginId: supervisorBadge,
+            reviewedByName: activeUser.name,
+            reviewedAt: nowIso,
+            supervisorApprovedAt: nowIso,
+            updatedAt: nowIso,
+            managerNotified: true,
+            managerNotifiedAt: nowIso,
+            locked: false,
+          };
+      void syncReportPatchAndNotifications(
+        reportId,
+        reportPatch,
+        newNotifs,
+        next,
+        supervisorLogEntry
+      );
+    }
 
     pushToast(
       state.lang === 'ar'
@@ -5258,7 +5247,19 @@ export default function App() {
       reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
       notifications: [newNotif, ...prev.notifications],
     }));
-    syncReportAndNotifications(updatedReport, [newNotif], next);
+    void syncReportPatchAndNotifications(
+      reportId,
+      {
+        status: 'open',
+        supervisorNotes: cleanNote,
+        reviewedByName: activeUser.name,
+        reviewedAt: nowIso,
+        updatedAt: nowIso,
+        managerNotified: false,
+      },
+      [newNotif],
+      next
+    );
 
     pushToast(
       state.lang === 'ar'
@@ -5383,8 +5384,36 @@ export default function App() {
       tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
       notifications: [...confirmNotifs, ...prev.notifications],
     }));
-    const writeRes = await syncTaskAndNotifications(
-      updatedTask,
+    const taskConfirmPatch: Partial<HseTask> = isManagerFinalApproval
+      ? {
+          status: 'approved',
+          reviewedById: updatedTask.reviewedById,
+          reviewedByLoginId: updatedTask.reviewedByLoginId,
+          reviewedByName: updatedTask.reviewedByName,
+          reviewedAt: updatedTask.reviewedAt,
+          approvedAt: nowIso,
+          managerNotes: cleanNote,
+          managerApprovedBy: updatedTask.managerApprovedBy,
+          managerApprovedAt: nowIso,
+          managerStamp: updatedTask.managerStamp,
+          locked: true,
+          updatedAt: nowIso,
+        }
+      : {
+          status: 'approved',
+          supervisorNotes: cleanNote,
+          reviewedById: activeUser.id,
+          reviewedByLoginId: actorBadge,
+          reviewedByName: activeUser.name,
+          reviewedAt: nowIso,
+          approvedAt: nowIso,
+          supervisorStamp: updatedTask.supervisorStamp,
+          locked: true,
+          updatedAt: nowIso,
+        };
+    const writeRes = await syncTaskPatchAndNotifications(
+      taskId,
+      taskConfirmPatch,
       confirmNotifs,
       next
     );
@@ -5528,8 +5557,16 @@ export default function App() {
       tasks: prev.tasks.map((tk) => (tk.id === taskId ? updatedTask : tk)),
       notifications: [...returnNotifs, ...prev.notifications],
     }));
-    const writeRes = await syncTaskAndNotifications(
-      updatedTask,
+    const writeRes = await syncTaskPatchAndNotifications(
+      taskId,
+      {
+        status: 'open',
+        assigneeConfirmations: updatedTask.assigneeConfirmations,
+        completionNotes: updatedTask.completionNotes,
+        supervisorNotes: cleanNote,
+        reviewedByName: activeUser.name,
+        updatedAt: nowIso,
+      },
       returnNotifs,
       next
     );
@@ -5879,7 +5916,29 @@ export default function App() {
       reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
       notifications: [...newNotifs, ...prev.notifications],
     }));
-    syncReportAndNotifications(updatedReport, newNotifs, next);
+    if (signatureDataUrl && signatureDataUrl.startsWith('data:image/')) {
+      void syncReportAndNotifications(updatedReport, newNotifs, next);
+    } else {
+      void syncReportPatchAndNotifications(
+        reportId,
+        {
+          status: 'approved',
+          approvedAt: nowIso,
+          managerNotes: cleanNotes,
+          managerStamp: appliedManagerStamp,
+          managerApprovedBy: officialManagerLabel,
+          managerApprovedAt: nowIso,
+          locked: true,
+          updatedAt: nowIso,
+          ...(updatedReport.investigationData
+            ? { investigationData: updatedReport.investigationData }
+            : {}),
+        },
+        newNotifs,
+        next,
+        managerLogEntry
+      );
+    }
 
     pushToast(
       state.lang === 'ar'
@@ -6286,7 +6345,18 @@ export default function App() {
       reports: prev.reports.map((r) => (r.id === reportId ? updatedReport : r)),
       notifications: [newNotif, ...prev.notifications],
     }));
-    syncReportAndNotifications(updatedReport, [newNotif], next);
+    void syncReportPatchAndNotifications(
+      reportId,
+      {
+        status: 'pending_supervisor',
+        managerNotified: false,
+        managerNotes: cleanNotes,
+        locked: false,
+        updatedAt: nowIso,
+      },
+      [newNotif],
+      next
+    );
 
     pushToast(
       state.lang === 'ar'
@@ -7341,35 +7411,408 @@ export default function App() {
     });
   };
 
-  // On-demand fallback hydration of /admin_minutes if not already loaded on login
+  // Route-driven lazy loader (one-time getDocs with 60s TTL cache).
+  // Prevents eagerly fetching secondary collections (medical_cases, admin_minutes,
+  // performance_alerts, shift_handovers, supervisor_daily_reports, shift_attendances) on startup.
   useEffect(() => {
-    if (
-      !activeUser ||
-      (effectiveRoute !== 'dashboard' &&
-        effectiveRoute !== 'admin_minutes' &&
-        effectiveRoute !== 'employee_performance' &&
-        !profileModalOpen)
-    ) {
-      return;
+    if (!activeUser) return;
+    let cancelled = false;
+    const isIsolated = isIsolatedEmployeeRole(activeUser);
+    const scope = isIsolated ? { user: activeUser } : undefined;
+
+    const mergePendingLocal = <
+      T extends { id: string; updatedAt?: string; createdAt?: string; submittedAt?: string }
+    >(
+      collectionName: string,
+      remoteList: T[],
+      prevList: T[]
+    ): T[] => {
+      const pendingIds = getPendingLocalWriteDocIds(collectionName);
+      if (pendingIds.size === 0 || prevList.length === 0) {
+        return remoteList;
+      }
+      const byId = new Map<string, T>();
+      for (const item of remoteList) byId.set(item.id, item);
+      const getItemMs = (item: T): number => {
+        const raw = item.updatedAt || item.submittedAt || item.createdAt || '';
+        const ms = Date.parse(raw);
+        return Number.isFinite(ms) ? ms : 0;
+      };
+      for (const localItem of prevList) {
+        if (!pendingIds.has(localItem.id)) continue;
+        const remoteItem = byId.get(localItem.id);
+        if (!remoteItem || getItemMs(localItem) > getItemMs(remoteItem)) {
+          byId.set(localItem.id, localItem);
+        }
+      }
+      return Array.from(byId.values()).sort(
+        (a, b) => getItemMs(b) - getItemMs(a)
+      );
+    };
+
+    const dedupeAttendances = (
+      remoteAttendances: ShiftAttendanceRecord[],
+      prevAttendances: ShiftAttendanceRecord[]
+    ): ShiftAttendanceRecord[] => {
+      const mergedAttendances = mergePendingLocal(
+        'shift_attendances',
+        remoteAttendances,
+        prevAttendances
+      );
+      const byDateShift = new Map<string, ShiftAttendanceRecord>();
+      for (const rec of mergedAttendances) {
+        const key = `${rec.date}__${rec.shift}`;
+        const existing = byDateShift.get(key);
+        if (!existing) {
+          byDateShift.set(key, rec);
+          continue;
+        }
+        const recMs = Date.parse(rec.updatedAt || rec.submittedAt || '') || 0;
+        const existingMs =
+          Date.parse(existing.updatedAt || existing.submittedAt || '') || 0;
+        const canonicalId = buildShiftAttendanceDocId(rec.date, rec.shift);
+        if (
+          recMs > existingMs ||
+          (recMs === existingMs && rec.id === canonicalId)
+        ) {
+          byDateShift.set(key, rec);
+        }
+      }
+      const SHIFT_RANK: Record<ShiftType, number> = {
+        night: 3,
+        evening: 2,
+        morning: 1,
+      };
+      return Array.from(byDateShift.values()).sort((a, b) => {
+        const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+        if (dateCmp !== 0) return dateCmp;
+        return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
+      });
+    };
+
+    const needed = new Set<string>();
+    switch (effectiveRoute) {
+      case 'dashboard':
+        needed.add('reports');
+        needed.add('tasks');
+        break;
+      case 'reports':
+      case 'reports_archive':
+      case 'inspections':
+      case 'elevator_reports':
+      case 'incident_investigation':
+      case 'oversight':
+        needed.add('reports');
+        break;
+      case 'tasks':
+      case 'floors':
+        needed.add('tasks');
+        needed.add('reports');
+        if (effectiveRoute === 'tasks' && !isIsolated) {
+          needed.add('shift_attendances');
+        }
+        break;
+      case 'medical_cases':
+        needed.add('medical_cases');
+        break;
+      case 'admin_minutes':
+        needed.add('admin_minutes');
+        break;
+      case 'shift_attendance':
+        needed.add('shift_attendances');
+        break;
+      case 'shift_handover':
+        needed.add('shift_handovers');
+        needed.add('reports');
+        needed.add('shift_attendances');
+        needed.add('medical_cases');
+        break;
+      case 'supervisor_daily_report':
+        needed.add('supervisor_daily_reports');
+        needed.add('reports');
+        needed.add('tasks');
+        needed.add('shift_attendances');
+        needed.add('shift_handovers');
+        needed.add('medical_cases');
+        break;
+      case 'supervisor_review':
+      case 'final_reports':
+        needed.add('reports');
+        needed.add('tasks');
+        if (!isIsolated) {
+          needed.add('supervisor_daily_reports');
+        }
+        break;
+      case 'kpi':
+        needed.add('reports');
+        needed.add('tasks');
+        needed.add('medical_cases');
+        if (!isIsolated) {
+          needed.add('supervisor_daily_reports');
+          needed.add('shift_attendances');
+        }
+        break;
+      case 'employee_performance':
+        needed.add('reports');
+        needed.add('tasks');
+        needed.add('shift_attendances');
+        needed.add('shift_handovers');
+        if (!isIsolated) {
+          needed.add('supervisor_daily_reports');
+        }
+        needed.add('performance_alerts');
+        needed.add('admin_minutes');
+        break;
+      default:
+        break;
     }
-    if (loadedOperationalCollectionsRef.current.has('admin_minutes')) return;
-    loadedOperationalCollectionsRef.current.add('admin_minutes');
-    const scope = isIsolatedEmployeeRole(activeUser)
-      ? { user: activeUser }
-      : undefined;
-    loadAdminMinutesFromFirestore(scope)
-      .then((minutes) => {
-        if (minutes.length > 0) {
+
+    if (profileModalOpen) {
+      needed.add('admin_minutes');
+    }
+    if (notificationsOpen) {
+      needed.add('performance_alerts');
+    }
+
+    const includePendingQueues =
+      !isIsolated &&
+      (effectiveRoute === 'dashboard' ||
+        effectiveRoute === 'supervisor_review' ||
+        effectiveRoute === 'final_reports');
+
+    const tasksToRun: Promise<void>[] = [];
+
+    if (needed.has('reports')) {
+      tasksToRun.push(
+        loadReportsFromFirestore(scope, {
+          includePendingQueue: includePendingQueues,
+        }).then((remoteReports) => {
+          if (cancelled) return;
           updateLocalState((prev) => ({
             ...prev,
-            adminMinutes: minutes,
+            reports: mergePendingLocal('reports', remoteReports, prev.reports || []),
           }));
+          loadedOperationalCollectionsRef.current.add('reports');
+        })
+      );
+    }
+
+    if (needed.has('tasks')) {
+      tasksToRun.push(
+        loadTasksFromFirestore(scope, {
+          includePendingQueue: includePendingQueues,
+        }).then((remoteTasks) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            tasks: mergePendingLocal('tasks', remoteTasks, prev.tasks || []),
+          }));
+        })
+      );
+    }
+
+    if (needed.has('medical_cases')) {
+      tasksToRun.push(
+        loadMedicalCasesFromFirestore(scope).then((remoteCases) => {
+          if (cancelled) return;
+          remoteCases.forEach((c) => knownMedicalCaseIdsRef.current.add(c.id));
+          medicalSnapshotReadyRef.current = true;
+          updateLocalState((prev) => ({
+            ...prev,
+            medicalCases: mergePendingLocal(
+              'medical_cases',
+              remoteCases,
+              prev.medicalCases || []
+            ),
+          }));
+          loadedOperationalCollectionsRef.current.add('medical');
+        })
+      );
+    }
+
+    if (needed.has('shift_attendances')) {
+      tasksToRun.push(
+        loadShiftAttendancesFromFirestore().then((remoteAttendances) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            shiftAttendances: dedupeAttendances(
+              remoteAttendances,
+              prev.shiftAttendances || []
+            ),
+          }));
+          loadedOperationalCollectionsRef.current.add('attendances');
+        })
+      );
+    }
+
+    if (needed.has('shift_handovers')) {
+      tasksToRun.push(
+        loadShiftHandoversFromFirestore(scope).then((remoteHandovers) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            shiftHandovers: mergePendingLocal(
+              'shift_handovers',
+              remoteHandovers,
+              prev.shiftHandovers || []
+            ),
+          }));
+          loadedOperationalCollectionsRef.current.add('handovers');
+        })
+      );
+    }
+
+    if (needed.has('supervisor_daily_reports') && !isIsolated) {
+      tasksToRun.push(
+        loadSupervisorDailyReportsFromFirestore().then((remoteDaily) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            supervisorDailyReports: mergePendingLocal(
+              'supervisor_daily_reports',
+              remoteDaily,
+              prev.supervisorDailyReports || []
+            ),
+          }));
+          loadedOperationalCollectionsRef.current.add('dailyReports');
+        })
+      );
+    }
+
+    if (needed.has('performance_alerts')) {
+      tasksToRun.push(
+        loadPerformanceAlertsFromFirestore(scope).then((remoteAlerts) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            performanceAlerts: remoteAlerts,
+          }));
+        })
+      );
+    }
+
+    if (needed.has('admin_minutes')) {
+      tasksToRun.push(
+        loadAdminMinutesFromFirestore(scope).then((remoteMinutes) => {
+          if (cancelled) return;
+          updateLocalState((prev) => ({
+            ...prev,
+            adminMinutes: remoteMinutes,
+          }));
+          loadedOperationalCollectionsRef.current.add('admin_minutes');
+        })
+      );
+    }
+
+    if (tasksToRun.length > 0) {
+      void Promise.allSettled(tasksToRun).then(() => {
+        if (cancelled) return;
+        markCloudSynced();
+        if (
+          effectiveRoute === 'supervisor_daily_report' &&
+          loadedOperationalCollectionsRef.current.size >= 5
+        ) {
+          setIsDailyAutoCompileReady(true);
         }
-      })
-      .catch(() => {
-        loadedOperationalCollectionsRef.current.delete('admin_minutes');
       });
-  }, [activeUser, effectiveRoute, profileModalOpen, updateLocalState]);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeUserId,
+    activeUser?.role,
+    activeUserRolesKey,
+    effectiveRoute,
+    profileModalOpen,
+    notificationsOpen,
+    markCloudSynced,
+    updateLocalState,
+  ]);
+
+  // Real-time onSnapshot ONLY for the currently viewed pending queue (deduplicated & cleanly unsubscribed).
+  useEffect(() => {
+    if (!activeUser || !activeUserId) return;
+    const isIsolated = isIsolatedEmployeeRole(activeUser);
+    const scope = isIsolated ? { user: activeUser } : undefined;
+    const unsubs: Array<() => void> = [];
+
+    if (
+      !isIsolated &&
+      (effectiveRoute === 'supervisor_review' || effectiveRoute === 'final_reports')
+    ) {
+      unsubs.push(
+        subscribeToPendingReportsQueue((pendingReports) => {
+          updateLocalState((prev) => {
+            const byId = new Map<string, HseReport>();
+            for (const r of prev.reports || []) byId.set(r.id, r);
+            for (const r of pendingReports) byId.set(r.id, r);
+            const merged = Array.from(byId.values()).sort(
+              (a, b) =>
+                (Date.parse(b.createdAt || '') || 0) -
+                (Date.parse(a.createdAt || '') || 0)
+            );
+            return { ...prev, reports: merged };
+          });
+        })
+      );
+      unsubs.push(
+        subscribeToPendingTasksQueue((pendingTasks) => {
+          updateLocalState((prev) => {
+            const byId = new Map<string, HseTask>();
+            for (const tk of prev.tasks || []) byId.set(tk.id, tk);
+            for (const tk of pendingTasks) byId.set(tk.id, tk);
+            const merged = Array.from(byId.values()).sort(
+              (a, b) =>
+                (Date.parse(b.createdAt || '') || 0) -
+                (Date.parse(a.createdAt || '') || 0)
+            );
+            return { ...prev, tasks: merged };
+          });
+        })
+      );
+    } else if (effectiveRoute === 'tasks') {
+      if (isIsolated) {
+        unsubs.push(
+          subscribeToTasks(
+            (remoteTasks) => {
+              updateLocalState((prev) => ({ ...prev, tasks: remoteTasks }));
+            },
+            undefined,
+            scope
+          )
+        );
+      } else {
+        unsubs.push(
+          subscribeToPendingTasksQueue((pendingTasks) => {
+            updateLocalState((prev) => {
+              const byId = new Map<string, HseTask>();
+              for (const tk of prev.tasks || []) byId.set(tk.id, tk);
+              for (const tk of pendingTasks) byId.set(tk.id, tk);
+              const merged = Array.from(byId.values()).sort(
+                (a, b) =>
+                  (Date.parse(b.createdAt || '') || 0) -
+                  (Date.parse(a.createdAt || '') || 0)
+              );
+              return { ...prev, tasks: merged };
+            });
+          })
+        );
+      }
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [
+    activeUserId,
+    activeUser?.role,
+    activeUserRolesKey,
+    effectiveRoute,
+    updateLocalState,
+  ]);
 
   const attendanceLoaded = Boolean(
     loggedInUser && attendanceLoadedForUserId === loggedInUser.id
@@ -7933,21 +8376,32 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const recordWithTimestamp: ShiftHandoverRecord = {
       ...record,
+      shiftKey: record.shiftKey || buildShiftTeamKey(record.date, record.shift),
       createdAt: record.createdAt || nowIso,
       updatedAt: nowIso,
     };
 
     const handoverReceiverRecipients = buildTargetedRecipientIds(
       stateRef.current.users,
-      [record.receiverId, record.receiverUserId]
+      [
+        record.receiverId,
+        record.receiverUserId,
+        ...(record.receivingShiftRosterIds || []),
+      ]
     );
 
     const receiverNotif: HseNotification = {
       id: `NTF-HND-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       targetUserId: record.receiverId,
-      targetUserIds: [record.receiverId, record.receiverUserId].filter(
-        Boolean
-      ) as string[],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            record.receiverId,
+            record.receiverUserId,
+            ...(record.receivingShiftRosterIds || []),
+          ].filter(Boolean) as string[]
+        )
+      ),
       recipientIds: handoverReceiverRecipients,
       isGlobalEmergency: false,
       targetRoute: 'shift_handover',
@@ -7994,14 +8448,31 @@ export default function App() {
     const existing = (stateRef.current.shiftHandovers || []).find(
       (h) => h.id === handoverId
     );
-    if (!existing || !canConfirmHandoverReceipt(existing, activeUser)) {
+    if (
+      !existing ||
+      !canConfirmHandoverReceipt(
+        existing,
+        activeUser,
+        stateRef.current.shiftAttendances
+      )
+    ) {
       return;
     }
 
     const nowIso = new Date().toISOString();
+    const isDesignatedReceiver = isHandoverReceiver(existing, activeUser);
+    const confirmerDisplayName = activeUser.name || existing.receiverName;
     const confirmedRecord: ShiftHandoverRecord = {
       ...existing,
+      shiftKey:
+        existing.shiftKey || buildShiftTeamKey(existing.date, existing.shift),
       status: 'confirmed',
+      confirmedById: isDesignatedReceiver
+        ? existing.confirmedById
+        : activeUser.loginId || activeUser.id,
+      confirmedByName: isDesignatedReceiver
+        ? existing.confirmedByName
+        : activeUser.name,
       receiverSignature: receiverSignature || existing.receiverSignature,
       receiverConfirmedAt: nowIso,
       updatedAt: nowIso,
@@ -8009,22 +8480,32 @@ export default function App() {
 
     const handoverSenderRecipients = buildTargetedRecipientIds(
       stateRef.current.users,
-      [existing.senderId, existing.senderUserId]
+      [
+        existing.senderId,
+        existing.senderUserId,
+        ...(existing.shiftRosterIds || []),
+      ]
     );
 
     const senderNotif: HseNotification = {
       id: `NTF-HND-OK-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       targetUserId: existing.senderId,
-      targetUserIds: [existing.senderId, existing.senderUserId].filter(
-        Boolean
-      ) as string[],
+      targetUserIds: Array.from(
+        new Set(
+          [
+            existing.senderId,
+            existing.senderUserId,
+            ...(existing.shiftRosterIds || []),
+          ].filter(Boolean) as string[]
+        )
+      ),
       recipientIds: handoverSenderRecipients,
       isGlobalEmergency: false,
       targetRoute: 'shift_handover',
       titleAr: `تم تأكيد استلام العهدة واعتماد التقرير: ${existing.id}`,
       titleEn: `Handover Confirmed & Approved: ${existing.id}`,
-      bodyAr: `قام ${existing.receiverName} بتأكيد استلام العهدة والوردية (${existing.id}). يمكنك الآن مشاركة بطاقة بولمان عبر واتساب.`,
-      bodyEn: `${existing.receiverName} confirmed receipt of Handover (${existing.id}). Official Pullman PNG WhatsApp sharing is now unlocked.`,
+      bodyAr: `قام ${confirmerDisplayName} بتأكيد استلام العهدة والوردية (${existing.id}). يمكنك الآن مشاركة بطاقة بولمان عبر واتساب.`,
+      bodyEn: `${confirmerDisplayName} confirmed receipt of Handover (${existing.id}). Official Pullman PNG WhatsApp sharing is now unlocked.`,
       read: false,
       createdAt: nowIso,
     };
@@ -8320,13 +8801,28 @@ export default function App() {
       notifications: [managerNotif, ...prev.notifications],
     }));
 
-    void trackCloudWrite(
-      saveSupervisorDailyReportToFirestore(
-        updatedReport,
-        next,
-        activeUser.id
-      ).then(({ result }) => result)
-    ).then((writeRes) => {
+    const confirmDailyWritePromise =
+      supervisorSignature && supervisorSignature.startsWith('data:image/')
+        ? saveSupervisorDailyReportToFirestore(
+            updatedReport,
+            next,
+            activeUser.id
+          ).then(({ result }) => result)
+        : patchSupervisorDailyReportInFirestore(reportId, {
+            status: updatedReport.status,
+            supervisorApproved: true,
+            supervisorTimestamp: nowIso,
+            supervisorName: updatedReport.supervisorName,
+            supervisorReviewedById: activeUser.id,
+            supervisorReviewedByName: activeUser.name,
+            supervisorReviewedAt: nowIso,
+            supervisorReviewNotes: updatedReport.supervisorReviewNotes,
+            supervisorStamp: appliedSupervisorStamp,
+            locked: false,
+            updatedAt: nowIso,
+          });
+
+    void trackCloudWrite(confirmDailyWritePromise).then((writeRes) => {
       if (writeRes.ok && !writeRes.queuedOffline) {
         void trackCloudWrite(
           saveNotificationsToFirestore([managerNotif], next, activeUser.id),
@@ -8419,11 +8915,13 @@ export default function App() {
     }));
 
     void trackCloudWrite(
-      saveSupervisorDailyReportToFirestore(
-        updatedReport,
-        next,
-        activeUser.id
-      ).then(({ result }) => result)
+      patchSupervisorDailyReportInFirestore(reportId, {
+        status: 'returned',
+        returnedByName: activeUser.name,
+        returnedAt: nowIso,
+        returnNotes: cleanReason,
+        updatedAt: nowIso,
+      })
     ).then((writeRes) => {
       if (writeRes.ok && !writeRes.queuedOffline) {
         void trackCloudWrite(
@@ -8559,11 +9057,29 @@ export default function App() {
       notifications: [approvalNotif, ...prev.notifications],
     }));
 
-    void trackCloudWrite(
-      saveSupervisorDailyReportToFirestore(updatedReport, next, activeUser.id).then(
-        ({ result }) => result
-      )
-    ).then((writeRes) => {
+    const approveDailyWritePromise =
+      managerSignature && managerSignature.startsWith('data:image/')
+        ? saveSupervisorDailyReportToFirestore(
+            updatedReport,
+            next,
+            activeUser.id
+          ).then(({ result }) => result)
+        : patchSupervisorDailyReportInFirestore(
+            reportId,
+            {
+              status: 'approved',
+              managerApprovedBy: officialManagerLabel,
+              managerApprovedById: activeUser.id,
+              managerApprovedAt: nowIso,
+              locked: true,
+              managerNotes: cleanManagerNotes,
+              managerStamp: appliedManagerStamp,
+              updatedAt: nowIso,
+            },
+            dailyLogEntry
+          );
+
+    void trackCloudWrite(approveDailyWritePromise).then((writeRes) => {
       if (writeRes.ok && !writeRes.queuedOffline) {
         void trackCloudWrite(
           saveNotificationsToFirestore([approvalNotif], next, activeUser.id),
@@ -8630,9 +9146,11 @@ export default function App() {
             ),
           }));
           void trackCloudWrite(
-            saveSupervisorDailyReportToFirestore(routed, next, activeUser.id).then(
-              ({ result }) => result
-            ),
+            patchSupervisorDailyReportInFirestore(routed.id, {
+              status: 'pending_manager',
+              autoRoutedAt: routed.autoRoutedAt,
+              updatedAt: nowIso,
+            }),
             false
           );
           return routed;
@@ -9750,9 +10268,12 @@ export default function App() {
     try {
       let res: FirestoreWriteResult;
       switch (updatedTarget.kind) {
-        case 'report':
+        case 'report': {
+          const prevReport = stateRef.current.reports.find(
+            (r) => r.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateReportInFirestore(updatedTarget.record),
+            updateReportInFirestore(updatedTarget.record, undefined, prevReport),
             false
           );
           if (res.ok) {
@@ -9764,9 +10285,13 @@ export default function App() {
             }));
           }
           break;
-        case 'task':
+        }
+        case 'task': {
+          const prevTask = stateRef.current.tasks.find(
+            (tk) => tk.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateTaskInFirestore(updatedTarget.record),
+            updateTaskInFirestore(updatedTarget.record, undefined, prevTask),
             false
           );
           if (res.ok) {
@@ -9778,9 +10303,13 @@ export default function App() {
             }));
           }
           break;
-        case 'medical_case':
+        }
+        case 'medical_case': {
+          const prevCase = (stateRef.current.medicalCases || []).find(
+            (mc) => mc.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateMedicalCaseInFirestore(updatedTarget.record),
+            updateMedicalCaseInFirestore(updatedTarget.record, undefined, prevCase),
             false
           );
           if (res.ok) {
@@ -9818,9 +10347,17 @@ export default function App() {
             );
           }
           break;
-        case 'shift_handover':
+        }
+        case 'shift_handover': {
+          const prevHandover = (stateRef.current.shiftHandovers || []).find(
+            (h) => h.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateShiftHandoverInFirestore(updatedTarget.record),
+            updateShiftHandoverInFirestore(
+              updatedTarget.record,
+              undefined,
+              prevHandover
+            ),
             false
           );
           if (res.ok) {
@@ -9832,9 +10369,13 @@ export default function App() {
             }));
           }
           break;
-        case 'shift_attendance':
+        }
+        case 'shift_attendance': {
+          const prevAttendance = (stateRef.current.shiftAttendances || []).find(
+            (a) => a.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateShiftAttendanceInFirestore(updatedTarget.record),
+            updateShiftAttendanceInFirestore(updatedTarget.record, prevAttendance),
             false
           );
           if (res.ok) {
@@ -9846,9 +10387,17 @@ export default function App() {
             }));
           }
           break;
-        case 'daily_report':
+        }
+        case 'daily_report': {
+          const prevDaily = (stateRef.current.supervisorDailyReports || []).find(
+            (dr) => dr.id === updatedTarget.record.id
+          );
           res = await trackCloudWrite(
-            updateSupervisorDailyReportInFirestore(updatedTarget.record),
+            updateSupervisorDailyReportInFirestore(
+              updatedTarget.record,
+              undefined,
+              prevDaily
+            ),
             false
           );
           if (res.ok) {
@@ -9861,6 +10410,7 @@ export default function App() {
             }));
           }
           break;
+        }
       }
 
       if (!res.ok) {

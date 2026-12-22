@@ -345,6 +345,9 @@ export function calculateShiftHandoverStats(params: {
     };
   }
 
+  const normStaffToken = (val?: string): string =>
+    String(val || '').trim().toLowerCase();
+
   // 1. جلب الموظفين المباشرين ("حاضر آلي" + "حاضر يدوي" + "بديل") في تحضير نفس التاريخ والوردية فقط (مع دمج التكرار واستبعاد الدعم 0000)
   const matchingAttendances = attendanceRecords.filter(
     (rec) => rec.date === date && rec.shiftType === shiftType
@@ -353,7 +356,7 @@ export function calculateShiftHandoverStats(params: {
   const dedupedEntryMap = new Map<string, AttendanceEntry>();
   for (const rec of matchingAttendances) {
     for (const entry of rec.entries || []) {
-      const cleanId = String(entry.employeeId || '').trim().toLowerCase();
+      const cleanId = normStaffToken(entry.employeeId);
       if (
         !cleanId ||
         cleanId === '0000' ||
@@ -398,7 +401,12 @@ export function calculateShiftHandoverStats(params: {
     })
   ).length;
   const presentStaffIds = presentEntries.map((e) => e.employeeId);
-  const presentStaffSet = new Set<string>(presentStaffIds);
+  const presentStaffSet = new Set<string>();
+  for (const entry of presentEntries) {
+    const rawId = normStaffToken(entry.employeeId);
+    if (rawId) presentStaffSet.add(rawId);
+    if (entry.employeeId) presentStaffSet.add(entry.employeeId);
+  }
 
   // Collect staff strictly belonging to OTHER shifts (either on-duty in another shift today
   // or assigned to another primary shift and NOT marked on-duty in this shift)
@@ -406,19 +414,29 @@ export function calculateShiftHandoverStats(params: {
   for (const rec of attendanceRecords) {
     if (rec.date !== date || rec.shiftType === shiftType) continue;
     for (const ent of rec.entries || []) {
+      const tok = normStaffToken(ent.employeeId);
       if (
         isOnDutyAttendanceEntry({
           status: ent.status,
           verificationMethod: ent.verificationMethod,
         }) &&
-        !presentStaffSet.has(ent.employeeId)
+        tok &&
+        !presentStaffSet.has(tok)
       ) {
+        otherShiftOnlyStaff.add(tok);
         otherShiftOnlyStaff.add(ent.employeeId);
       }
     }
   }
   for (const [empId, assignedShift] of Object.entries(assignedShiftByEmployeeId)) {
-    if (assignedShift && assignedShift !== shiftType && !presentStaffSet.has(empId)) {
+    const tok = normStaffToken(empId);
+    if (
+      assignedShift &&
+      assignedShift !== shiftType &&
+      tok &&
+      !presentStaffSet.has(tok)
+    ) {
+      otherShiftOnlyStaff.add(tok);
       otherShiftOnlyStaff.add(empId);
     }
   }
@@ -433,11 +451,12 @@ export function calculateShiftHandoverStats(params: {
   // 2. حصر الحالات الإسعافية وفق كشف الموظفين المتواجدين في الوردية + النطاق الزمني الدقيق للوردية (Asia/Riyadh)
   const shiftMedicalCases = medicalCases.filter((mc) => {
     const inExactWindow = isMedicalCaseInShiftWindow(mc, shiftType, bounds);
-    if (mc.handledById && presentStaffSet.has(mc.handledById)) {
+    const handlerTok = normStaffToken(mc.handledById);
+    if (handlerTok && presentStaffSet.has(handlerTok)) {
       if (inExactWindow) return true;
       return isIsoTimestampInShiftWindow(mc.createdAt, extendedBounds);
     }
-    if (mc.handledById && otherShiftOnlyStaff.has(mc.handledById)) {
+    if (handlerTok && otherShiftOnlyStaff.has(handlerTok)) {
       return false;
     }
     return inExactWindow;
@@ -457,11 +476,12 @@ export function calculateShiftHandoverStats(params: {
   // 3. حصر الجولات التفتيشية المنفذة وفق كشف الموظفين المتواجدين في الوردية + النطاق الزمني للوردية (Asia/Riyadh)
   const shiftInspections = inspections.filter((insp) => {
     const inExactWindow = isInspectionInShiftWindow(insp, bounds);
-    if (insp.createdById && presentStaffSet.has(insp.createdById)) {
+    const creatorTok = normStaffToken(insp.createdById);
+    if (creatorTok && presentStaffSet.has(creatorTok)) {
       if (inExactWindow) return true;
       return isInspectionInShiftWindow(insp, extendedBounds);
     }
-    if (insp.createdById && otherShiftOnlyStaff.has(insp.createdById)) {
+    if (creatorTok && otherShiftOnlyStaff.has(creatorTok)) {
       return false;
     }
     return inExactWindow;
@@ -727,7 +747,11 @@ export function buildShiftFollowUpNotesFromReports(
   reports: HseReport[],
   dateIso: string,
   shiftType: ShiftType,
-  isFutureShift: boolean
+  isFutureShift: boolean,
+  teamFilter?: {
+    presentStaffTokens?: Set<string>;
+    otherShiftOnlyTokens?: Set<string>;
+  }
 ): { count: number; lines: string[]; text: string } {
   if (isFutureShift) {
     return { count: 0, lines: [], text: '' };
@@ -736,12 +760,37 @@ export function buildShiftFollowUpNotesFromReports(
   if (!bounds) {
     return { count: 0, lines: [], text: '' };
   }
+  const extendedBounds: ShiftWindowBounds = {
+    ...bounds,
+    startUtcMs: bounds.startUtcMs - 90 * 60 * 1000,
+    endUtcMs: bounds.endUtcMs + 90 * 60 * 1000,
+  };
+  const presentTokens = teamFilter?.presentStaffTokens;
+  const otherShiftTokens = teamFilter?.otherShiftOnlyTokens;
 
   const matching = (reports || [])
-    .filter(
-      (r) =>
-        isReportInShiftWindow(r, bounds) && isMaintenanceOrOpenFollowUpReport(r)
-    )
+    .filter((r) => {
+      if (!isMaintenanceOrOpenFollowUpReport(r)) return false;
+      const inExactWindow = isReportInShiftWindow(r, bounds);
+      const creatorTokens = [r.createdById, r.createdByLoginId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean);
+      if (
+        presentTokens &&
+        presentTokens.size > 0 &&
+        creatorTokens.some((tok) => presentTokens.has(tok))
+      ) {
+        return inExactWindow || isReportInShiftWindow(r, extendedBounds);
+      }
+      if (
+        otherShiftTokens &&
+        otherShiftTokens.size > 0 &&
+        creatorTokens.some((tok) => otherShiftTokens.has(tok))
+      ) {
+        return false;
+      }
+      return inExactWindow;
+    })
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
 
   if (matching.length === 0) {
@@ -828,23 +877,63 @@ export function computeShiftHandoverStatsFromAppState(params: {
     }
   }
 
-  const attendanceRecords: ShiftAttendanceRecord[] = shiftAttendances.map(
-    (rec) => ({
+  // Canonicalize employee IDs across userId / loginId / username so team reports and cases
+  // always resolve to their shift roster regardless of which ID format was saved or who created the sheet.
+  const canonicalUserIdByToken = new Map<string, string>();
+  const allTokensByCanonicalId = new Map<string, string[]>();
+  for (const u of users) {
+    const canonical = String(u.id || u.loginId || '').trim();
+    if (!canonical) continue;
+    const tokens = Array.from(
+      new Set(
+        [u.id, u.loginId, u.username]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    allTokensByCanonicalId.set(canonical.toLowerCase(), tokens);
+    for (const tok of tokens) {
+      canonicalUserIdByToken.set(tok, canonical);
+    }
+  }
+  const resolveCanonicalEmpId = (rawId?: string, altId?: string): string => {
+    const t1 = String(rawId || '').trim().toLowerCase();
+    if (t1 && canonicalUserIdByToken.has(t1)) {
+      return canonicalUserIdByToken.get(t1)!;
+    }
+    const t2 = String(altId || '').trim().toLowerCase();
+    if (t2 && canonicalUserIdByToken.has(t2)) {
+      return canonicalUserIdByToken.get(t2)!;
+    }
+    return String(rawId || altId || '').trim();
+  };
+
+  const normalizedDateKey = extractMakkahDateKey(date);
+  const attendanceRecords: ShiftAttendanceRecord[] = [...shiftAttendances]
+    .sort((a, b) => {
+      const tsA = Date.parse(a.updatedAt || a.submittedAt || '') || 0;
+      const tsB = Date.parse(b.updatedAt || b.submittedAt || '') || 0;
+      return tsA - tsB;
+    })
+    .map((rec) => ({
       id: rec.id,
       date: extractMakkahDateKey(rec.date),
       shiftType: rec.shift,
       entries: (rec.entries || [])
-        .filter((ent) => !excludedUserIds.has(ent.userId))
+        .filter(
+          (ent) =>
+            !excludedUserIds.has(ent.userId) &&
+            !(ent.loginId && excludedUserIds.has(ent.loginId))
+        )
         .map((ent) => ({
-          employeeId: ent.userId,
+          employeeId: resolveCanonicalEmpId(ent.userId, ent.loginId),
           employeeName: ent.userName,
           status: resolveCanonicalAttendanceStatus(ent),
           verificationMethod: ent.verificationMethod,
           startTime: ent.shiftFrom,
           endTime: ent.shiftTo,
         })),
-    })
-  );
+    }));
 
   const mappedMedicalCases: MedicalCaseRecord[] = medicalCases.map((mc) => {
     const floorOrRoom =
@@ -876,7 +965,7 @@ export function computeShiftHandoverStatsFromAppState(params: {
       floorOrRoom,
       caseType,
       actionTaken,
-      handledById: mc.createdById,
+      handledById: resolveCanonicalEmpId(mc.createdById),
       handledByName: mc.createdByName,
     };
   });
@@ -904,7 +993,7 @@ export function computeShiftHandoverStatsFromAppState(params: {
           counts.total > 0
             ? Math.round((counts.compliant / counts.total) * 100)
             : 0,
-        createdById: r.createdById,
+        createdById: resolveCanonicalEmpId(r.createdById, r.createdByLoginId),
         createdByName: r.createdByName,
       };
     });
@@ -920,7 +1009,7 @@ export function computeShiftHandoverStatsFromAppState(params: {
   }
 
   const baseStats = calculateShiftHandoverStats({
-    date: extractMakkahDateKey(date),
+    date: normalizedDateKey,
     shiftType,
     attendanceRecords,
     medicalCases: mappedMedicalCases,
@@ -929,11 +1018,61 @@ export function computeShiftHandoverStatsFromAppState(params: {
     now,
   });
 
+  // Build normalized roster token sets so follow-up notes in overlapping shift hours
+  // stay cleanly linked to the active shift's roster team.
+  const presentStaffTokens = new Set<string>();
+  for (const empId of baseStats.presentStaffIds) {
+    const low = String(empId || '').trim().toLowerCase();
+    if (!low) continue;
+    presentStaffTokens.add(low);
+    const expanded = allTokensByCanonicalId.get(low);
+    if (expanded) {
+      for (const tok of expanded) presentStaffTokens.add(tok);
+    }
+  }
+  const otherShiftOnlyTokens = new Set<string>();
+  for (const rec of attendanceRecords) {
+    if (rec.date !== normalizedDateKey || rec.shiftType === shiftType) continue;
+    for (const ent of rec.entries || []) {
+      if (
+        !isOnDutyAttendanceEntry({
+          status: ent.status,
+          verificationMethod: ent.verificationMethod,
+        })
+      ) {
+        continue;
+      }
+      const low = String(ent.employeeId || '').trim().toLowerCase();
+      if (!low || presentStaffTokens.has(low)) continue;
+      otherShiftOnlyTokens.add(low);
+      const expanded = allTokensByCanonicalId.get(low);
+      if (expanded) {
+        for (const tok of expanded) {
+          if (!presentStaffTokens.has(tok)) otherShiftOnlyTokens.add(tok);
+        }
+      }
+    }
+  }
+  for (const u of users) {
+    if (!u.assignedShift || u.assignedShift === shiftType) continue;
+    const lowId = String(u.id || '').trim().toLowerCase();
+    const lowLogin = String(u.loginId || '').trim().toLowerCase();
+    if (presentStaffTokens.has(lowId) || (lowLogin && presentStaffTokens.has(lowLogin))) {
+      continue;
+    }
+    if (lowId) otherShiftOnlyTokens.add(lowId);
+    if (lowLogin) otherShiftOnlyTokens.add(lowLogin);
+  }
+
   const followUps = buildShiftFollowUpNotesFromReports(
     reports,
-    extractMakkahDateKey(date),
+    normalizedDateKey,
     shiftType,
-    baseStats.isFutureShift
+    baseStats.isFutureShift,
+    {
+      presentStaffTokens,
+      otherShiftOnlyTokens,
+    }
   );
 
   return {
