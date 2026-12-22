@@ -89,13 +89,13 @@ export function PrintDailyReportSheet({
   const isApproved = Boolean(report.managerApprovedAt) || report.status === 'approved';
 
   return (
-    <div className="hidden print-only-sheet bg-white p-5 max-w-4xl mx-auto text-[#1F261F]" dir="rtl">
-      <div className="bg-white border border-[#D5DDD6] rounded-xl overflow-hidden">
-        {/* 1. Official Pullman Olive-Charcoal Header Banner (#3B443B + #4ADE80) */}
-        <div className="bg-[#3B443B] text-white px-6 py-4 border-b-4 border-[#4ADE80] flex items-center justify-between gap-4">
+    <div className="hidden print-only-sheet bg-white p-5 max-w-4xl mx-auto text-[#18241F]" dir="rtl">
+      <div className="bg-white border border-[#CED7D2] rounded-xl overflow-hidden">
+        {/* 1. Unified Official Pullman Forest-Charcoal Header Banner (#1F3A31) */}
+        <div className="bg-[#1F3A31] text-white px-6 py-4 border-b-4 border-[#5E8474] flex items-center justify-between gap-4 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
           <div className="text-right min-w-0">
-            <p className="text-xs font-extrabold text-[#4ADE80]">
-              إدارة السلامة والصحة المهنية (HSE)
+            <p className="text-xs font-extrabold text-[#B7D3C6]">
+              فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية
             </p>
             <h1 className="text-xl font-extrabold text-white mt-0.5 leading-tight">
               {isAr
@@ -104,7 +104,7 @@ export function PrintDailyReportSheet({
             </h1>
             <p
               dir="ltr"
-              className="text-[10.5px] font-bold tracking-[0.08em] text-[#C8D5C9] uppercase mt-1"
+              className="text-[10.5px] font-bold tracking-[0.08em] text-[#CFDCD6] uppercase mt-1 text-right"
             >
               CONSOLIDATED FULL-DAY HSE OPERATIONS REPORT
             </p>
@@ -115,7 +115,7 @@ export function PrintDailyReportSheet({
               <div className="text-[28px] font-semibold tracking-[0.04em] leading-none text-white lowercase">
                 pullman
               </div>
-              <div className="text-[9.5px] font-bold tracking-[0.1em] text-[#E5ECE6] mt-1">
+              <div className="text-[9.5px] font-bold tracking-[0.1em] text-[#E6EFEA] mt-1">
                 ZAMZAM MAKKAH | زمزم مكة
               </div>
             </div>
@@ -123,17 +123,17 @@ export function PrintDailyReportSheet({
         </div>
 
         {/* 2. Reference & Approval Pill Bar */}
-        <div className="bg-white px-6 py-3 border-b border-[#E4EAE5] flex items-center justify-between gap-3">
+        <div className="bg-white px-6 py-3 border-b border-[#E2EAE5] flex items-center justify-between gap-3">
           <span
-            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-extrabold ${
+            className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-extrabold ${
               isApproved
-                ? 'bg-[#4ADE80] text-[#1F261F]'
-                : 'bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]'
+                ? 'bg-[#E7EFEA] text-[#1F3A31] border-[#B9CCC2]'
+                : 'bg-[#FEF9EC] text-[#7C4A03] border-[#E7D2A3]'
             }`}
           >
             <span
               className={`w-4 h-4 rounded-full inline-flex items-center justify-center text-[10px] font-black ${
-                isApproved ? 'bg-[#3B443B] text-[#4ADE80]' : 'bg-[#92400E] text-white'
+                isApproved ? 'bg-[#1F3A31] text-white' : 'bg-[#9A5B04] text-white'
               }`}
             >
               ✓
@@ -141,10 +141,10 @@ export function PrintDailyReportSheet({
             <span>{isApproved ? 'مؤكد ومعتمد | CONFIRMED & APPROVED' : stageLabel}</span>
           </span>
           <div className="text-left">
-            <span className="text-xs font-extrabold text-[#3B443B] font-mono-tabular">
+            <span className="text-xs font-extrabold text-[#1F3A31] font-mono-tabular">
               الرقم المرجعي: {report.id}
             </span>
-            <span dir="ltr" className="text-[11px] text-[#5B685E] font-mono-tabular ms-3">
+            <span dir="ltr" className="text-[11px] text-[#55645C] font-mono-tabular ms-3">
               {report.date}
             </span>
           </div>
@@ -152,10 +152,10 @@ export function PrintDailyReportSheet({
 
         <div className="p-5 space-y-4">
           {/* Operational Summary Section */}
-          <div className="border border-[#D5DDD6] rounded-lg overflow-hidden">
-            <div className="bg-[#F4F6F4] px-4 py-2 border-b border-[#D5DDD6] flex items-center justify-between text-xs font-extrabold text-[#3B443B]">
+          <div className="border border-[#D6DFDA] rounded-lg overflow-hidden">
+            <div className="bg-[#EEF2F0] px-4 py-2 border-b border-[#D6DFDA] flex items-center justify-between text-xs font-extrabold text-[#1F3A31]">
               <span>بيانات التقرير اليومي والامتثال</span>
-              <span dir="ltr" className="text-[10.5px] text-[#525E54] font-bold">
+              <span dir="ltr" className="text-[10.5px] text-[#4E5E56] font-bold">
                 Daily Report & Compliance Overview
               </span>
             </div>
@@ -210,16 +210,16 @@ export function PrintDailyReportSheet({
 
           {/* Consolidated 3-Shift Breakdown Table */}
           {(report.isConsolidatedFullDay || report.shiftContributions) && (
-            <div className="border border-[#D5DDD6] rounded-lg overflow-hidden">
-              <div className="bg-[#F4F6F4] px-4 py-2 border-b border-[#D5DDD6] flex items-center justify-between text-xs font-extrabold text-[#3B443B]">
+            <div className="border border-[#D6DFDA] rounded-lg overflow-hidden">
+              <div className="bg-[#EEF2F0] px-4 py-2 border-b border-[#D6DFDA] flex items-center justify-between text-xs font-extrabold text-[#1F3A31]">
                 <span>مساهمات الورديات اليومية الثلاث</span>
-                <span dir="ltr" className="text-[10.5px] text-[#525E54] font-bold">
+                <span dir="ltr" className="text-[10.5px] text-[#4E5E56] font-bold">
                   3-Shift Operational Contributions
                 </span>
               </div>
               <table className="w-full border-collapse text-xs">
                 <thead>
-                  <tr className="bg-[#3B443B] text-white">
+                  <tr className="bg-[#2A3B34] text-white">
                     <th className="p-2 border border-[#D5DDD6] text-start">
                       {isAr ? 'الوردية اليومية' : 'Shift'}
                     </th>
@@ -267,23 +267,23 @@ export function PrintDailyReportSheet({
           )}
 
           {/* Inspection Pillars Table */}
-          <div className="border border-[#D5DDD6] rounded-lg overflow-hidden">
-            <div className="bg-[#F4F6F4] px-4 py-2 border-b border-[#D5DDD6] flex items-center justify-between text-xs font-extrabold text-[#3B443B]">
+          <div className="border border-[#D6DFDA] rounded-lg overflow-hidden">
+            <div className="bg-[#EEF2F0] px-4 py-2 border-b border-[#D6DFDA] flex items-center justify-between text-xs font-extrabold text-[#1F3A31]">
               <span>محاور الفحص اليومي المعتمدة</span>
-              <span dir="ltr" className="text-[10.5px] text-[#525E54] font-bold">
+              <span dir="ltr" className="text-[10.5px] text-[#4E5E56] font-bold">
                 Daily HSE Inspection Pillars
               </span>
             </div>
             <table className="w-full border-collapse text-xs">
               <thead>
-                <tr className="bg-[#3B443B] text-white">
-                  <th className="p-2 border border-[#D5DDD6] text-start">
+                <tr className="bg-[#2A3B34] text-white">
+                  <th className="p-2 border border-[#D6DFDA] text-start">
                     {isAr ? 'محور الفحص اليومي' : 'Inspection Pillar'}
                   </th>
-                  <th className="p-2 border border-[#D5DDD6] text-center w-28">
+                  <th className="p-2 border border-[#D6DFDA] text-center w-28">
                     {isAr ? 'الحالة' : 'Status'}
                   </th>
-                  <th className="p-2 border border-[#D5DDD6] text-start">
+                  <th className="p-2 border border-[#D6DFDA] text-start">
                     {isAr ? 'الملاحظات والإجراء التصحيحي' : 'Notes & Action'}
                   </th>
                 </tr>
@@ -294,17 +294,17 @@ export function PrintDailyReportSheet({
                   const ok = item?.status !== 'non_compliant';
                   return (
                     <tr key={sec.key}>
-                      <td className="p-2 border border-[#D5DDD6] font-bold">
+                      <td className="p-2 border border-[#D6DFDA] font-bold">
                         {idx + 1}. {isAr ? sec.titleAr : sec.titleEn}
                       </td>
                       <td
-                        className={`p-2 border border-[#D5DDD6] text-center font-extrabold ${
-                          ok ? 'text-[#166534]' : 'text-rose-700'
+                        className={`p-2 border border-[#D6DFDA] text-center font-extrabold ${
+                          ok ? 'text-[#1F3A31]' : 'text-[#8C2323]'
                         }`}
                       >
                         {ok ? (
                           <span className="inline-flex items-center gap-1">
-                            <span className="w-4 h-4 rounded-full bg-[#4ADE80] text-[#1F261F] inline-flex items-center justify-center text-[10px] font-black">
+                            <span className="w-4 h-4 rounded-full bg-[#1F3A31] text-white inline-flex items-center justify-center text-[10px] font-black">
                               ✓
                             </span>
                             {isAr ? 'مطابق' : 'Compliant'}
@@ -333,10 +333,10 @@ export function PrintDailyReportSheet({
           )}
 
           {/* Official Electronic Approval Stamps Row (Side-by-side in PDF) */}
-          <div className="print-avoid-break border border-[#D5DDD6] rounded-lg overflow-hidden">
-            <div className="bg-[#F4F6F4] px-4 py-2 border-b border-[#D5DDD6] flex items-center justify-between text-xs font-extrabold text-[#3B443B]">
+          <div className="print-avoid-break border border-[#D6DFDA] rounded-lg overflow-hidden">
+            <div className="bg-[#EEF2F0] px-4 py-2 border-b border-[#D6DFDA] flex items-center justify-between text-xs font-extrabold text-[#1F3A31]">
               <span>التوقيعات والأختام الإلكترونية الرسمية للاعتماد</span>
-              <span dir="ltr" className="text-[10.5px] text-[#525E54] font-bold">
+              <span dir="ltr" className="text-[10.5px] text-[#4E5E56] font-bold">
                 Signatures & Official Approvals
               </span>
             </div>
@@ -353,8 +353,8 @@ export function PrintDailyReportSheet({
           </div>
         </div>
 
-        {/* Official Pullman Footer Bar (#3B443B + #4ADE80) */}
-        <div className="bg-[#3B443B] text-white border-t-[3px] border-[#4ADE80] px-5 py-2.5 text-center text-xs font-extrabold">
+        {/* Unified Official Pullman Forest-Charcoal Footer Bar (#1F3A31) */}
+        <div className="bg-[#1F3A31] text-white border-t-[3px] border-[#5E8474] px-5 py-2.5 text-center text-xs font-extrabold [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
           فندق بولمان زمزم مكة | إدارة السلامة والصحة المهنية (HSE)
         </div>
       </div>

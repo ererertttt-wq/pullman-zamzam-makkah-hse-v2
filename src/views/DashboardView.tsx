@@ -1,3 +1,4 @@
+import { Suspense, lazy, useMemo } from 'react';
 import {
   CheckCircle2,
   Eye,
@@ -37,10 +38,27 @@ import {
   isTaskOpenForUser,
 } from '../utils/taskConfirmations';
 import { SeverityIndicator, StatusIndicator } from '../components/StatusIndicator';
-import { EmployeeDashboardView } from './EmployeeDashboardView';
 import type { FinalReportApprovalFilter } from './FinalReportsView';
-import { ManagerSupervisionDashboard } from './ManagerSupervisionDashboard';
 import type { TaskStatusFilter } from './TasksView';
+
+const EmployeeDashboardView = lazy(() =>
+  import('./EmployeeDashboardView').then((m) => ({
+    default: m.EmployeeDashboardView,
+  }))
+);
+const ManagerSupervisionDashboard = lazy(() =>
+  import('./ManagerSupervisionDashboard').then((m) => ({
+    default: m.ManagerSupervisionDashboard,
+  }))
+);
+
+function DashboardChunkFallback() {
+  return (
+    <div className="min-h-[240px] flex items-center justify-center">
+      <div className="w-7 h-7 rounded-full border-2 border-[#D8DFD8] border-t-[#3B443B] animate-spin" />
+    </div>
+  );
+}
 
 interface DashboardViewProps {
   lang: Language;
@@ -81,8 +99,12 @@ export function DashboardView({
   onInspectReport,
   onPrintReport,
 }: DashboardViewProps) {
+  const isAdmin = isSystemAdmin(user);
+  const isSupervisor = !isAdmin && hasSupervisorRole(user);
+
   // Locate today's automatic shift attendance confirmation for the logged-in employee
-  const autoAttendanceBannerInfo = (() => {
+  const autoAttendanceBannerInfo = useMemo(() => {
+    if (!isSupervisor) return null;
     if (!shiftAttendances || shiftAttendances.length === 0) return null;
     const hasExplicitShift = Boolean(user.assignedShift || user.defaultShift);
     const assignedShift = hasExplicitShift ? getEmployeeAssignedShift(user) : null;
@@ -120,7 +142,45 @@ export function DashboardView({
       };
     }
     return null;
-  })();
+  }, [isSupervisor, shiftAttendances, user]);
+
+  const supervisorMetrics = useMemo(() => {
+    if (!isSupervisor) return null;
+    const supervisorPending = getSupervisorPendingReviewSummary({
+      reports,
+      tasks,
+      dailyReports,
+      users,
+    });
+    const pendingQueue = supervisorPending.pendingReports;
+    const pendingReportsAndDailyCount =
+      supervisorPending.pendingReportsCount +
+      supervisorPending.pendingDailyReportsCount;
+    const pendingTasksCount = supervisorPending.pendingTasksCount;
+    const totalPendingReviewCount = supervisorPending.totalPendingCount;
+    const openFieldTasks = tasks.filter((tk) => tk.status === 'open').length;
+    const mySupervisorOpenTasks = tasks.filter((tk) =>
+      isTaskOpenForUser(tk, user, users)
+    );
+    const escalatedReports = reports.filter(
+      (r) =>
+        !r.cancelledAt &&
+        (r.status === 'approved_by_supervisor' ||
+          r.status === 'pending_manager' ||
+          r.status === 'approved')
+    ).length;
+
+    return {
+      supervisorPending,
+      pendingQueue,
+      pendingReportsAndDailyCount,
+      pendingTasksCount,
+      totalPendingReviewCount,
+      openFieldTasks,
+      mySupervisorOpenTasks,
+      escalatedReports,
+    };
+  }, [isSupervisor, reports, tasks, dailyReports, users, user]);
 
   const renderAutoAttendanceBanner = () => {
     if (!autoAttendanceBannerInfo) return null;
@@ -162,57 +222,46 @@ export function DashboardView({
   // -------------------------------------------------------------------------
   // 1. SAFETY MANAGER & DEPUTY MANAGER — FULL HOTEL SUPERVISION DASHBOARD
   // -------------------------------------------------------------------------
-  if (isSystemAdmin(user)) {
+  if (isAdmin) {
     return (
-      <ManagerSupervisionDashboard
-        lang={lang}
-        user={user}
-        users={users}
-        floors={floors}
-        reports={reports}
-        tasks={tasks}
-        medicalCases={medicalCases}
-        dailyReports={dailyReports}
-        shiftAttendances={shiftAttendances}
-        adminMinutes={adminMinutes}
-        performanceAlerts={performanceAlerts}
-        onNavigate={onNavigate}
-        onOpenFilteredTasks={onOpenFilteredTasks}
-        onOpenFinalReports={onOpenFinalReports}
-        onAssignFloorTask={onAssignFloorTask}
-        onInspectReport={onInspectReport}
-        onPrintReport={onPrintReport}
-      />
+      <Suspense fallback={<DashboardChunkFallback />}>
+        <ManagerSupervisionDashboard
+          lang={lang}
+          user={user}
+          users={users}
+          floors={floors}
+          reports={reports}
+          tasks={tasks}
+          medicalCases={medicalCases}
+          dailyReports={dailyReports}
+          shiftAttendances={shiftAttendances}
+          adminMinutes={adminMinutes}
+          performanceAlerts={performanceAlerts}
+          onNavigate={onNavigate}
+          onOpenFilteredTasks={onOpenFilteredTasks}
+          onOpenFinalReports={onOpenFinalReports}
+          onAssignFloorTask={onAssignFloorTask}
+          onInspectReport={onInspectReport}
+          onPrintReport={onPrintReport}
+        />
+      </Suspense>
     );
   }
 
   // -------------------------------------------------------------------------
   // 2. SAFETY SUPERVISOR DASHBOARD
   // -------------------------------------------------------------------------
-  if (hasSupervisorRole(user)) {
-    const supervisorPending = getSupervisorPendingReviewSummary({
-      reports,
-      tasks,
-      dailyReports,
-      users,
-    });
-    const pendingQueue = supervisorPending.pendingReports;
-    const pendingReportsAndDailyCount =
-      supervisorPending.pendingReportsCount +
-      supervisorPending.pendingDailyReportsCount;
-    const pendingTasksCount = supervisorPending.pendingTasksCount;
-    const totalPendingReviewCount = supervisorPending.totalPendingCount;
-    const openFieldTasks = tasks.filter((tk) => tk.status === 'open').length;
-    const mySupervisorOpenTasks = tasks.filter((tk) =>
-      isTaskOpenForUser(tk, user, users)
-    );
-    const escalatedReports = reports.filter(
-      (r) =>
-        !r.cancelledAt &&
-        (r.status === 'approved_by_supervisor' ||
-          r.status === 'pending_manager' ||
-          r.status === 'approved')
-    ).length;
+  if (isSupervisor && supervisorMetrics) {
+    const {
+      supervisorPending,
+      pendingQueue,
+      pendingReportsAndDailyCount,
+      pendingTasksCount,
+      totalPendingReviewCount,
+      openFieldTasks,
+      mySupervisorOpenTasks,
+      escalatedReports,
+    } = supervisorMetrics;
 
     return (
       <div className="space-y-6">
@@ -507,19 +556,21 @@ export function DashboardView({
   // 3. ISOLATED SAFETY OFFICER / MONITOR INDIVIDUAL WORKSPACE
   // -------------------------------------------------------------------------
   return (
-    <EmployeeDashboardView
-      lang={lang}
-      user={user}
-      users={users}
-      reports={reports}
-      tasks={tasks}
-      adminMinutes={adminMinutes}
-      performanceAlerts={performanceAlerts}
-      shiftAttendances={shiftAttendances}
-      onNavigate={onNavigate}
-      onOpenFilteredTasks={onOpenFilteredTasks}
-      onInspectReport={onInspectReport}
-      onPrintReport={onPrintReport}
-    />
+    <Suspense fallback={<DashboardChunkFallback />}>
+      <EmployeeDashboardView
+        lang={lang}
+        user={user}
+        users={users}
+        reports={reports}
+        tasks={tasks}
+        adminMinutes={adminMinutes}
+        performanceAlerts={performanceAlerts}
+        shiftAttendances={shiftAttendances}
+        onNavigate={onNavigate}
+        onOpenFilteredTasks={onOpenFilteredTasks}
+        onInspectReport={onInspectReport}
+        onPrintReport={onPrintReport}
+      />
+    </Suspense>
   );
 }

@@ -6,6 +6,7 @@ import {
   Clock,
   Edit3,
   Eye,
+  Layers,
   ListTodo,
   Lock,
   MessageCircle,
@@ -13,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Send,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -55,9 +57,14 @@ import { isPresentEntry } from '../utils/attendanceHelpers';
 import {
   type AutoDistributionAssignment,
   type AutoTaskConfig,
+  type SequentialFloorAssignment,
+  buildSequentialFloorDistributionPreview,
   buildShiftAutoDistributionPreview,
   getDefaultAutoTaskConfig,
+  getNextSequentialFloors,
   PREVENTIVE_AUTO_TASK_TEMPLATES,
+  resolveActiveShiftOfficers,
+  SEQUENTIAL_INSPECTION_PRESETS,
 } from '../utils/autoTaskDistributor';
 import {
   detectActiveShift,
@@ -132,6 +139,11 @@ interface TasksViewProps {
   onAutoDistributeTasks?: (
     assignments: AutoDistributionAssignment[]
   ) => Promise<{ createdCount: number }> | void;
+  onSequentialFloorDistribute?: (payload: {
+    assignments: SequentialFloorAssignment[];
+    lastFloorInBatch: string | null;
+    nextOfficerOffset: number;
+  }) => Promise<{ createdCount: number }> | void;
   prefilledDirective?: PrefilledDirective | null;
   onClearPrefilledDirective?: () => void;
   initialStatusFilter?: TaskStatusFilter | null;
@@ -331,6 +343,7 @@ export function TasksView({
   autoTaskConfig,
   onSaveAutoTaskConfig,
   onAutoDistributeTasks,
+  onSequentialFloorDistribute,
   prefilledDirective,
   onClearPrefilledDirective,
   initialStatusFilter,
@@ -425,6 +438,214 @@ export function TasksView({
       await onAutoDistributeTasks(autoDistributionPreview.assignments);
     } finally {
       setIsAutoDistributing(false);
+    }
+  };
+
+  // ============================================================================
+  // SEQUENTIAL 4-FLOOR & INSPECTION ROUNDS AUTO-DISTRIBUTION STATE
+  // ============================================================================
+  const [showSequentialDistributor, setShowSequentialDistributor] =
+    useState(false);
+  const [seqShift, setSeqShift] = useState<ShiftType>(() => detectActiveShift());
+  const [seqPriority, setSeqPriority] = useState<SeverityLevel>('medium');
+  const [seqSelectedPresets, setSeqSelectedPresets] = useState<string[]>([
+    SEQUENTIAL_INSPECTION_PRESETS[0].labelAr,
+    SEQUENTIAL_INSPECTION_PRESETS[1].labelAr,
+  ]);
+  const [seqCustomTasks, setSeqCustomTasks] = useState<string[]>([]);
+  const [seqCustomInput, setSeqCustomInput] = useState('');
+  const [seqExcludedOfficerIds, setSeqExcludedOfficerIds] = useState<string[]>(
+    []
+  );
+  const [isSendingSequential, setIsSendingSequential] = useState(false);
+
+  const seqOperationalDate = useMemo(
+    () => getOperationalDateForShift(seqShift),
+    [seqShift]
+  );
+
+  const activeShiftOfficersResult = useMemo(
+    () =>
+      resolveActiveShiftOfficers({
+        shift: seqShift,
+        date: seqOperationalDate,
+        users,
+        shiftAttendances,
+      }),
+    [seqShift, seqOperationalDate, users, shiftAttendances]
+  );
+
+  // Reset manual exclusions when switching shift
+  useEffect(() => {
+    setSeqExcludedOfficerIds([]);
+  }, [seqShift, seqOperationalDate]);
+
+  const seqIncludedOfficers = useMemo(() => {
+    const excludedSet = new Set(seqExcludedOfficerIds);
+    return activeShiftOfficersResult.officers.filter(
+      (o) => !excludedSet.has(o.id)
+    );
+  }, [activeShiftOfficersResult.officers, seqExcludedOfficerIds]);
+
+  const defaultSeqFloorCount = Math.max(1, seqIncludedOfficers.length);
+
+  const sequentialFloorSuggestion = useMemo(
+    () =>
+      getNextSequentialFloors({
+        floors,
+        lastDistributedFloor: effectiveAutoTaskConfig.lastDistributedFloor,
+        count: defaultSeqFloorCount,
+        tasks,
+      }),
+    [
+      floors,
+      effectiveAutoTaskConfig.lastDistributedFloor,
+      defaultSeqFloorCount,
+      tasks,
+    ]
+  );
+
+  const suggestedFloorsKey = sequentialFloorSuggestion.suggestedFloors.join('|');
+
+  const [seqFloors, setSeqFloors] = useState<string[]>(
+    () => sequentialFloorSuggestion.suggestedFloors
+  );
+
+  // Automatically sync suggested consecutive floors (1 floor per active shift employee) when staff count or cursor changes
+  useEffect(() => {
+    setSeqFloors(sequentialFloorSuggestion.suggestedFloors);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [suggestedFloorsKey]);
+
+  const formatSeqFloorCountAr = (count: number) => {
+    if (count === 1) return 'دور واحد';
+    if (count === 2) return 'دورين';
+    if (count <= 10) return `${count} أدوار`;
+    return `${count} دوراً`;
+  };
+
+  const seqAllTaskItems = useMemo(
+    () => Array.from(new Set([...seqSelectedPresets, ...seqCustomTasks])),
+    [seqSelectedPresets, seqCustomTasks]
+  );
+
+  const sequentialPreview = useMemo(
+    () =>
+      buildSequentialFloorDistributionPreview({
+        shift: seqShift,
+        date: seqOperationalDate,
+        selectedFloors: seqFloors,
+        selectedTaskItems: seqAllTaskItems,
+        officers: seqIncludedOfficers,
+        tasks,
+        officerOffset: effectiveAutoTaskConfig.lastOfficerOffset ?? 0,
+        priority: seqPriority,
+      }),
+    [
+      seqShift,
+      seqOperationalDate,
+      seqFloors,
+      seqAllTaskItems,
+      seqIncludedOfficers,
+      tasks,
+      effectiveAutoTaskConfig.lastOfficerOffset,
+      seqPriority,
+    ]
+  );
+
+  const handleSeqFloorSlotChange = (slotIdx: number, nextFloor: string) => {
+    setSeqFloors((prev) => {
+      const copy = [...prev];
+      copy[slotIdx] = nextFloor;
+      return copy;
+    });
+  };
+
+  const handleAddExtraSeqFloor = () => {
+    const cycle = sequentialFloorSuggestion.orderedCycle;
+    if (cycle.length === 0) return;
+    setSeqFloors((prev) => {
+      const lastFloor = prev[prev.length - 1];
+      const lastIdx = lastFloor ? cycle.indexOf(lastFloor) : -1;
+      const usedSet = new Set(prev);
+      let nextFloor: string | null = null;
+      for (let step = 1; step <= cycle.length; step++) {
+        const candidate = cycle[(lastIdx + step + cycle.length) % cycle.length];
+        if (!usedSet.has(candidate)) {
+          nextFloor = candidate;
+          break;
+        }
+      }
+      if (!nextFloor) {
+        nextFloor = cycle[(lastIdx + 1 + cycle.length) % cycle.length];
+      }
+      return [...prev, nextFloor];
+    });
+  };
+
+  const handleRemoveSeqFloorSlot = (slotIdx: number) => {
+    setSeqFloors((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev.filter((_, i) => i !== slotIdx);
+    });
+  };
+
+  const handleToggleSeqPreset = (labelAr: string) => {
+    setSeqSelectedPresets((prev) =>
+      prev.includes(labelAr)
+        ? prev.filter((item) => item !== labelAr)
+        : [...prev, labelAr]
+    );
+  };
+
+  const handleAddSeqCustomTask = () => {
+    const cleaned = seqCustomInput.trim();
+    if (!cleaned) return;
+    if (seqAllTaskItems.includes(cleaned)) {
+      setSeqCustomInput('');
+      return;
+    }
+    setSeqCustomTasks((prev) => [...prev, cleaned]);
+    setSeqCustomInput('');
+  };
+
+  const handleRemoveSeqCustomTask = (label: string) => {
+    setSeqCustomTasks((prev) => prev.filter((item) => item !== label));
+  };
+
+  const handleToggleSeqOfficer = (officerId: string) => {
+    setSeqExcludedOfficerIds((prev) =>
+      prev.includes(officerId)
+        ? prev.filter((id) => id !== officerId)
+        : [...prev, officerId]
+    );
+  };
+
+  const handleConfirmSequentialDistribution = async () => {
+    if (!onSequentialFloorDistribute || isSendingSequential) return;
+    if (seqAllTaskItems.length === 0) {
+      onToast?.(
+        'يرجى اختيار مهمة أو جولة تفتيش واحدة على الأقل قبل الإرسال.',
+        'warning'
+      );
+      return;
+    }
+    if (sequentialPreview.assignments.length === 0) {
+      onToast?.(
+        'لا توجد مهمات جاهزة للإرسال. تأكد من وجود موظفين في الشفت النشط وتحديد الأدوار.',
+        'warning'
+      );
+      return;
+    }
+    setIsSendingSequential(true);
+    try {
+      await onSequentialFloorDistribute({
+        assignments: sequentialPreview.assignments,
+        lastFloorInBatch: sequentialPreview.lastFloorInBatch,
+        nextOfficerOffset: sequentialPreview.nextOfficerOffset,
+      });
+    } finally {
+      setIsSendingSequential(false);
     }
   };
 
@@ -1092,11 +1313,33 @@ export function TasksView({
 
         {canAssign && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onSequentialFloorDistribute && (
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSequentialDistributor((prev) => !prev);
+                  setShowAutoDistributor(false);
+                  setShowCreateForm(false);
+                }}
+                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
+                  showSequentialDistributor
+                    ? 'border-[#4ADE80] bg-[#4ADE80] text-[#1A241A]'
+                    : 'border-[#4ADE80] bg-white/15 hover:bg-white/25 text-white'
+                }`}
+              >
+                <Layers className="w-4 h-4 shrink-0" />
+                <span>
+                  توزيع {formatSeqFloorCountAr(seqFloors.length)} ومهام جولات تفتيش تلقائياً
+                </span>
+              </button>
+            )}
+
             {onAutoDistributeTasks && (
               <button
                 type="button"
                 onClick={() => {
                   setShowAutoDistributor((prev) => !prev);
+                  setShowSequentialDistributor(false);
                   setShowCreateForm(false);
                 }}
                 className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
@@ -1115,6 +1358,7 @@ export function TasksView({
               onClick={() => {
                 setShowCreateForm((prev) => !prev);
                 setShowAutoDistributor(false);
+                setShowSequentialDistributor(false);
                 setFormError(null);
               }}
               className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-extrabold transition cursor-pointer shrink-0 ${
@@ -1142,6 +1386,447 @@ export function TasksView({
           </div>
         )}
       </div>
+
+      {/* Sequential 4-Floor & Inspection Rounds Auto-Distribution Panel */}
+      {canAssign &&
+        showSequentialDistributor &&
+        onSequentialFloorDistribute && (
+          <section className="bg-white rounded-2xl border-2 border-[#3B443B] shadow-sm overflow-hidden">
+            <div className="bg-[#3B443B] text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#4ADE80]">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-5 h-5 text-[#4ADE80] shrink-0" />
+                  <h3 className="text-sm sm:text-base font-black text-white">
+                    التوزيع التلقائي المتسلسل لـ {formatSeqFloorCountAr(seqFloors.length)} ومهام وجولات التفتيش
+                  </h3>
+                </div>
+                <p className="text-xs text-[#DCE5DD]">
+                  يقترح تلقائياً دوراً واحداً متتالياً لكل موظف نشط في الشفت بدون تكرار بدءاً من الدور التالي لآخر دور تم توزيعه، مع إمكانية إضافة أدوار إضافية أو التعديل اليدوي ومعاينة كاملة قبل الإرسال.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSequentialDistributor(false)}
+                className="p-1.5 rounded-lg text-[#DCE5DD] hover:bg-white/10 transition cursor-pointer"
+                aria-label="إغلاق لوحة التوزيع المتسلسل للأدوار"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-5">
+              {/* Row 1: Active Receiving Shift + Cycle Cursor Status */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-[#E4E9E4]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {SHIFT_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSeqShift(opt.id)}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer border ${
+                        seqShift === opt.id
+                          ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                          : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:bg-[#E6ECE7]'
+                      }`}
+                    >
+                      {opt.ar} ({opt.hours})
+                    </button>
+                  ))}
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EEF2EE] text-[#3B443B] text-xs font-extrabold font-mono-tabular">
+                    <CalendarClock className="w-3.5 h-3.5 text-[#3B443B]" />
+                    <span>التاريخ التشغيلي: {seqOperationalDate}</span>
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="px-3 py-1.5 rounded-lg bg-[#F8FAF8] border border-[#DCE3DC] font-extrabold text-[#3B443B]">
+                    آخر دور موزع سابقاً:{' '}
+                    <span className="font-mono-tabular text-[#166534]">
+                      {sequentialFloorSuggestion.lastFloorUsed
+                        ? `الطابق ${sequentialFloorSuggestion.lastFloorUsed}`
+                        : 'لا يوجد (بداية الدورة)'}
+                    </span>
+                  </span>
+                  {sequentialFloorSuggestion.wrappedAround && (
+                    <span className="px-2.5 py-1.5 rounded-lg bg-[#EEFBF2] border border-[#86EFAC] text-[#166534] font-extrabold">
+                      اكتملت الدورة وبدأت من أول طابق تلقائياً
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Row 2: 4 Consecutive Floors Picker (Auto-Suggested + Manual Override) */}
+              <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#3B443B] shrink-0" />
+                    <h4 className="text-xs sm:text-sm font-black text-[#3B443B]">
+                      1. الأدوار المتتالية المقترحة ({formatSeqFloorCountAr(seqFloors.length)} — دور لكل موظف نشط مع إمكانية التعديل اليدوي)
+                    </h4>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#4B5563]">
+                        الأولوية:
+                      </span>
+                      {(
+                        [
+                          { id: 'low', ar: 'عادي' },
+                          { id: 'medium', ar: 'متوسط' },
+                          { id: 'high', ar: 'عاجل' },
+                        ] as const
+                      ).map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => setSeqPriority(p.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                            seqPriority === p.id
+                              ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                              : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:bg-[#EEF2EE]'
+                          }`}
+                        >
+                          {p.ar}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddExtraSeqFloor}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-[11px] font-extrabold transition cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة دور إضافي</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSeqFloors(sequentialFloorSuggestion.suggestedFloors)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#CBD5CC] hover:bg-[#EEFBF2] text-[#3B443B] text-[11px] font-extrabold transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>
+                        إعادة اقتراح ({formatSeqFloorCountAr(defaultSeqFloorCount)})
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`grid gap-3 ${
+                    seqFloors.length === 1
+                      ? 'grid-cols-1 sm:grid-cols-2'
+                      : seqFloors.length === 2
+                        ? 'grid-cols-2'
+                        : seqFloors.length === 3
+                          ? 'grid-cols-2 sm:grid-cols-3'
+                          : 'grid-cols-2 sm:grid-cols-4'
+                  }`}
+                >
+                  {seqFloors.map((floorVal, idx) => (
+                    <div
+                      key={`seq-floor-slot-${idx}`}
+                      className="p-3 rounded-xl bg-white border border-[#DCE3DC] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <label className="block text-[11px] font-extrabold text-[#5A655A]">
+                          الدور {idx + 1} في الدفعة
+                        </label>
+                        {seqFloors.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSeqFloorSlot(idx)}
+                            className="p-0.5 rounded text-[#7A847A] hover:text-rose-700 hover:bg-rose-50 transition cursor-pointer"
+                            title="إزالة هذا الدور من الدفعة"
+                            aria-label={`إزالة الدور ${idx + 1} من الدفعة`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <select
+                        value={floorVal}
+                        onChange={(e) =>
+                          handleSeqFloorSlotChange(idx, e.target.value)
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-[#CBD5CC] bg-[#F8FAF8] text-sm font-black font-mono-tabular text-[#3B443B] focus:outline-none focus:border-[#3B443B]"
+                      >
+                        {sequentialFloorSuggestion.orderedCycle.map((fl) => (
+                          <option key={fl} value={fl}>
+                            الطابق {fl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Row 3: Required Tasks & Inspection Rounds (Presets + Custom) */}
+              <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ClipboardCheck className="w-4 h-4 text-[#16A34A] shrink-0" />
+                    <h4 className="text-xs sm:text-sm font-black text-[#3B443B]">
+                      2. المهام وجولات التفتيش المطلوبة مع كل دور ({seqAllTaskItems.length} محدد)
+                    </h4>
+                  </div>
+                  <span className="text-[11px] font-bold text-[#5A655A]">
+                    اختر من القائمة الجاهزة أو أضف مهمة/جولة مخصصة
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {SEQUENTIAL_INSPECTION_PRESETS.map((preset) => {
+                    const active = seqSelectedPresets.includes(preset.labelAr);
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleToggleSeqPreset(preset.labelAr)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                          active
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
+                            : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:bg-[#EEFBF2]'
+                        }`}
+                      >
+                        <CheckCircle2
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            active ? 'text-[#4ADE80]' : 'text-[#9CA3AF]'
+                          }`}
+                        />
+                        <span>{preset.labelAr}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Custom Task/Inspection Round Adder */}
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <input
+                    type="text"
+                    value={seqCustomInput}
+                    onChange={(e) => setSeqCustomInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleAddSeqCustomTask();
+                      }
+                    }}
+                    placeholder="أضف مهمة أو جولة تفتيش مخصصة (مثال: فحص غرف الخدمات أو التأكد من اللوحات الإرشادية)..."
+                    className="flex-1 px-3.5 py-2 rounded-xl border border-[#CBD5CC] bg-white text-xs sm:text-sm text-[#1F2937] focus:outline-none focus:border-[#3B443B]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddSeqCustomTask}
+                    disabled={!seqCustomInput.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold transition cursor-pointer disabled:opacity-45 shrink-0"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>إضافة مهمة مخصصة</span>
+                  </button>
+                </div>
+
+                {seqCustomTasks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <span className="text-[11px] font-extrabold text-[#5A655A]">
+                      المهام المخصصة المضافة:
+                    </span>
+                    {seqCustomTasks.map((customLabel) => (
+                      <span
+                        key={customLabel}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EEFBF2] border border-[#86EFAC] text-[#166534] text-xs font-extrabold"
+                      >
+                        <span>{customLabel}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveSeqCustomTask(customLabel)}
+                          className="p-0.5 rounded hover:bg-[#86EFAC]/40 cursor-pointer"
+                          aria-label={`إزالة ${customLabel}`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Row 4: Active Receiving Shift Officers */}
+              <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-[#3B443B] shrink-0" />
+                    <h4 className="text-xs sm:text-sm font-black text-[#3B443B]">
+                      3. موظفو الشفت المستلم / الوردية النشطة ({seqIncludedOfficers.length} من {activeShiftOfficersResult.officers.length})
+                    </h4>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border ${
+                      activeShiftOfficersResult.source === 'attendance_sheet'
+                        ? 'bg-[#EEFBF2] border-[#86EFAC] text-[#166534]'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {activeShiftOfficersResult.source === 'attendance_sheet'
+                      ? 'تم الجلب تلقائياً من سجل تحضير الشفت الفعلي'
+                      : activeShiftOfficersResult.source ===
+                          'assigned_shift_fallback'
+                        ? 'تم الجلب من جدول موظفي الوردية النشطة (لم يُسجّل تحضير الشفت بعد)'
+                        : 'لا يوجد موظفون مسجلون في هذه الوردية'}
+                  </span>
+                </div>
+
+                {activeShiftOfficersResult.officers.length === 0 ? (
+                  <p className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    لم يتم العثور على موظفي سلامة نشطين في هذه الوردية حالياً. يرجى التأكد من تسجيل تحضير الشفت أو اختيار الوردية المناسبة.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {activeShiftOfficersResult.officers.map((officer) => {
+                      const included = !seqExcludedOfficerIds.includes(
+                        officer.id
+                      );
+                      return (
+                        <button
+                          key={officer.id}
+                          type="button"
+                          onClick={() => handleToggleSeqOfficer(officer.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                            included
+                              ? 'bg-white border-[#3B443B] text-[#3B443B]'
+                              : 'bg-slate-100 border-slate-200 text-slate-400 line-through'
+                          }`}
+                        >
+                          <UserCheck
+                            className={`w-3.5 h-3.5 ${
+                              included ? 'text-[#16A34A]' : 'text-slate-400'
+                            }`}
+                          />
+                          <span>{officer.name}</span>
+                          <span className="font-mono-tabular text-[10px] opacity-75">
+                            ({officer.loginId || officer.id})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Row 5: Clear Pre-Send Preview Table */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs sm:text-sm font-black text-[#3B443B] flex items-center gap-2">
+                    <Eye className="w-4 h-4 text-[#3B443B]" />
+                    <span>
+                      4. معاينة التوزيع قبل الإرسال ({sequentialPreview.assignments.length} إسناد جاهز)
+                    </span>
+                  </h4>
+                  <span className="text-[11px] font-bold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2.5 py-1 rounded-lg">
+                    المسار: الموظف ⟵ المشرف للاعتماد والإغلاق النهائي (يُحتسب في الإحصائيات ومؤشرات الأداء)
+                  </span>
+                </div>
+
+                {sequentialPreview.assignments.length === 0 ? (
+                  <div className="p-4 rounded-xl bg-[#F8FAF8] border border-dashed border-[#CBD5CC] text-center text-xs font-bold text-[#5A655A]">
+                    {seqAllTaskItems.length === 0
+                      ? 'يرجى تحديد مهمة أو جولة تفتيش واحدة على الأقل لعرض المعاينة.'
+                      : 'لا توجد إسنادات متاحة للمعاينة. تأكد من اختيار موظف واحد على الأقل في الشفت النشط.'}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-[#DCE3DC]">
+                    <table className="w-full text-right text-xs">
+                      <thead className="bg-[#3B443B] text-white">
+                        <tr>
+                          <th className="px-3 py-2.5 font-extrabold w-10">#</th>
+                          <th className="px-3 py-2.5 font-extrabold">
+                            اسم الموظف
+                          </th>
+                          <th className="px-3 py-2.5 font-extrabold">
+                            الدور المسند
+                          </th>
+                          <th className="px-3 py-2.5 font-extrabold">
+                            المهام وجولات التفتيش المطلوبة
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E4E9E4] bg-white">
+                        {sequentialPreview.assignments.map((row, idx) => (
+                          <tr
+                            key={`${row.floor}-${row.officer.id}-${idx}`}
+                            className="hover:bg-[#F8FAF8]"
+                          >
+                            <td className="px-3 py-3 font-mono-tabular font-black text-[#5A655A]">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="font-extrabold text-[#1F2937]">
+                                {row.officer.name}
+                              </div>
+                              <div className="text-[11px] font-mono-tabular text-[#5A655A]">
+                                #{row.officer.loginId || row.officer.id}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular font-black text-xs">
+                                <Building2 className="w-3.5 h-3.5" />
+                                <span>الطابق {row.floor}</span>
+                              </span>
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                {row.taskItems.map((item) => (
+                                  <span
+                                    key={item}
+                                    className="px-2 py-0.5 rounded-md bg-[#EEFBF2] border border-[#BBF7D0] text-[#166534] text-[11px] font-bold"
+                                  >
+                                    {item}
+                                  </span>
+                                ))}
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Action Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E4E9E4]">
+                <p className="text-[11px] font-bold text-[#5A655A]">
+                  فور الضغط على «إرسال»، سيحفظ النظام تلقائياً آخر دور تم توزيعه (
+                  <span className="font-mono-tabular font-black text-[#3B443B]">
+                    {sequentialPreview.lastFloorInBatch
+                      ? `الطابق ${sequentialPreview.lastFloorInBatch}`
+                      : '—'}
+                  </span>
+                  ) في قاعدة البيانات السحابية لتبدأ الدفعة القادمة من الدور الذي يليه مباشرة.
+                </p>
+                <button
+                  type="button"
+                  disabled={
+                    isSendingSequential ||
+                    sequentialPreview.assignments.length === 0 ||
+                    seqAllTaskItems.length === 0
+                  }
+                  onClick={() => void handleConfirmSequentialDistribution()}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs sm:text-sm font-black transition cursor-pointer disabled:opacity-45 shrink-0"
+                >
+                  <Send className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isSendingSequential
+                      ? 'جاري إرسال المهمات وحفظ الدور...'
+                      : `إرسال المهمات والجولات (${sequentialPreview.assignments.length})`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
 
       {/* Attendance-Driven Fair Shift Task Auto-Distributor Panel */}
       {canAssign && showAutoDistributor && onAutoDistributeTasks && (
@@ -1451,7 +2136,7 @@ export function TasksView({
           onSubmit={handleAssignSubmit}
           className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-5"
         >
-          <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
               <h3 className="text-base font-extrabold text-slate-900">
                 {isManager
@@ -1468,14 +2153,31 @@ export function TasksView({
                   : 'Customize the area name, pick multiple floors, assign multiple officers, and select the shift (Morning / Evening / Night).'}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowCreateForm(false)}
-              aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {onSequentialFloorDistribute && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateForm(false);
+                    setShowSequentialDistributor(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold transition cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    توزيع {formatSeqFloorCountAr(seqFloors.length)} ومهام جولات تفتيش تلقائياً
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowCreateForm(false)}
+                aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {formError && (

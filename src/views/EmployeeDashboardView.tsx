@@ -88,6 +88,7 @@ export interface EmployeeDashboardViewProps {
 }
 
 const PRIORITY_WEIGHT: Record<SeverityLevel, number> = {
+  critical: 4,
   high: 3,
   medium: 2,
   low: 1,
@@ -533,8 +534,8 @@ export function EmployeeDashboardView({
             ? 'أُعيدت المهمة من المشرف لاستكمال التوثيق وإعادة الرفع.'
             : 'Task was returned by supervisor for completion and resubmission.',
         recommendation: isAr
-          ? 'استوفِ ملاحظة المشرف بدقة وأرفق صورة واضحة للموقع قبل إعادة التأكيد.'
-          : 'Address the supervisor note thoroughly and attach clear photo evidence before resubmitting.',
+          ? 'استوفِ ملاحظة المشرف بدقة واستكمل التوثيق المطلوب قبل إعادة التأكيد.'
+          : 'Address the supervisor note thoroughly and complete the required documentation before resubmitting.',
         meta: `${isAr ? 'الطابق' : 'Floor'} ${tk.floor}`,
         actionLabel: isAr ? 'تصحيح وإعادة رفع' : 'Fix & Resubmit',
         onAction: () =>
@@ -655,33 +656,6 @@ export function EmployeeDashboardView({
             ? onOpenFilteredTasks('open')
             : onNavigate('tasks'),
       });
-    }
-
-    const reportsMissingPhotos = myReports.filter(
-      (r) => !Array.isArray(r.photos) || r.photos.length === 0
-    ).length;
-    if (myReports.length >= 2 && reportsMissingPhotos > 0) {
-      const photoCoveragePct = Math.round(
-        ((myReports.length - reportsMissingPhotos) / myReports.length) * 100
-      );
-      if (photoCoveragePct < 85) {
-        items.push({
-          id: 'gap-photos',
-          source: 'target_gap',
-          severity: 'medium',
-          title: isAr
-            ? `اكتمال التوثيق المصوّر (${photoCoveragePct}% — أقل من المستهدف 85%)`
-            : `Photo Documentation Rate (${photoCoveragePct}% vs. 85% target)`,
-          detail: isAr
-            ? `يوجد (${reportsMissingPhotos}) بلاغ أو جولة مرفوعة بدون صور ميدانية داعمة.`
-            : `${reportsMissingPhotos} submitted report(s)/round(s) have no supporting field photos.`,
-          recommendation: isAr
-            ? 'احرص على التقاط صورة واضحة لكل ملاحظة أو إجراء فوري عند رفع البلاغات والجولات لتسريع اعتماد المشرف.'
-            : 'Attach clear photos for every finding and corrective action to speed up supervisor approval.',
-          actionLabel: isAr ? 'رفع جولة موثّقة' : 'Start Documented Round',
-          onAction: () => onNavigate('inspections'),
-        });
-      }
     }
 
     if (

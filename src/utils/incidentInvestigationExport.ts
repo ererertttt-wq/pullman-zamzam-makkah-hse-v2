@@ -26,18 +26,9 @@ export function getIncidentCategoryLabelAr(
 }
 
 export function getIncidentCategoryBadgeStyle(
-  category: IncidentInvestigationCategory
+  _category: IncidentInvestigationCategory
 ): string {
-  switch (category) {
-    case 'guest':
-      return 'bg-sky-50 text-sky-900 border-sky-200';
-    case 'staff':
-      return 'bg-amber-50 text-amber-900 border-amber-200';
-    case 'visitor':
-      return 'bg-violet-50 text-violet-900 border-violet-200';
-    case 'property_damage':
-      return 'bg-rose-50 text-rose-900 border-rose-200';
-  }
+  return 'bg-[#EEF2F0] text-[#1F3A31] border-[#C8D4CE]';
 }
 
 export function getPpeStatusLabelAr(status?: IncidentPpeStatus): string {
@@ -502,23 +493,23 @@ export async function renderIncidentInvestigationCardBlob(
   drawRoundedRect(ctx, PADDING - 12, PADDING - 12, INNER_W + 24, canvas.height - (PADDING - 12) * 2, 22);
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
-  ctx.strokeStyle = '#CBD7D0';
+  ctx.strokeStyle = '#CED7D2';
   ctx.lineWidth = 2;
   ctx.stroke();
 
-  // Official Pullman Zamzam Makkah Deep Emerald Header (#133A2A)
+  // Unified Official Pullman Zamzam Makkah Forest-Charcoal Header (#1F3A31)
   let y = PADDING;
   drawRoundedRect(ctx, PADDING, y, INNER_W, HEADER_H, 18);
-  ctx.fillStyle = '#133A2A';
+  ctx.fillStyle = '#1F3A31';
   ctx.fill();
 
-  // Crisp Pullman Mint bottom accent trim inside header
-  ctx.fillStyle = '#4ADE80';
+  // Subtle Pullman Forest-Sage bottom trim inside header
+  ctx.fillStyle = '#5E8474';
   ctx.fillRect(PADDING + 24, y + HEADER_H - 6, INNER_W - 48, 4);
 
   // Right side: Official hotel title & report title
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#86EFAC';
+  ctx.fillStyle = '#B7D3C6';
   ctx.font = `800 18px ${FONT}`;
   ctx.fillText(
     'فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية',
@@ -530,7 +521,7 @@ export async function renderIncidentInvestigationCardBlob(
   ctx.font = `800 32px ${FONT}`;
   ctx.fillText('تقرير التحقيق في الحادث', PADDING + INNER_W - 28, y + 92);
 
-  ctx.fillStyle = '#D1E5DB';
+  ctx.fillStyle = '#CFDCD6';
   ctx.font = `700 14.5px "Plus Jakarta Sans", ${FONT}`;
   ctx.fillText(
     'OFFICIAL INCIDENT INVESTIGATION REPORT — PULLMAN ZAMZAM MAKKAH',
@@ -543,22 +534,28 @@ export async function renderIncidentInvestigationCardBlob(
   ctx.font = `700 15px ${FONT}`;
   const catW = ctx.measureText(catText).width + 32;
   drawRoundedRect(ctx, PADDING + INNER_W - 28 - catW, y + 144, catW, 34, 10);
-  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  ctx.fillStyle = 'rgba(255,255,255,0.12)';
   ctx.fill();
-  ctx.fillStyle = '#ECFDF5';
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#FFFFFF';
   ctx.fillText(catText, PADDING + INNER_W - 44, y + 167);
 
   const isApproved =
     report.status === 'approved' || Boolean(report.managerApprovedAt);
   const statusLabel = isApproved
-    ? 'معتمد نهائياً من مدير السلامة ✓'
+    ? 'مختوم من المدير ✓'
     : 'بانتظار اعتماد مدير السلامة';
   ctx.font = `800 14.5px ${FONT}`;
   const statusW = ctx.measureText(statusLabel).width + 34;
   const statusX = PADDING + INNER_W - 28 - catW - 12 - statusW;
   drawRoundedRect(ctx, statusX, y + 144, statusW, 34, 10);
-  ctx.fillStyle = isApproved ? '#16A34A' : '#D97706';
+  ctx.fillStyle = isApproved ? '#2A3B34' : '#7C4A03';
   ctx.fill();
+  ctx.strokeStyle = isApproved ? 'rgba(139,181,163,0.6)' : 'rgba(231,210,163,0.5)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.fillText(statusLabel, statusX + statusW / 2, y + 166);
@@ -574,29 +571,29 @@ export async function renderIncidentInvestigationCardBlob(
     ctx.fillText(ch, wx, y + 66);
     wx += ctx.measureText(ch).width + 2.2;
   }
-  drawPullmanSplitEmblem(ctx, wx + 32, y + 54, 26);
+  drawPullmanSplitEmblem(ctx, wx + 32, y + 54, 26, '#8BB5A3');
 
   ctx.font = `700 13.5px "Plus Jakarta Sans", system-ui, sans-serif`;
-  ctx.fillStyle = '#E6F2EC';
+  ctx.fillStyle = '#E6EFEA';
   const enSub = 'ZAMZAM MAKKAH';
   ctx.fillText(enSub, PADDING + 30, y + 96);
   const enSubW = ctx.measureText(enSub).width;
-  ctx.fillStyle = '#4ADE80';
+  ctx.fillStyle = '#8BB5A3';
   ctx.fillText(' | ', PADDING + 30 + enSubW, y + 96);
   const pipeW = ctx.measureText(' | ').width;
-  ctx.fillStyle = '#E6F2EC';
+  ctx.fillStyle = '#E6EFEA';
   ctx.font = `700 14px ${FONT}`;
   ctx.fillText('زمزم مكة', PADDING + 30 + enSubW + pipeW, y + 96);
 
   // Reference ID pill underneath logo lockup
   drawRoundedRect(ctx, PADDING + 28, y + 114, 285, 58, 12);
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
   ctx.fill();
-  ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
-  ctx.fillStyle = '#A7F3D0';
+  ctx.fillStyle = '#B7D3C6';
   ctx.font = `700 12.5px ${FONT}`;
   ctx.fillText('الرقم المرجعي للتحقيق · REF ID', PADDING + 44, y + 135);
   ctx.fillStyle = '#FFFFFF';
@@ -608,16 +605,16 @@ export async function renderIncidentInvestigationCardBlob(
 
   // Draw all sections
   for (const sec of laidOutSections) {
-    // Section Header Bar
+    // Unified Pullman Neutral Section Header Bar
     drawRoundedRect(ctx, PADDING, y, INNER_W, 44, 10);
-    ctx.fillStyle = '#E8F1EC';
+    ctx.fillStyle = '#EEF2F0';
     ctx.fill();
-    ctx.strokeStyle = '#C3D7CC';
+    ctx.strokeStyle = '#D6DFDA';
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Number circle on right
-    ctx.fillStyle = '#133A2A';
+    // Number badge on right
+    ctx.fillStyle = '#1F3A31';
     drawRoundedRect(ctx, PADDING + INNER_W - 40, y + 7, 30, 30, 8);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
@@ -626,7 +623,7 @@ export async function renderIncidentInvestigationCardBlob(
     ctx.fillText(sec.number, PADDING + INNER_W - 25, y + 28);
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#133A2A';
+    ctx.fillStyle = '#1F3A31';
     ctx.font = `800 19px ${FONT}`;
     ctx.fillText(sec.title, PADDING + INNER_W - 52, y + 29);
 
@@ -710,10 +707,10 @@ export async function renderIncidentInvestigationCardBlob(
   // Photos section if present
   if (loadedPhotos.length > 0) {
     drawRoundedRect(ctx, PADDING, y, INNER_W, 44, 10);
-    ctx.fillStyle = '#E8F1EC';
+    ctx.fillStyle = '#EEF2F0';
     ctx.fill();
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#133A2A';
+    ctx.fillStyle = '#1F3A31';
     ctx.font = `800 18px ${FONT}`;
     ctx.fillText(
       `الصور الفوتوغرافية المرفقة للموقع (${loadedPhotos.length})`,
@@ -738,7 +735,7 @@ export async function renderIncidentInvestigationCardBlob(
       ctx.drawImage(img, px + (photoW - dw) / 2, py + (photoH - dh) / 2, dw, dh);
       ctx.restore();
       drawRoundedRect(ctx, px, py, photoW, photoH, 12);
-      ctx.strokeStyle = '#C9D6CE';
+      ctx.strokeStyle = '#CED7D2';
       ctx.lineWidth = 1.5;
       ctx.stroke();
     });
@@ -748,7 +745,7 @@ export async function renderIncidentInvestigationCardBlob(
 
   // Section 7: Signatures & Approvals
   drawRoundedRect(ctx, PADDING, y, INNER_W, 44, 10);
-  ctx.fillStyle = '#133A2A';
+  ctx.fillStyle = '#2A3B34';
   ctx.fill();
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'right';
@@ -767,7 +764,7 @@ export async function renderIncidentInvestigationCardBlob(
       time: inv.preparedDateMakkah || formatMakkahTimestamp(report.createdAt, true),
       sig: null as HTMLImageElement | null,
       stamped: true,
-      accent: '#133A2A',
+      accent: '#1F3A31',
     },
     {
       x: PADDING + boxW + 14,
@@ -783,7 +780,7 @@ export async function renderIncidentInvestigationCardBlob(
         (report.reviewedAt ? formatMakkahTimestamp(report.reviewedAt, true) : '—'),
       sig: supSigImg,
       stamped: Boolean(inv.supervisorVerifiedBy || report.reviewedByName || report.supervisorStamp),
-      accent: '#0F766E',
+      accent: '#2A3B34',
     },
     {
       x: PADDING,
@@ -800,16 +797,16 @@ export async function renderIncidentInvestigationCardBlob(
         : 'غير مختوم بعد',
       sig: mgrSigImg,
       stamped: isApproved,
-      accent: isApproved ? '#15803D' : '#94A3B8',
+      accent: isApproved ? '#1F3A31' : '#7C4A03',
     },
   ];
 
   for (const b of boxes) {
     drawRoundedRect(ctx, b.x, y, boxW, boxH, 12);
-    ctx.fillStyle = b.stamped ? '#F8FCF9' : '#F8FAFC';
+    ctx.fillStyle = b.stamped ? '#F4F8F6' : '#FAFBF9';
     ctx.fill();
-    ctx.strokeStyle = b.stamped ? b.accent : '#CBD5E1';
-    ctx.lineWidth = b.stamped ? 2 : 1;
+    ctx.strokeStyle = b.stamped ? '#B9CCC2' : '#DCE3DF';
+    ctx.lineWidth = b.stamped ? 1.8 : 1;
     ctx.stroke();
 
     ctx.textAlign = 'right';
@@ -817,11 +814,11 @@ export async function renderIncidentInvestigationCardBlob(
     ctx.font = `800 15px ${FONT}`;
     ctx.fillText(b.title, b.x + boxW - 14, y + 28);
 
-    ctx.fillStyle = '#0F172A';
+    ctx.fillStyle = '#18241F';
     ctx.font = `800 17px ${FONT}`;
     ctx.fillText(b.name, b.x + boxW - 14, y + 58);
 
-    ctx.fillStyle = '#475569';
+    ctx.fillStyle = '#55645C';
     ctx.font = `600 13px ${FONT}`;
     ctx.fillText(b.time, b.x + boxW - 14, y + 82);
 
@@ -831,13 +828,13 @@ export async function renderIncidentInvestigationCardBlob(
       ctx.drawImage(b.sig, b.x + (boxW - sw) / 2, y + 102, sw, sh);
     } else if (b.stamped) {
       drawRoundedRect(ctx, b.x + 18, y + 124, boxW - 36, 44, 10);
-      ctx.fillStyle = '#DCFCE7';
+      ctx.fillStyle = '#E7EFEA';
       ctx.fill();
-      ctx.strokeStyle = '#86EFAC';
+      ctx.strokeStyle = '#B9CCC2';
       ctx.lineWidth = 1.2;
       ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#166534';
+      ctx.fillStyle = '#1F3A31';
       ctx.font = `800 14px ${FONT}`;
       ctx.fillText('تم التحقق والاعتماد الإلكتروني ✓', b.x + boxW / 2, y + 152);
     }

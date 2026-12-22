@@ -153,12 +153,25 @@ export function FloorsDirectoryView({
         .filter((r) => r.category === 'inspection')
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
       const flTasks = tasks.filter((t) => taskMatchesFloor(t, fl));
+      const approvedFloorTasks = flTasks
+        .filter(
+          (t) => t.status === 'approved' || t.status === 'approved_by_supervisor'
+        )
+        .sort((a, b) =>
+          String(b.approvedAt || b.updatedAt || b.createdAt).localeCompare(
+            String(a.approvedAt || a.updatedAt || a.createdAt)
+          )
+        );
 
       const latestInspection = flInspections[0] || null;
-      const isInspected = Boolean(latestInspection);
+      const latestApprovedTask = approvedFloorTasks[0] || null;
+      const isInspected = Boolean(latestInspection || latestApprovedTask);
 
       const hasHighRisk = flReports.some(
-        (r) => r.severity === 'high' && !r.managerApprovedAt
+        (r) =>
+          (r.severity === 'high' || r.severity === 'critical') &&
+          r.status !== 'approved' &&
+          !r.managerApprovedAt
       );
       const hasPending =
         flReports.some(
@@ -173,10 +186,11 @@ export function FloorsDirectoryView({
         );
 
       const inspectedByMe = Boolean(
-        latestInspection &&
-          currentUser &&
-          (latestInspection.createdById === currentUser.id ||
-            latestInspection.createdByName.includes(currentUser.name))
+        currentUser &&
+          ((latestInspection &&
+            (latestInspection.createdById === currentUser.id ||
+              latestInspection.createdByName.includes(currentUser.name))) ||
+            approvedFloorTasks.some((t) => taskAssignedToUser(t, currentUser.id)))
       );
 
       let templateName = '';
@@ -187,7 +201,18 @@ export function FloorsDirectoryView({
         if (tpl) {
           templateName = lang === 'ar' ? tpl.ar : tpl.en;
         }
+      } else if (latestApprovedTask) {
+        templateName = latestApprovedTask.title;
       }
+
+      const useTaskAsLatest =
+        Boolean(latestApprovedTask) &&
+        (!latestInspection ||
+          String(
+            latestApprovedTask!.approvedAt ||
+              latestApprovedTask!.updatedAt ||
+              latestApprovedTask!.createdAt
+          ).localeCompare(latestInspection.createdAt) > 0);
 
       map.set(fl, {
         floor: fl,
@@ -199,10 +224,22 @@ export function FloorsDirectoryView({
         hasPending,
         hasHighRisk,
         inspectedByMe,
-        inspectorName: latestInspection?.createdByName || '',
-        inspectorId: latestInspection?.createdById || '',
-        inspectionDate: latestInspection?.createdAt || '',
-        inspectionZone: latestInspection?.locationZone || 'Zone 1 & Zone 2',
+        inspectorName: useTaskAsLatest
+          ? latestApprovedTask?.assignedToName || ''
+          : latestInspection?.createdByName || '',
+        inspectorId: useTaskAsLatest
+          ? latestApprovedTask?.assignedToId || ''
+          : latestInspection?.createdById || '',
+        inspectionDate: useTaskAsLatest
+          ? latestApprovedTask?.approvedAt ||
+            latestApprovedTask?.updatedAt ||
+            latestApprovedTask?.createdAt ||
+            ''
+          : latestInspection?.createdAt || '',
+        inspectionZone:
+          latestInspection?.locationZone ||
+          latestApprovedTask?.locationZone ||
+          'Zone 1 & Zone 2',
         templateName,
       });
     });

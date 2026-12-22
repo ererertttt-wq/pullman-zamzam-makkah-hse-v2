@@ -824,7 +824,9 @@ function sanitizeCategory(val: unknown): ReportCategory {
 }
 
 function sanitizeSeverity(val: unknown): SeverityLevel {
-  return val === 'high' || val === 'medium' || val === 'low' ? val : 'medium';
+  return val === 'critical' || val === 'high' || val === 'medium' || val === 'low'
+    ? val
+    : 'medium';
 }
 
 function sanitizeStatus(val: unknown): WorkflowStatus {
@@ -970,16 +972,25 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
       const managerApprovedAt = r.managerApprovedAt
         ? normalizeInput(r.managerApprovedAt)
         : undefined;
+      const supervisorApprovedAt = r.supervisorApprovedAt
+        ? normalizeInput(r.supervisorApprovedAt)
+        : undefined;
       const approvedAt = r.approvedAt
         ? normalizeInput(r.approvedAt)
         : managerApprovedAt ||
+          supervisorApprovedAt ||
           (r.status === 'approved' && reviewedAt ? reviewedAt : undefined);
       const updatedAt =
         normalizeInput(r.updatedAt) ||
         approvedAt ||
+        supervisorApprovedAt ||
         managerApprovedAt ||
         reviewedAt ||
         createdAt;
+      const effectiveSeverity: SeverityLevel =
+        r.riskLevel === 'critical' || r.severity === 'critical'
+          ? 'critical'
+          : sanitizeSeverity(r.riskLevel || r.severity);
 
       return stripUndefinedDeep({
         ...r,
@@ -997,7 +1008,16 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
         floor: normalizeInput(r.floor) || '01',
         locationZone: r.locationZone ? normalizeInput(r.locationZone) : undefined,
         area: normalizeInput(r.area),
-        severity: sanitizeSeverity(r.severity),
+        severity: effectiveSeverity,
+        riskLevel:
+          r.riskLevel === 'critical' ||
+          r.riskLevel === 'high' ||
+          r.riskLevel === 'medium' ||
+          r.riskLevel === 'low'
+            ? r.riskLevel
+            : effectiveSeverity === 'critical'
+              ? 'critical'
+              : undefined,
         status: sanitizeStatus(r.status),
         notes: String(r.notes ?? '').trim(),
         photos: sanitizePhotosArray(r.photos),
@@ -1016,6 +1036,7 @@ export function sanitizeReports(rawReports: unknown, fallback: HseReport[] = [])
           : undefined,
         reviewedByName: normalizeSupportDisplayName(normalizeInput(r.reviewedByName)),
         reviewedAt,
+        supervisorApprovedAt,
         approvedAt,
         managerNotified: Boolean(r.managerNotified),
         managerNotifiedAt: normalizeInput(r.managerNotifiedAt),
@@ -2298,6 +2319,7 @@ export async function loadStateFromIndexedDb(): Promise<HseState | null> {
 
 let legacyCachePurgedOnce = false;
 let lastCachedUsersRef: UserAccount[] | null = null;
+let lastSavedLang: 'ar' | 'en' | null = null;
 
 /**
  * Sanitizes runtime state and saves only per-device UI language preference.
@@ -2305,7 +2327,10 @@ let lastCachedUsersRef: UserAccount[] | null = null;
  */
 export function persistState(nextState: HseState, _syncIdb = false): HseState {
   const stateToSave = sanitizeLoadedState(nextState);
-  savePreferredLanguage(stateToSave.lang);
+  if (stateToSave.lang !== lastSavedLang) {
+    lastSavedLang = stateToSave.lang;
+    savePreferredLanguage(stateToSave.lang);
+  }
   if (stateToSave.users.length > 0 && stateToSave.users !== lastCachedUsersRef) {
     lastCachedUsersRef = stateToSave.users;
     saveCachedUsers(stateToSave.users);
@@ -2315,6 +2340,34 @@ export function persistState(nextState: HseState, _syncIdb = false): HseState {
     purgeLegacyLocalOperationalCache();
   }
   return stateToSave;
+}
+
+/**
+ * Fast incremental state commit for in-memory updates from already-sanitized state.
+ * Preserves unchanged array references so React useMemo caches and Firestore listeners
+ * do not needlessly recompute or re-subscribe, and skips redundant localStorage writes.
+ */
+export function persistIncrementalState(
+  prevState: HseState,
+  nextState: HseState
+): HseState {
+  if (nextState.lang !== prevState.lang && nextState.lang !== lastSavedLang) {
+    lastSavedLang = nextState.lang;
+    savePreferredLanguage(nextState.lang);
+  }
+  if (
+    nextState.users !== prevState.users &&
+    nextState.users.length > 0 &&
+    nextState.users !== lastCachedUsersRef
+  ) {
+    lastCachedUsersRef = nextState.users;
+    saveCachedUsers(nextState.users);
+  }
+  if (!legacyCachePurgedOnce) {
+    legacyCachePurgedOnce = true;
+    purgeLegacyLocalOperationalCache();
+  }
+  return nextState;
 }
 
 /**

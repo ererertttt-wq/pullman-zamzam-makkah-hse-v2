@@ -350,7 +350,15 @@ export function extractMonthKey(dateOrIso?: string): string {
  * Returns empty string if the report is NOT yet approved.
  */
 export function getReportApprovalDateIso(report?: HseReport | null): string {
-  if (!report || report.status === 'cancelled' || Boolean(report.cancelledAt)) {
+  if (
+    !report ||
+    report.status === 'cancelled' ||
+    Boolean(report.cancelledAt) ||
+    report.status === 'open' ||
+    report.status === 'returned' ||
+    report.status === 'pending_supervisor' ||
+    report.status === 'pending_manager'
+  ) {
     return '';
   }
   const isApproved =
@@ -360,6 +368,7 @@ export function getReportApprovalDateIso(report?: HseReport | null): string {
   if (!isApproved) return '';
   return (
     report.approvedAt ||
+    report.supervisorApprovedAt ||
     report.managerApprovedAt ||
     report.reviewedAt ||
     report.updatedAt ||
@@ -559,7 +568,7 @@ export function computeKpiSummary(params: {
   // Reports filtered by APPROVAL DATE when approved (so monthly KPI achievement strictly tracks report approval date and resets automatically every month)
   const matchesReportPeriodByApproval = (r: HseReport): boolean => {
     if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
-    if (scope === 'high_risk' && r.severity !== 'high') return false;
+    if (scope === 'high_risk' && r.severity !== 'high' && r.severity !== 'critical') return false;
     const approvalIso = getReportApprovalDateIso(r);
     if (!approvalIso) return false;
     if (isMonthFiltered) {
@@ -577,7 +586,7 @@ export function computeKpiSummary(params: {
 
   const filteredReports = reports.filter((r) => {
     if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
-    if (scope === 'high_risk' && r.severity !== 'high') return false;
+    if (scope === 'high_risk' && r.severity !== 'high' && r.severity !== 'critical') return false;
     // If approved, anchor strictly to approval date so cross-month approvals count in the month they were approved!
     const approvalIso = getReportApprovalDateIso(r);
     const effectiveDateIso = approvalIso || r.createdAt;
@@ -723,8 +732,12 @@ export function computeKpiSummary(params: {
     (tk) => tk.status === 'open' || tk.status === 'returned'
   ).length;
 
-  const highRiskReports = filteredReports.filter((r) => r.severity === 'high');
-  const highRiskTasks = filteredTasks.filter((tk) => tk.priority === 'high');
+  const highRiskReports = filteredReports.filter(
+    (r) => r.severity === 'high' || r.severity === 'critical'
+  );
+  const highRiskTasks = filteredTasks.filter(
+    (tk) => tk.priority === 'high' || tk.priority === 'critical'
+  );
   const highRiskTotal = highRiskReports.length + highRiskTasks.length;
   const highRiskClosed =
     highRiskReports.filter((r) => isClosedWorkflowStatus(r.status)).length +
@@ -787,8 +800,12 @@ export function computeKpiSummary(params: {
 
   const severityCounts = {
     high:
-      filteredReports.filter((r) => r.severity === 'high').length +
-      filteredTasks.filter((tk) => tk.priority === 'high').length,
+      filteredReports.filter(
+        (r) => r.severity === 'high' || r.severity === 'critical'
+      ).length +
+      filteredTasks.filter(
+        (tk) => tk.priority === 'high' || tk.priority === 'critical'
+      ).length,
     medium:
       filteredReports.filter((r) => r.severity === 'medium').length +
       filteredTasks.filter((tk) => tk.priority === 'medium').length,
@@ -1015,20 +1032,8 @@ export function computeKpiSummary(params: {
           ownTotal > 0 ? Math.round((ownClosed / ownTotal) * 100) : 0;
       }
 
-      const photoDocs =
-        memberReports.filter((r) => r.photos.length > 0).length +
-        memberTasks.filter((tk) => tk.photos.length > 0).length;
-      const docRate =
-        memberReports.length + memberTasks.length > 0
-          ? Math.round(
-              (photoDocs / (memberReports.length + memberTasks.length)) * 100
-            )
-          : completionPct;
-
       const complianceScore =
-        totalHandled === 0
-          ? 0
-          : Math.min(100, Math.round(completionPct * 0.78 + docRate * 0.22));
+        totalHandled === 0 ? 0 : Math.min(100, completionPct);
 
       let statusTier: EmployeeKpiRow['statusTier'] = 'idle';
       if (totalHandled > 0) {

@@ -16,7 +16,6 @@ import type { HseReport } from '../types';
 import {
   formatInvestigationFloorLabelAr,
   formatInvestigationFullLocationAr,
-  getIncidentCategoryBadgeStyle,
   getIncidentCategoryLabelAr,
   getPpeStatusLabelAr,
   getYesNoAr,
@@ -51,16 +50,16 @@ export function OfficialIncidentInvestigationCard({
   return (
     <article
       dir="rtl"
-      className={`bg-white text-[#14241C] rounded-2xl border border-[#CBD7D0] overflow-hidden ${
-        printMode ? 'shadow-none border-[#133A2A]/30' : 'shadow-sm'
+      className={`bg-white text-[#18241F] rounded-2xl border border-[#CED7D2] overflow-hidden ${
+        printMode ? 'shadow-none border-[#1F3A31]/35' : 'shadow-sm'
       }`}
     >
-      {/* Official Pullman Zamzam Makkah Deep Emerald Header (#133A2A) */}
-      <header className="bg-[#133A2A] text-white px-5 py-4 border-b-4 border-[#4ADE80] [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
+      {/* Unified Official Pullman Zamzam Makkah Forest-Charcoal Header (#1F3A31) */}
+      <header className="bg-[#1F3A31] text-white px-5 py-4 border-b-4 border-[#5E8474] [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           {/* Right side (RTL start): Hotel Department + Report Title + Status Pills */}
           <div className="min-w-0 space-y-1">
-            <p className="text-[11px] sm:text-xs font-extrabold text-[#86EFAC] tracking-wide">
+            <p className="text-[11px] sm:text-xs font-extrabold text-[#B7D3C6] tracking-wide">
               فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية
             </p>
             <h2 className="text-lg sm:text-xl font-black text-white leading-tight">
@@ -68,28 +67,24 @@ export function OfficialIncidentInvestigationCard({
             </h2>
             <p
               dir="ltr"
-              className="text-[10px] font-bold text-[#D1E5DB] tracking-wider uppercase text-right"
+              className="text-[10px] font-bold text-[#CFDCD6] tracking-wider uppercase text-right"
             >
               OFFICIAL INCIDENT INVESTIGATION REPORT — PULLMAN ZAMZAM MAKKAH
             </p>
             <div className="flex items-center gap-1.5 flex-wrap pt-1">
-              <span
-                className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${getIncidentCategoryBadgeStyle(
-                  inv.incidentCategory
-                )}`}
-              >
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-white/25 bg-white/12 text-white text-[11px] font-extrabold">
                 حالة الحادثة: {getIncidentCategoryLabelAr(inv.incidentCategory)}
               </span>
               <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${
                   isApproved
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-amber-500 text-white'
+                    ? 'bg-[#2A3B34] border-[#8BB5A3]/60 text-white'
+                    : 'bg-[#7C4A03]/90 border-[#E7D2A3]/50 text-white'
                 }`}
               >
                 {isApproved ? (
                   <>
-                    <ShieldCheck className="w-3.5 h-3.5" />
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#B7D3C6]" />
                     <span>مختوم من المدير</span>
                   </>
                 ) : (
@@ -108,18 +103,18 @@ export function OfficialIncidentInvestigationCard({
               <span className="text-2xl sm:text-[30px] font-normal lowercase tracking-[0.06em] leading-none text-white font-['Plus_Jakarta_Sans','Cairo',sans-serif]">
                 pullman
               </span>
-              <PullmanBrandMark size={38} color="#4ADE80" />
+              <PullmanBrandMark size={38} color="#8BB5A3" />
             </div>
-            <span className="text-[9.5px] sm:text-[10.5px] font-bold tracking-[0.1em] text-[#E6F2EC] mt-1 inline-flex items-center gap-1.5">
+            <span className="text-[9.5px] sm:text-[10.5px] font-bold tracking-[0.1em] text-[#E6EFEA] mt-1 inline-flex items-center gap-1.5">
               <span>ZAMZAM MAKKAH</span>
-              <span className="text-[#4ADE80] font-normal" aria-hidden="true">
+              <span className="text-[#8BB5A3] font-normal" aria-hidden="true">
                 |
               </span>
               <span dir="rtl" className="tracking-normal">
                 زمزم مكة
               </span>
             </span>
-            <div className="mt-1.5 px-3 py-1 rounded-lg bg-white/12 border border-[#4ADE80]/55 text-xs font-black tracking-wider font-mono-tabular text-white">
+            <div className="mt-1.5 px-3 py-1 rounded-lg bg-white/10 border border-white/25 text-xs font-black tracking-wider font-mono-tabular text-white">
               REF: {report.id}
             </div>
           </div>
@@ -128,13 +123,13 @@ export function OfficialIncidentInvestigationCard({
 
       <div className="p-4 sm:p-5 space-y-4">
         {/* Section 1: معلومات عامة عن الحادثة */}
-        <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-          <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-            <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+          <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+            <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
               1
             </span>
-            <MapPin className="w-4 h-4 text-[#133A2A]" />
-            <h3 className="text-sm font-black text-[#133A2A]">
+            <MapPin className="w-4 h-4 text-[#1F3A31]" />
+            <h3 className="text-sm font-black text-[#1F3A31]">
               معلومات عامة عن الحادثة
             </h3>
           </div>
@@ -163,13 +158,13 @@ export function OfficialIncidentInvestigationCard({
 
         {/* Section 2: بيانات الشخص المصاب OR تلفيات منشأة */}
         {isPropertyDamageOnly ? (
-          <section className="rounded-xl border border-rose-200 overflow-hidden">
-            <div className="bg-rose-50 px-3.5 py-2 border-b border-rose-200 flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-rose-700 text-white text-xs font-black flex items-center justify-center shrink-0">
+          <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+            <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
                 2
               </span>
-              <Building2 className="w-4 h-4 text-rose-700" />
-              <h3 className="text-sm font-black text-rose-900">
+              <Building2 className="w-4 h-4 text-[#1F3A31]" />
+              <h3 className="text-sm font-black text-[#1F3A31]">
                 تفاصيل تلفيات المنشأة (بدون إصابات بشرية)
               </h3>
             </div>
@@ -191,13 +186,13 @@ export function OfficialIncidentInvestigationCard({
             </div>
           </section>
         ) : (
-          <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-            <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+          <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+            <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
                 2
               </span>
-              <Stethoscope className="w-4 h-4 text-[#133A2A]" />
-              <h3 className="text-sm font-black text-[#133A2A]">
+              <Stethoscope className="w-4 h-4 text-[#1F3A31]" />
+              <h3 className="text-sm font-black text-[#1F3A31]">
                 بيانات الشخص المصاب ({getIncidentCategoryLabelAr(inv.incidentCategory)})
               </h3>
             </div>
@@ -274,13 +269,13 @@ export function OfficialIncidentInvestigationCard({
         )}
 
         {/* Section 3: بيانات الشهود (إن وجد) */}
-        <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-          <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-            <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+          <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+            <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
               3
             </span>
-            <Users className="w-4 h-4 text-[#133A2A]" />
-            <h3 className="text-sm font-black text-[#133A2A]">
+            <Users className="w-4 h-4 text-[#1F3A31]" />
+            <h3 className="text-sm font-black text-[#1F3A31]">
               بيانات الشهود (إن وجد)
             </h3>
           </div>
@@ -294,9 +289,9 @@ export function OfficialIncidentInvestigationCard({
                 {witnesses.map((w, idx) => (
                   <div
                     key={`witness-${idx}`}
-                    className="rounded-xl bg-[#FAFDFB] border border-[#DCE5DF] p-3 space-y-1"
+                    className="rounded-xl bg-[#FAFBF9] border border-[#DCE3DF] p-3 space-y-1"
                   >
-                    <p className="text-[11px] font-black text-[#133A2A]">
+                    <p className="text-[11px] font-black text-[#1F3A31]">
                       الشاهد {idx + 1}
                     </p>
                     <p className="font-bold text-slate-900">
@@ -314,13 +309,13 @@ export function OfficialIncidentInvestigationCard({
         </section>
 
         {/* Section 4: وصف الحادث والأدلة */}
-        <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-          <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-            <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+          <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+            <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
               4
             </span>
-            <FileSearch className="w-4 h-4 text-[#133A2A]" />
-            <h3 className="text-sm font-black text-[#133A2A]">
+            <FileSearch className="w-4 h-4 text-[#1F3A31]" />
+            <h3 className="text-sm font-black text-[#1F3A31]">
               وصف الحادث والأدلة
             </h3>
           </div>
@@ -383,13 +378,13 @@ export function OfficialIncidentInvestigationCard({
         {/* Section 5 & 6 side-by-side on large screens */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Section 5: تحليل الأسباب الجذرية */}
-          <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-            <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+          <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+            <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
                 5
               </span>
-              <AlertTriangle className="w-4 h-4 text-[#133A2A]" />
-              <h3 className="text-sm font-black text-[#133A2A]">
+              <AlertTriangle className="w-4 h-4 text-[#1F3A31]" />
+              <h3 className="text-sm font-black text-[#1F3A31]">
                 تحليل الأسباب الجذرية
               </h3>
             </div>
@@ -408,13 +403,13 @@ export function OfficialIncidentInvestigationCard({
           </section>
 
           {/* Section 6: الإجراءات التصحيحية والوقائية */}
-          <section className="rounded-xl border border-[#D4E0D9] overflow-hidden">
-            <div className="bg-[#EAF2EE] px-3.5 py-2 border-b border-[#D4E0D9] flex items-center gap-2">
-              <span className="w-6 h-6 rounded-lg bg-[#133A2A] text-white text-xs font-black flex items-center justify-center shrink-0">
+          <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
+            <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
+              <span className="w-6 h-6 rounded-lg bg-[#1F3A31] text-white text-xs font-black flex items-center justify-center shrink-0">
                 6
               </span>
-              <ClipboardCheck className="w-4 h-4 text-[#133A2A]" />
-              <h3 className="text-sm font-black text-[#133A2A]">
+              <ClipboardCheck className="w-4 h-4 text-[#1F3A31]" />
+              <h3 className="text-sm font-black text-[#1F3A31]">
                 الإجراءات التصحيحية والوقائية
               </h3>
             </div>
@@ -434,27 +429,27 @@ export function OfficialIncidentInvestigationCard({
         </div>
 
         {/* Section 7: الاعتماد والتوقيع */}
-        <section className="rounded-xl border-2 border-[#133A2A]/25 overflow-hidden">
-          <div className="bg-[#133A2A] text-white px-3.5 py-2 flex items-center gap-2">
-            <span className="w-6 h-6 rounded-lg bg-[#4ADE80] text-[#133A2A] text-xs font-black flex items-center justify-center shrink-0">
+        <section className="rounded-xl border border-[#CED7D2] overflow-hidden">
+          <div className="bg-[#2A3B34] text-white px-3.5 py-2 flex items-center gap-2">
+            <span className="w-6 h-6 rounded-lg bg-white/15 text-white text-xs font-black flex items-center justify-center shrink-0">
               7
             </span>
-            <UserCheck className="w-4 h-4 text-[#4ADE80]" />
+            <UserCheck className="w-4 h-4 text-[#B7D3C6]" />
             <h3 className="text-sm font-black">الاعتماد والتوقيع الرسمي</h3>
           </div>
           <div className="p-3.5 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             {/* Preparer */}
-            <div className="rounded-xl border border-[#D4E0D9] bg-[#FAFDFB] p-3 space-y-1.5">
-              <p className="text-[11px] font-black text-[#133A2A]">
+            <div className="rounded-xl border border-[#D6DFDA] bg-[#FAFBF9] p-3 space-y-1.5">
+              <p className="text-[11px] font-black text-[#1F3A31]">
                 معد التقرير
               </p>
-              <p className="text-sm font-extrabold text-slate-900">
+              <p className="text-sm font-extrabold text-[#18241F]">
                 {inv.preparerName || report.createdByName || '—'}
               </p>
-              <p className="text-[11px] font-semibold text-slate-600">
+              <p className="text-[11px] font-semibold text-[#4E5E56]">
                 {inv.preparerRoleAr || 'فريق إشراف السلامة'}
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-[#55645C]">
                 التاريخ (مكة):{' '}
                 {inv.preparedDateMakkah ||
                   formatMakkahTimestamp(report.createdAt, true)}
@@ -465,27 +460,27 @@ export function OfficialIncidentInvestigationCard({
             <div
               className={`rounded-xl border p-3 space-y-1.5 ${
                 hasSupervisorVerification
-                  ? 'border-teal-300 bg-teal-50/40'
-                  : 'border-slate-200 bg-slate-50'
+                  ? 'border-[#B9CCC2] bg-[#F4F8F6]'
+                  : 'border-[#DCE3DF] bg-[#FAFBF9]'
               }`}
             >
-              <p className="text-[11px] font-black text-teal-900">
+              <p className="text-[11px] font-black text-[#1F3A31]">
                 مشرف الوردية (التحقق الميداني)
               </p>
-              <p className="text-sm font-extrabold text-slate-900">
+              <p className="text-sm font-extrabold text-[#18241F]">
                 {inv.supervisorVerifiedBy ||
                   report.reviewedByName ||
                   report.supervisorStamp?.approverName ||
                   '—'}
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-[#55645C]">
                 {inv.supervisorVerifiedAt ||
                   (report.reviewedAt
                     ? formatMakkahTimestamp(report.reviewedAt, true)
                     : '—')}
               </p>
               {(report.supervisorSignature || inv.supervisorSignature) ? (
-                <div className="mt-1.5 rounded-lg bg-white border border-teal-200 p-1.5 flex items-center justify-center h-16">
+                <div className="mt-1.5 rounded-lg bg-white border border-[#CED7D2] p-1.5 flex items-center justify-center h-16">
                   <img
                     src={report.supervisorSignature || inv.supervisorSignature}
                     alt="توقيع مشرف الوردية"
@@ -493,7 +488,7 @@ export function OfficialIncidentInvestigationCard({
                   />
                 </div>
               ) : hasSupervisorVerification ? (
-                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-teal-100 text-teal-900 text-[11px] font-extrabold">
+                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#E7EFEA] text-[#1F3A31] border border-[#B9CCC2] text-[11px] font-extrabold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>تم التحقق من مشرف الوردية</span>
                 </div>
@@ -504,21 +499,21 @@ export function OfficialIncidentInvestigationCard({
             <div
               className={`rounded-xl border p-3 space-y-1.5 ${
                 isApproved
-                  ? 'border-emerald-400 bg-emerald-50/60'
-                  : 'border-amber-200 bg-amber-50/40'
+                  ? 'border-[#1F3A31]/40 bg-[#F4F8F6]'
+                  : 'border-[#E7D2A3] bg-[#FEF9EC]/60'
               }`}
             >
-              <p className="text-[11px] font-black text-emerald-950">
+              <p className="text-[11px] font-black text-[#1F3A31]">
                 مدير السلامة (الاعتماد النهائي)
               </p>
-              <p className="text-sm font-extrabold text-slate-900">
+              <p className="text-sm font-extrabold text-[#18241F]">
                 {isApproved
                   ? inv.managerApprovedBy ||
                     report.managerApprovedBy ||
                     'محمد العصيمي — مدير السلامة'
                   : 'بانتظار اعتماد مدير السلامة'}
               </p>
-              <p className="text-[11px] text-slate-500">
+              <p className="text-[11px] text-[#55645C]">
                 {isApproved
                   ? inv.managerApprovedAt ||
                     (report.managerApprovedAt
@@ -527,7 +522,7 @@ export function OfficialIncidentInvestigationCard({
                   : 'محمد العصيمي — مدير السلامة'}
               </p>
               {(report.managerSignature || inv.managerSignature) ? (
-                <div className="mt-1.5 rounded-lg bg-white border border-emerald-300 p-1.5 flex items-center justify-center h-16">
+                <div className="mt-1.5 rounded-lg bg-white border border-[#CED7D2] p-1.5 flex items-center justify-center h-16">
                   <img
                     src={report.managerSignature || inv.managerSignature}
                     alt="توقيع مدير السلامة"
@@ -535,12 +530,12 @@ export function OfficialIncidentInvestigationCard({
                   />
                 </div>
               ) : isApproved ? (
-                <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-[11px] font-black">
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1F3A31] text-white text-[11px] font-black">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#B7D3C6]" />
                   <span>معتمد ومختوم نهائياً من مدير السلامة</span>
                 </div>
               ) : (
-                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">
+                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FEF9EC] text-[#7C4A03] border border-[#E7D2A3] text-[11px] font-bold">
                   <Clock className="w-3.5 h-3.5" />
                   <span>بانتظار الختم النهائي</span>
                 </div>
@@ -550,8 +545,8 @@ export function OfficialIncidentInvestigationCard({
         </section>
       </div>
 
-      {/* Official Pullman Zamzam Makkah Deep Emerald Footer Bar (#133A2A) */}
-      <footer className="bg-[#133A2A] text-white border-t-[3px] border-[#4ADE80] px-4 py-3 text-center space-y-1 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
+      {/* Unified Official Pullman Zamzam Makkah Forest-Charcoal Footer Bar (#1F3A31) */}
+      <footer className="bg-[#1F3A31] text-white border-t-[3px] border-[#5E8474] px-4 py-3 text-center space-y-1 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         <p className="text-[11px] sm:text-xs font-bold tracking-wide text-white">
           فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية | توقيت مكة المكرمة (Asia/Riyadh):{' '}
           <span className="font-mono-tabular">
@@ -560,7 +555,7 @@ export function OfficialIncidentInvestigationCard({
         </p>
         <p
           dir="ltr"
-          className="text-[10px] sm:text-[11px] font-bold tracking-[0.06em] text-[#A7F3D0]"
+          className="text-[10px] sm:text-[11px] font-bold tracking-[0.06em] text-[#B7D3C6]"
         >
           ZAMZAM PULLMAN MAKKAH — Safety &amp; Occupational Health Department
         </p>
@@ -584,13 +579,13 @@ function InfoBox({
     <div
       className={`rounded-xl px-3 py-2 border ${
         highlight
-          ? 'bg-emerald-50/70 border-emerald-200'
-          : 'bg-[#FAFDFB] border-[#DCE5DF]'
+          ? 'bg-[#F4F8F6] border-[#B9CCC2]'
+          : 'bg-[#FAFBF9] border-[#DCE3DF]'
       }`}
     >
-      <p className="text-[11px] font-bold text-[#4B6356] mb-0.5">{label}</p>
+      <p className="text-[11px] font-bold text-[#55645C] mb-0.5">{label}</p>
       <p
-        className={`text-xs font-extrabold text-[#14241C] ${
+        className={`text-xs font-extrabold text-[#18241F] ${
           multiline ? 'whitespace-pre-line leading-relaxed' : 'wrap-break-word'
         }`}
       >

@@ -42,6 +42,7 @@ import {
 import {
   getLocalizedUserName,
   getRoleLabel,
+  getSeverityLabel,
   localizeZoneLabel,
 } from '../i18n';
 import { normalizeInput } from '../storage';
@@ -66,7 +67,14 @@ import {
   formatMakkahDateTimeWithShift,
   getMakkahCurrentYear,
 } from '../utils/makkahTime';
-import { isTechSupport } from '../utils/permissions';
+import {
+  getOperationalStaffUsers,
+  isQaTestAccount,
+  isSafetyManagerAccount,
+  isSupportAccount,
+  isSystemAdmin,
+  isTechSupport,
+} from '../utils/permissions';
 import {
   CURRENT_REPORT_BUILDER_CONFIG_VERSION,
   DEFAULT_FIRST_AID_COMPREHENSIVE_LOCATIONS,
@@ -82,9 +90,23 @@ import {
 import { downloadReportCardPng } from '../utils/reportExport';
 import { buildAutomatedBilingualDispatchMessage } from '../utils/unifiedWorkflow';
 
+export interface FirstAidTaskDispatchAssignment {
+  location: string;
+  assigneeId: string;
+}
+
+export interface FirstAidTaskDispatchPayload {
+  reportId?: string;
+  itemDetail: string;
+  severity: SeverityLevel;
+  extraNote?: string;
+  assignments: FirstAidTaskDispatchAssignment[];
+}
+
 export interface FieldReportsViewProps {
   lang: Language;
   user: UserAccount;
+  users?: UserAccount[];
   floors: string[];
   reports?: HseReport[];
   hotelAreas?: HotelAreaOption[];
@@ -104,6 +126,9 @@ export interface FieldReportsViewProps {
       photos: string[];
     } & Partial<UnifiedWorkflowPayload>
   ) => void | HseReport | Promise<HseReport | void>;
+  onDispatchFirstAidTasks?: (
+    payload: FirstAidTaskDispatchPayload
+  ) => void | Promise<void | { createdCount: number }>;
   onPrintReport?: (reportId: string) => void;
   onNavigateToArchive?: () => void;
 }
@@ -127,6 +152,16 @@ const LOCATION_TYPE_OPTIONS: Array<{
   { key: 'guest_room', labelAr: 'غرفة نزيل', icon: BedDouble },
   { key: 'admin_department', labelAr: 'قسم إداري / مغسلة', icon: Building2 },
   { key: 'warehouse_mep', labelAr: 'مستودع / غرفة كهرباء', icon: Zap },
+];
+
+const FIELD_REPORT_SEVERITY_OPTIONS: Array<{
+  key: SeverityLevel;
+  labelAr: string;
+}> = [
+  { key: 'low', labelAr: 'منخفضة' },
+  { key: 'medium', labelAr: 'متوسطة' },
+  { key: 'high', labelAr: 'عالية' },
+  { key: 'critical', labelAr: 'حرجة / طارئة' },
 ];
 
 function getReportTypeIcon(typeKey: string): typeof ShieldAlert {
@@ -167,14 +202,70 @@ function cleanArabicReporterName(rawName?: string): string {
   return cleaned || 'موظف السلامة';
 }
 
+function isAssignableFirstAidStaff(u: UserAccount): boolean {
+  if (
+    isTechSupport(u) ||
+    isSupportAccount(u) ||
+    isQaTestAccount(u) ||
+    isSafetyManagerAccount(u) ||
+    isSystemAdmin(u)
+  ) {
+    return false;
+  }
+  const normalizedId = normalizeInput(u.id).toLowerCase();
+  const normalizedLogin = normalizeInput(u.loginId).toLowerCase();
+  if (
+    normalizedId === '3569' ||
+    normalizedId === 'core-mgr-3569' ||
+    normalizedLogin === '3569' ||
+    normalizedId === '0000' ||
+    normalizedId === 'core-sup-0000' ||
+    normalizedLogin === '0000'
+  ) {
+    return false;
+  }
+  const combinedName = `${u.name || ''} ${u.nameAr || ''} ${u.nameEn || ''}`.toLowerCase();
+  if (
+    combinedName.includes('محمد العصيمي') ||
+    combinedName.includes('mohammad al-osaimi') ||
+    combinedName.includes('mohammed al-osaimi')
+  ) {
+    return false;
+  }
+  const roles = [u.role, ...(Array.isArray(u.roles) ? u.roles : [])]
+    .map((r) => String(r || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (
+    roles.some(
+      (r) =>
+        r === 'manager' ||
+        r === 'safety_manager' ||
+        r === 'deputy_manager' ||
+        r === 'مدير السلامة' ||
+        r === 'نائب مدير السلامة'
+    )
+  ) {
+    return false;
+  }
+  return roles.some(
+    (r) =>
+      r === 'supervisor' ||
+      r === 'lead_supervisor' ||
+      r === 'officer' ||
+      r === 'safety_monitor'
+  );
+}
+
 export function FieldReportsView({
   lang,
   user,
+  users = [],
   floors,
   reports = [],
   reportBuilderConfig,
   onSaveReportBuilderConfig,
   onSubmitReport,
+  onDispatchFirstAidTasks,
   onPrintReport,
   onNavigateToArchive,
 }: FieldReportsViewProps) {
@@ -183,6 +274,21 @@ export function FieldReportsView({
   const isSupportUser = false;
   void reportBuilderConfig;
   void onSaveReportBuilderConfig;
+
+  const assignableFirstAidStaff = useMemo(() => {
+    const operational = getOperationalStaffUsers(users);
+    const eligible = operational.filter(isAssignableFirstAidStaff);
+    const baseList = eligible.length > 0 ? eligible : operational;
+    if (isQaTestAccount(user)) {
+      const qaSelf: UserAccount = {
+        ...user,
+        role: 'supervisor',
+        roles: ['supervisor', 'officer'],
+      };
+      return [qaSelf, ...baseList.filter((u) => u.id !== qaSelf.id)];
+    }
+    return baseList;
+  }, [user, users]);
 
   const activeConfig = useMemo<ReportBuilderConfig>(
     () => getDefaultReportBuilderConfig(),
@@ -258,8 +364,12 @@ export function FieldReportsView({
   // Step 3: Location (Multi-Floor Chips + Comprehensive First Aid Locations) + Step 4 Action + Step 5 Responsible Department
   const [locationType, setLocationType] =
     useState<ReportLocationType>('floor_corridor');
-  const [selectedFirstAidLocation, setSelectedFirstAidLocation] =
-    useState<string>(firstAidLocations[0] || 'المكاتب الإدارية');
+  const [selectedFirstAidLocations, setSelectedFirstAidLocations] = useState<
+    string[]
+  >(() => [firstAidLocations[0] || 'المكاتب الإدارية']);
+  const [firstAidLocationAssignees, setFirstAidLocationAssignees] = useState<
+    Record<string, string>
+  >({});
   const [selectedFloors, setSelectedFloors] = useState<string[]>(() =>
     floors.includes('01') ? ['01'] : [floors[0] || '01']
   );
@@ -282,6 +392,8 @@ export function FieldReportsView({
   const [selectedRespDept, setSelectedRespDept] = useState<string>(
     responsibleDeptChips[0]?.labelAr || ''
   );
+  const [selectedSeverity, setSelectedSeverity] =
+    useState<SeverityLevel>('medium');
 
   // Support-only inline Add / Edit / Delete UI state (completely inactive for non-Support users)
   const [addingSection, setAddingSection] =
@@ -420,13 +532,12 @@ export function FieldReportsView({
   }, [displayedObsCategories, selectedObsCategoryId, isSafetyFollowupMode]);
 
   useEffect(() => {
-    if (
-      firstAidLocations.length > 0 &&
-      !firstAidLocations.includes(selectedFirstAidLocation)
-    ) {
-      setSelectedFirstAidLocation(firstAidLocations[0]);
-    }
-  }, [firstAidLocations, selectedFirstAidLocation]);
+    if (firstAidLocations.length === 0) return;
+    setSelectedFirstAidLocations((prev) => {
+      const valid = prev.filter((loc) => firstAidLocations.includes(loc));
+      return valid.length === prev.length ? prev : valid;
+    });
+  }, [firstAidLocations]);
 
   useEffect(() => {
     if (
@@ -618,7 +729,9 @@ export function FieldReportsView({
         ...activeConfig,
         firstAidComprehensiveLocations: [...firstAidLocations, clean],
       });
-      setSelectedFirstAidLocation(clean);
+      setSelectedFirstAidLocations((prev) =>
+        prev.includes(clean) ? prev : [...prev, clean]
+      );
       resetSupportInlineEditors();
       return;
     }
@@ -824,9 +937,15 @@ export function FieldReportsView({
         ...activeConfig,
         firstAidComprehensiveLocations: nextLocations,
       });
-      if (selectedFirstAidLocation === oldVal) {
-        setSelectedFirstAidLocation(clean);
-      }
+      setSelectedFirstAidLocations((prev) =>
+        prev.map((loc) => (loc === oldVal ? clean : loc))
+      );
+      setFirstAidLocationAssignees((prev) => {
+        if (!oldVal || !(oldVal in prev)) return prev;
+        const next = { ...prev, [clean]: prev[oldVal] };
+        delete next[oldVal];
+        return next;
+      });
       resetSupportInlineEditors();
       return;
     }
@@ -1028,9 +1147,10 @@ export function FieldReportsView({
         ...activeConfig,
         firstAidComprehensiveLocations: nextLocations,
       });
-      if (selectedFirstAidLocation === firstAidLocations[idx]) {
-        setSelectedFirstAidLocation(nextLocations[0] || '');
-      }
+      const removedLoc = firstAidLocations[idx];
+      setSelectedFirstAidLocations((prev) =>
+        prev.filter((loc) => loc !== removedLoc)
+      );
       resetSupportInlineEditors();
       return;
     }
@@ -1219,13 +1339,27 @@ export function FieldReportsView({
       : `الدور ${selectedFloorsLabel}`;
   }, [normalizedSelectedFloors, selectedFloorsLabel]);
 
+  const handleToggleFirstAidLocation = (locName: string) => {
+    setFormError(null);
+    setSelectedFirstAidLocations((prev) => {
+      if (prev.includes(locName)) {
+        return prev.filter((item) => item !== locName);
+      }
+      const next = [...prev, locName];
+      return firstAidLocations
+        .filter((item) => next.includes(item))
+        .concat(next.filter((item) => !firstAidLocations.includes(item)));
+    });
+  };
+
+  const selectedFirstAidLocationsLabel = useMemo(
+    () => selectedFirstAidLocations.join('، '),
+    [selectedFirstAidLocations]
+  );
+
   const formattedLocation = useMemo(() => {
     if (isFirstAidComprehensiveLocationMode) {
-      return (
-        selectedFirstAidLocation.trim() ||
-        firstAidLocations[0] ||
-        'المكاتب الإدارية'
-      );
+      return selectedFirstAidLocationsLabel || 'لم يتم تحديد موقع بعد';
     }
     if (locationType === 'floor_corridor') {
       return `ممرات ${floorPhraseAr} — ${zoneLabelAr}`;
@@ -1242,8 +1376,7 @@ export function FieldReportsView({
     return `${fac} — ${floorPhraseAr}`;
   }, [
     isFirstAidComprehensiveLocationMode,
-    selectedFirstAidLocation,
-    firstAidLocations,
+    selectedFirstAidLocationsLabel,
     locationType,
     floorPhraseAr,
     zoneLabelAr,
@@ -1265,7 +1398,7 @@ export function FieldReportsView({
   const resolvedAreaValue = useMemo(() => {
     if (isFirstAidComprehensiveLocationMode) {
       return (
-        selectedFirstAidLocation.trim() ||
+        selectedFirstAidLocationsLabel ||
         firstAidLocations[0] ||
         'المكاتب الإدارية'
       );
@@ -1280,7 +1413,7 @@ export function FieldReportsView({
     return resolvedFacility || 'المستودعات والمرافق الفنية';
   }, [
     isFirstAidComprehensiveLocationMode,
-    selectedFirstAidLocation,
+    selectedFirstAidLocationsLabel,
     firstAidLocations,
     locationType,
     roomNumber,
@@ -1336,9 +1469,9 @@ export function FieldReportsView({
       }
       if (
         firstAidLocations.length > 0 &&
-        !firstAidLocations.includes(selectedFirstAidLocation)
+        selectedFirstAidLocations.length === 0
       ) {
-        setSelectedFirstAidLocation(firstAidLocations[0]);
+        setSelectedFirstAidLocations([firstAidLocations[0]]);
       }
       return;
     }
@@ -1473,12 +1606,31 @@ export function FieldReportsView({
                 ]
               : []),
           ]),
-      `الإجراء الفوري المتخذ: ${selectedAction}`,
-      ...(isResolvedFixAction
-        ? ['حالة البلاغ: مغلق (تم إصلاح الملاحظة)']
-        : []),
-      'جهة التلقي / الرصد: رصد ميداني — إدارة السلامة',
-      `الجهة المسؤولة: ${selectedRespDept}`,
+      ...(isFirstAidComprehensiveLocationMode
+        ? [
+            `المواقع والموظفون المكلّفون (${selectedFirstAidLocations.length}):`,
+            ...selectedFirstAidLocations.map((locName) => {
+              const assigneeId = firstAidLocationAssignees[locName] || '';
+              const assignee = assignableFirstAidStaff.find(
+                (s) => s.id === assigneeId || s.loginId === assigneeId
+              );
+              const assigneeLabel = assignee
+                ? `${cleanArabicReporterName(getLocalizedUserName(assignee, 'ar') || assignee.name)} (#${assignee.loginId})`
+                : 'لم يتم اختيار الموظف المكلّف بعد';
+              return `• ${locName} — الموظف المكلّف: ${assigneeLabel}`;
+            }),
+            `درجة الخطورة: ${getSeverityLabel('ar', selectedSeverity)}`,
+            'جهة التلقي / الرصد: رصد ميداني — إدارة السلامة',
+          ]
+        : [
+            `الإجراء الفوري المتخذ: ${selectedAction}`,
+            `درجة الخطورة: ${getSeverityLabel('ar', selectedSeverity)}`,
+            ...(isResolvedFixAction
+              ? ['حالة البلاغ: مغلق (تم إصلاح الملاحظة)']
+              : []),
+            'جهة التلقي / الرصد: رصد ميداني — إدارة السلامة',
+            `الجهة المسؤولة: ${selectedRespDept}`,
+          ]),
       `مُعد البلاغ: ${issuerNameAr} (${issuerRoleAr})`,
       ...(cleanExtra ? [`ملاحظة إضافية / رقم غرفة: ${cleanExtra}`] : []),
     ];
@@ -1531,11 +1683,15 @@ export function FieldReportsView({
     entrapmentReleasedStatus,
     activeTypeMeta.labelAr,
     isFirstAidComprehensiveLocationMode,
+    selectedFirstAidLocations,
+    firstAidLocationAssignees,
+    assignableFirstAidStaff,
     formattedLocation,
     resolvedAreaValue,
     normalizedSelectedFloors.length,
     selectedFloorsLabel,
     selectedAction,
+    selectedSeverity,
     isResolvedFixAction,
     selectedRespDept,
     issuerNameAr,
@@ -1549,8 +1705,21 @@ export function FieldReportsView({
     setFormError(null);
 
     if (isFirstAidComprehensiveLocationMode) {
-      if (!selectedFirstAidLocation.trim()) {
-        setFormError('يرجى اختيار الموقع الشامل لصندوق الإسعافات الأولية.');
+      if (selectedFirstAidLocations.length === 0) {
+        setFormError('يرجى اختيار موقع واحد على الأقل لصناديق الإسعافات الأولية.');
+        return;
+      }
+      const unassignedSites = selectedFirstAidLocations.filter((locName) => {
+        const assigneeId = (firstAidLocationAssignees[locName] || '').trim();
+        if (!assigneeId) return true;
+        return !assignableFirstAidStaff.some(
+          (s) => s.id === assigneeId || s.loginId === assigneeId
+        );
+      });
+      if (unassignedSites.length > 0) {
+        setFormError(
+          `يرجى اختيار الموظف المكلّف لكل موقع محدد: ${unassignedSites.join('، ')}.`
+        );
         return;
       }
     } else {
@@ -1573,18 +1742,18 @@ export function FieldReportsView({
     }
 
     const isFireFault = reportType === 'fire_fault';
-    const computedAction: UnifiedActionStatus =
-      selectedAction === RESOLVED_FIX_ACTION_LABEL
+    const computedAction: UnifiedActionStatus = isFirstAidComprehensiveLocationMode
+      ? 'open'
+      : selectedAction === RESOLVED_FIX_ACTION_LABEL
         ? 'resolved'
         : activeActionMeta.actionStatus;
-    const computedSeverity: SeverityLevel =
-      computedAction === 'resolved'
-        ? 'low'
-        : isFireFault ||
-            reportType === 'field_incident' ||
-            reportType === 'safety_violation'
-          ? 'high'
-          : 'medium';
+    const computedExecutingParty = isFirstAidComprehensiveLocationMode
+      ? ('fire_department' as const)
+      : activeDeptMeta.executingParty;
+    const computedExecutorLabelAr = isFirstAidComprehensiveLocationMode
+      ? 'الأمن والسلامة'
+      : selectedRespDept;
+    const computedSeverity: SeverityLevel = selectedSeverity;
 
     const nowIso = new Date().toISOString();
     const synchronizedNotes = buildStructuredNotesForIso(nowIso);
@@ -1604,7 +1773,7 @@ export function FieldReportsView({
           ? activeFireCompMeta.labelAr
           : undefined,
       reportReceiver: 'safety',
-      executingParty: activeDeptMeta.executingParty,
+      executingParty: computedExecutingParty,
       actionStatus: computedAction,
       floor: resolvedFloorValue,
       locationZone: resolvedZoneValue,
@@ -1614,7 +1783,7 @@ export function FieldReportsView({
       issuerRoleAr,
       timestampIso: nowIso,
       customTrackLabelAr: dynamicTrackDisplay,
-      customExecutorLabelAr: selectedRespDept,
+      customExecutorLabelAr: computedExecutorLabelAr,
       customSubCategoryAr: dynamicSubCategory,
     });
 
@@ -1637,17 +1806,40 @@ export function FieldReportsView({
           ? activeFireCompMeta.labelAr
           : undefined,
       reportReceiver: 'safety' as const,
-      executingParty: activeDeptMeta.executingParty,
+      executingParty: computedExecutingParty,
       actionStatus: computedAction,
       deliveryChannel: 'not_sent' as const,
       automatedDispatchMessage: dispatchMessage,
       automatedDispatchSentAt: nowIso,
     };
 
+    const firstAidTaskAssignments: FirstAidTaskDispatchAssignment[] =
+      isFirstAidComprehensiveLocationMode
+        ? selectedFirstAidLocations.map((locName) => ({
+            location: locName,
+            assigneeId: firstAidLocationAssignees[locName] || '',
+          }))
+        : [];
+    const cleanExtraNoteSnapshot = normalizeInput(optionalExtraNote);
+
     submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const persistedReport = await onSubmitReport(submittedPayload);
+
+      if (
+        isFirstAidComprehensiveLocationMode &&
+        onDispatchFirstAidTasks &&
+        firstAidTaskAssignments.length > 0
+      ) {
+        await onDispatchFirstAidTasks({
+          reportId: persistedReport?.id,
+          itemDetail: selectedObsDetail,
+          severity: computedSeverity,
+          extraNote: cleanExtraNoteSnapshot || undefined,
+          assignments: firstAidTaskAssignments,
+        });
+      }
 
       setLastSubmittedTitle(autoReportPreview.title);
       setLastSubmittedSnapshot(
@@ -1688,6 +1880,10 @@ export function FieldReportsView({
       setRoomNumber('');
       setCustomDepartment('');
       setCustomFacility('');
+      setSelectedSeverity('medium');
+      if (isFirstAidComprehensiveLocationMode) {
+        setFirstAidLocationAssignees({});
+      }
     } finally {
       submittingRef.current = false;
       setIsSubmitting(false);
@@ -1709,18 +1905,12 @@ export function FieldReportsView({
 
   const buildDraftPreviewReport = (): HseReport => {
     const isFireFault = reportType === 'fire_fault';
-    const computedAction: UnifiedActionStatus =
-      selectedAction === RESOLVED_FIX_ACTION_LABEL
+    const computedAction: UnifiedActionStatus = isFirstAidComprehensiveLocationMode
+      ? 'open'
+      : selectedAction === RESOLVED_FIX_ACTION_LABEL
         ? 'resolved'
         : activeActionMeta.actionStatus;
-    const computedSeverity: SeverityLevel =
-      computedAction === 'resolved'
-        ? 'low'
-        : isFireFault ||
-            reportType === 'field_incident' ||
-            reportType === 'safety_violation'
-          ? 'high'
-          : 'medium';
+    const computedSeverity: SeverityLevel = selectedSeverity;
     const nowIso = new Date().toISOString();
     return {
       id: computeNextSequentialPreviewId(activeTypeMeta.category),
@@ -1751,7 +1941,9 @@ export function FieldReportsView({
           ? activeFireCompMeta.labelAr
           : undefined,
       reportReceiver: 'safety',
-      executingParty: activeDeptMeta.executingParty,
+      executingParty: isFirstAidComprehensiveLocationMode
+        ? 'fire_department'
+        : activeDeptMeta.executingParty,
       actionStatus: computedAction,
     };
   };
@@ -3036,7 +3228,7 @@ export function FieldReportsView({
 
               <div className="flex flex-wrap gap-2">
                 {firstAidLocations.map((locName, idx) => {
-                  const picked = selectedFirstAidLocation === locName;
+                  const picked = selectedFirstAidLocations.includes(locName);
                   const isEditingThis =
                     isSupportUser &&
                     editingTarget?.section === 'first_aid_location' &&
@@ -3096,10 +3288,7 @@ export function FieldReportsView({
                     >
                       <button
                         type="button"
-                        onClick={() => {
-                          setSelectedFirstAidLocation(locName);
-                          setFormError(null);
-                        }}
+                        onClick={() => handleToggleFirstAidLocation(locName)}
                         className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold cursor-pointer"
                       >
                         <MapPin
@@ -3180,6 +3369,49 @@ export function FieldReportsView({
                   );
                 })}
               </div>
+
+              {selectedFirstAidLocations.length > 0 && (
+                <div className="space-y-2">
+                  {selectedFirstAidLocations.map((locName) => (
+                    <div
+                      key={`fa-assign-${locName}`}
+                      className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
+                    >
+                      <label
+                        htmlFor={`fa-assignee-${locName}`}
+                        className="md:col-span-4 text-xs font-extrabold text-[#3B443B]"
+                      >
+                        {locName} *
+                      </label>
+                      <div className="md:col-span-8">
+                        <select
+                          id={`fa-assignee-${locName}`}
+                          value={firstAidLocationAssignees[locName] || ''}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setFirstAidLocationAssignees((prev) => ({
+                              ...prev,
+                              [locName]: nextVal,
+                            }));
+                            setFormError(null);
+                          }}
+                          className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                        >
+                          <option value="">اختر الموظف المكلّف</option>
+                          {assignableFirstAidStaff.map((staff) => (
+                            <option key={staff.id} value={staff.id}>
+                              {cleanArabicReporterName(
+                                getLocalizedUserName(staff, 'ar') || staff.name
+                              )}{' '}
+                              ({getRoleLabel('ar', staff.role)} · #{staff.loginId})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
@@ -3523,6 +3755,7 @@ export function FieldReportsView({
            ============================================================== */}
         <div className="space-y-4 pt-4 border-t border-[#EEF2EE]">
           {/* Immediate Action Chips */}
+          {!isFirstAidComprehensiveLocationMode && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -3753,8 +3986,10 @@ export function FieldReportsView({
               })}
             </div>
           </div>
+          )}
 
           {/* Responsible Department Chips */}
+          {!isFirstAidComprehensiveLocationMode && (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -3950,6 +4185,65 @@ export function FieldReportsView({
                       </span>
                     )}
                   </div>
+                );
+              })}
+            </div>
+          </div>
+          )}
+
+          {/* Severity / Risk Level Selector (4 Explicit Options) */}
+          <div
+            className={
+              isFirstAidComprehensiveLocationMode
+                ? 'space-y-2'
+                : 'space-y-2 pt-2 border-t border-[#EEF2EE]'
+            }
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[#3B443B] shrink-0" />
+                <label className="block text-xs sm:text-sm font-extrabold text-[#3B443B]">
+                  درجة الخطورة *
+                </label>
+                <span
+                  className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${
+                    selectedSeverity === 'critical'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-[#EEFBF2] border-[#86EFAC] text-[#166534]'
+                  }`}
+                >
+                  {selectedSeverity === 'critical'
+                    ? 'مسار الاعتماد: المشرف ⟵ مدير السلامة (اعتماد وختم نهائي)'
+                    : 'مسار الاعتماد: اعتماد مباشر عند المشرف دون تصعيد'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {FIELD_REPORT_SEVERITY_OPTIONS.map((sev) => {
+                const picked = selectedSeverity === sev.key;
+                return (
+                  <button
+                    key={sev.key}
+                    type="button"
+                    onClick={() => setSelectedSeverity(sev.key)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer ${
+                      picked
+                        ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
+                        : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:bg-[#F4F6F4] hover:border-[#3B443B]'
+                    }`}
+                  >
+                    <AlertTriangle
+                      className={`w-3.5 h-3.5 ${
+                        picked
+                          ? 'text-[#4ADE80]'
+                          : sev.key === 'critical'
+                            ? 'text-rose-600'
+                            : 'text-[#3B443B]'
+                      }`}
+                    />
+                    <span>{sev.labelAr}</span>
+                  </button>
                 );
               })}
             </div>

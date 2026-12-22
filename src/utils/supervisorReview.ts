@@ -27,6 +27,12 @@ export function classifyReportApprovalTrack(
   ) {
     return 'emergency_entrapment';
   }
+  const isCriticalSeverity =
+    report.severity === 'critical' || report.riskLevel === 'critical';
+  // Critical / Emergency field reports ALWAYS escalate to Safety Manager for final approval & stamp
+  if (isCriticalSeverity) {
+    return 'emergency_entrapment';
+  }
   // Pure routine floor inspections (no emergency workflow track) NEVER escalate to Safety Manager
   if (report.category === 'inspection' && !report.workflowTrack) {
     return 'routine';
@@ -37,10 +43,6 @@ export function classifyReportApprovalTrack(
   if (report.approvalTrack === 'routine') {
     return 'routine';
   }
-  // High-severity incidents / emergency reports escalate to Safety Manager
-  if (report.severity === 'high' && report.category !== 'inspection') {
-    return 'emergency_entrapment';
-  }
   const combinedText = [
     report.title || '',
     report.notes || '',
@@ -48,6 +50,7 @@ export function classifyReportApprovalTrack(
   if (EMERGENCY_ENTRAPMENT_PATTERN.test(combinedText)) {
     return 'emergency_entrapment';
   }
+  // Routine / Non-Critical field reports (low, medium, high — non-emergency) finalize directly at Supervisor level
   return 'routine';
 }
 

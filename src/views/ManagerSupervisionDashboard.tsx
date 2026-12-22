@@ -234,28 +234,44 @@ export function ManagerSupervisionDashboard({
   const floorStatusList = useMemo(() => {
     const uniqueFloors = Array.from(new Set(floors.filter(Boolean)));
     return uniqueFloors.map((fl) => {
+      const flUpper = fl.toUpperCase();
       const flReports = periodReports.filter(
-        (r) => String(r.floor || '').trim().toUpperCase() === fl.toUpperCase()
+        (r) => String(r.floor || '').trim().toUpperCase() === flUpper
       );
       const flInspections = flReports.filter(
         (r) => r.category === 'inspection'
       );
+      const flApprovedTasks = periodTasks.filter((tk) => {
+        if (tk.status !== 'approved' && tk.status !== 'approved_by_supervisor') {
+          return false;
+        }
+        const taskFloors =
+          Array.isArray(tk.floors) && tk.floors.length > 0
+            ? tk.floors
+            : String(tk.floor || '')
+                .split(/[،,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+        return taskFloors.some((tf) => tf.trim().toUpperCase() === flUpper);
+      });
       const openHighRisk = activeReports.filter(
         (r) =>
-          String(r.floor || '').trim().toUpperCase() === fl.toUpperCase() &&
-          r.severity === 'high' &&
+          String(r.floor || '').trim().toUpperCase() === flUpper &&
+          (r.severity === 'high' || r.severity === 'critical') &&
           r.status !== 'approved' &&
           !r.managerApprovedAt
       ).length;
-      const covered = flReports.length > 0;
+      const covered = flReports.length > 0 || flApprovedTasks.length > 0;
+      const totalRounds =
+        (flInspections.length || flReports.length) + flApprovedTasks.length;
       return {
         floor: fl,
-        roundsCount: flInspections.length || flReports.length,
+        roundsCount: totalRounds,
         openHighRisk,
         covered,
       };
     });
-  }, [activeReports, floors, periodReports]);
+  }, [activeReports, floors, periodReports, periodTasks]);
 
   const hotelCoveragePct = useMemo(() => {
     if (floorStatusList.length === 0) return 0;
@@ -286,7 +302,7 @@ export function ManagerSupervisionDashboard({
       const openHazards = activeReports.filter(
         (r) =>
           matchArea(r, keywords) &&
-          r.severity === 'high' &&
+          (r.severity === 'high' || r.severity === 'critical') &&
           r.status !== 'approved' &&
           !r.managerApprovedAt
       ).length;
@@ -610,7 +626,7 @@ export function ManagerSupervisionDashboard({
     () =>
       activeReports.filter(
         (r) =>
-          r.severity === 'high' &&
+          (r.severity === 'high' || r.severity === 'critical') &&
           r.status !== 'approved' &&
           !r.managerApprovedAt
       ).length,
@@ -650,7 +666,7 @@ export function ManagerSupervisionDashboard({
       .filter((r) => {
         if (logTab === 'critical_open') {
           return (
-            r.severity === 'high' &&
+            (r.severity === 'high' || r.severity === 'critical') &&
             r.status !== 'approved' &&
             !r.managerApprovedAt
           );

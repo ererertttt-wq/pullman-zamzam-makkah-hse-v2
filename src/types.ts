@@ -27,7 +27,7 @@ export function isOperationsTier(role: UserRole): boolean {
 
 export type ReportCategory = 'report' | 'incident' | 'inspection';
 
-export type SeverityLevel = 'low' | 'medium' | 'high';
+export type SeverityLevel = 'low' | 'medium' | 'high' | 'critical';
 
 export type ShiftType = 'morning' | 'evening' | 'night';
 
@@ -297,6 +297,7 @@ export interface HseReport {
   locationType?: ReportLocationType;
   area: string;
   severity: SeverityLevel;
+  riskLevel?: SeverityLevel;
   status: WorkflowStatus;
   notes: string;
   immediateAction?: string;
@@ -313,6 +314,7 @@ export interface HseReport {
   reviewedByLoginId?: string;
   reviewedByName: string;
   reviewedAt: string;
+  supervisorApprovedAt?: string;
   approvedAt?: string;
   managerNotified: boolean;
   managerNotifiedAt: string;

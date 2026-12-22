@@ -1,28 +1,23 @@
 import { CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AdminPinConfirmModal,
-  type AdminPinConfirmRequest,
-} from './components/AdminPinConfirmModal';
-import { AutomatedDispatchModal } from './components/AutomatedDispatchModal';
-import { DailyInspectionAxesModal } from './components/DailyInspectionAxesModal';
-import { EmailAccountModal } from './components/EmailAccountModal';
-import { DailyAttendancePromptModal } from './components/DailyAttendancePromptModal';
-import { EmailSendConfirmModal } from './components/EmailSendConfirmModal';
-import { EmployeeProfileModal } from './components/EmployeeProfileModal';
-import { HotelAreasManagerModal } from './components/HotelAreasManagerModal';
+  lazy,
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import type { AdminPinConfirmRequest } from './components/AdminPinConfirmModal';
 import { DEFAULT_DAILY_INSPECTION_AXES } from './constants';
-import { KpiShareModal } from './components/KpiShareModal';
 import {
   LoginScreen,
   type AdminUnlockResult,
   type LoginAttemptResult,
 } from './components/LoginScreen';
-import { NotificationsModal } from './components/NotificationsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { buildOfficialStamp } from './components/OfficialDigitalStamp';
-import { PerformanceAlertsModal } from './components/PerformanceAlertsModal';
-import { PhotoLightboxModal } from './components/PhotoLightboxModal';
 import { PrintDailyReportSheet } from './components/PrintDailyReportSheet';
 import { PrintEmployeePerformanceSheet } from './components/PrintEmployeePerformanceSheet';
 import { PrintKpiSheet } from './components/PrintKpiSheet';
@@ -30,15 +25,90 @@ import { PrintMedicalCaseSheet } from './components/PrintMedicalCaseSheet';
 import { PrintReportSheet } from './components/PrintReportSheet';
 import { PrintShiftAttendanceSheet } from './components/PrintShiftAttendanceSheet';
 import { PrintShiftHandoverSheet } from './components/PrintShiftHandoverSheet';
-import { ReportDetailModal } from './components/ReportDetailModal';
 import { type NavRouteItem, Sidebar } from './components/Sidebar';
-import {
-  SuperAdminDeleteConfirmModal,
-  SuperAdminEditModal,
-  type SuperAdminRecordTarget,
-} from './components/SuperAdminRecordModals';
+import type { SuperAdminRecordTarget } from './components/SuperAdminRecordModals';
 import { TopBar } from './components/TopBar';
-import { WhatsAppShareModal } from './components/WhatsAppShareModal';
+
+const AdminPinConfirmModal = lazy(() =>
+  import('./components/AdminPinConfirmModal').then((m) => ({
+    default: m.AdminPinConfirmModal,
+  }))
+);
+const AutomatedDispatchModal = lazy(() =>
+  import('./components/AutomatedDispatchModal').then((m) => ({
+    default: m.AutomatedDispatchModal,
+  }))
+);
+const DailyInspectionAxesModal = lazy(() =>
+  import('./components/DailyInspectionAxesModal').then((m) => ({
+    default: m.DailyInspectionAxesModal,
+  }))
+);
+const EmailAccountModal = lazy(() =>
+  import('./components/EmailAccountModal').then((m) => ({
+    default: m.EmailAccountModal,
+  }))
+);
+const DailyAttendancePromptModal = lazy(() =>
+  import('./components/DailyAttendancePromptModal').then((m) => ({
+    default: m.DailyAttendancePromptModal,
+  }))
+);
+const EmailSendConfirmModal = lazy(() =>
+  import('./components/EmailSendConfirmModal').then((m) => ({
+    default: m.EmailSendConfirmModal,
+  }))
+);
+const EmployeeProfileModal = lazy(() =>
+  import('./components/EmployeeProfileModal').then((m) => ({
+    default: m.EmployeeProfileModal,
+  }))
+);
+const HotelAreasManagerModal = lazy(() =>
+  import('./components/HotelAreasManagerModal').then((m) => ({
+    default: m.HotelAreasManagerModal,
+  }))
+);
+const KpiShareModal = lazy(() =>
+  import('./components/KpiShareModal').then((m) => ({
+    default: m.KpiShareModal,
+  }))
+);
+const NotificationsModal = lazy(() =>
+  import('./components/NotificationsModal').then((m) => ({
+    default: m.NotificationsModal,
+  }))
+);
+const PerformanceAlertsModal = lazy(() =>
+  import('./components/PerformanceAlertsModal').then((m) => ({
+    default: m.PerformanceAlertsModal,
+  }))
+);
+const PhotoLightboxModal = lazy(() =>
+  import('./components/PhotoLightboxModal').then((m) => ({
+    default: m.PhotoLightboxModal,
+  }))
+);
+const ReportDetailModal = lazy(() =>
+  import('./components/ReportDetailModal').then((m) => ({
+    default: m.ReportDetailModal,
+  }))
+);
+const SuperAdminDeleteConfirmModal = lazy(() =>
+  import('./components/SuperAdminRecordModals').then((m) => ({
+    default: m.SuperAdminDeleteConfirmModal,
+  }))
+);
+const SuperAdminEditModal = lazy(() =>
+  import('./components/SuperAdminRecordModals').then((m) => ({
+    default: m.SuperAdminEditModal,
+  }))
+);
+const WhatsAppShareModal = lazy(() =>
+  import('./components/WhatsAppShareModal').then((m) => ({
+    default: m.WhatsAppShareModal,
+  }))
+);
 import { getLocalizedUserName, getRoleLabel, getShiftLabel, t } from './i18n';
 import {
   GmailAuthExpiredError,
@@ -151,6 +221,7 @@ import {
   normalizeCredentialInput,
   normalizeInput,
   parseBackupJson,
+  persistIncrementalState,
   persistState,
   PRIMARY_CORE_MANAGER_BADGE,
   PRIMARY_CORE_MANAGER_ID,
@@ -181,6 +252,7 @@ import {
 import {
   type AutoDistributionAssignment,
   type AutoTaskConfig,
+  type SequentialFloorAssignment,
   getDefaultAutoTaskConfig,
   loadCachedAutoTaskConfig,
   sanitizeAutoTaskConfig,
@@ -190,6 +262,7 @@ import { buildKpiShareText } from './utils/kpiExport';
 import type { KpiSummary } from './utils/kpiMetrics';
 import {
   SHIFT_SCHEDULE_BY_TYPE,
+  detectActiveShift,
   formatMakkahTimestamp,
   getEmployeeAssignedShift,
   getMakkahCurrentYear,
@@ -329,45 +402,109 @@ import {
   getExecutingPartyLabel,
   resolveReportCardMetadata,
 } from './utils/unifiedWorkflow';
-import { AdminMinutesView } from './views/AdminMinutesView';
-import { DailyReportsView } from './views/DailyReportsView';
-import { DashboardView } from './views/DashboardView';
-import { ElevatorAndEntrapmentReport } from './views/ElevatorReportsView';
-import { EmployeePerformanceView } from './views/EmployeePerformanceView';
-import { FieldReportsView } from './views/FieldReportsView';
-import {
-  FinalReportsView,
-  type FinalReportApprovalFilter,
-} from './views/FinalReportsView';
-import { FloorsDirectoryView } from './views/FloorsDirectoryView';
-import {
-  type IncidentInvestigationSubmitPayload,
-  IncidentInvestigationView,
-} from './views/IncidentInvestigationView';
-import { InspectionsView } from './views/InspectionsView';
-import { KpiView } from './views/KpiView';
-import { MedicalCasesView } from './views/MedicalCasesView';
-import { OversightView } from './views/OversightView';
-import { ReportsArchiveView } from './views/ReportsArchiveView';
 import {
   buildShiftAttendanceDocId,
+  getDailyReportEffectiveStage,
   getLocalTodayIsoDate,
   getMakkahCurrentHHMM,
-  ShiftAttendanceView,
-} from './views/ShiftAttendanceView';
-import { ShiftHandoverView } from './views/ShiftHandoverView';
-import {
-  getDailyReportEffectiveStage,
   isDailyReportPendingSupervisorReview,
-} from './views/SupervisorDailyReportView';
-import { SupervisorReviewView } from './views/SupervisorReviewView';
-import {
-  type PrefilledDirective,
-  type TaskStatusFilter,
-  type TaskUpsertPayload,
-  TasksView,
+} from './utils/viewHelpers';
+import type { FirstAidTaskDispatchPayload } from './views/FieldReportsView';
+import type { FinalReportApprovalFilter } from './views/FinalReportsView';
+import type { IncidentInvestigationSubmitPayload } from './views/IncidentInvestigationView';
+import type {
+  PrefilledDirective,
+  TaskStatusFilter,
+  TaskUpsertPayload,
 } from './views/TasksView';
-import { UsersManagementView } from './views/UsersManagementView';
+
+const AdminMinutesView = lazy(() =>
+  import('./views/AdminMinutesView').then((m) => ({
+    default: m.AdminMinutesView,
+  }))
+);
+const DailyReportsView = lazy(() =>
+  import('./views/DailyReportsView').then((m) => ({
+    default: m.DailyReportsView,
+  }))
+);
+const DashboardView = lazy(() =>
+  import('./views/DashboardView').then((m) => ({ default: m.DashboardView }))
+);
+const ElevatorAndEntrapmentReport = lazy(() =>
+  import('./views/ElevatorReportsView').then((m) => ({
+    default: m.ElevatorAndEntrapmentReport,
+  }))
+);
+const EmployeePerformanceView = lazy(() =>
+  import('./views/EmployeePerformanceView').then((m) => ({
+    default: m.EmployeePerformanceView,
+  }))
+);
+const FieldReportsView = lazy(() =>
+  import('./views/FieldReportsView').then((m) => ({
+    default: m.FieldReportsView,
+  }))
+);
+const FinalReportsView = lazy(() =>
+  import('./views/FinalReportsView').then((m) => ({
+    default: m.FinalReportsView,
+  }))
+);
+const FloorsDirectoryView = lazy(() =>
+  import('./views/FloorsDirectoryView').then((m) => ({
+    default: m.FloorsDirectoryView,
+  }))
+);
+const IncidentInvestigationView = lazy(() =>
+  import('./views/IncidentInvestigationView').then((m) => ({
+    default: m.IncidentInvestigationView,
+  }))
+);
+const InspectionsView = lazy(() =>
+  import('./views/InspectionsView').then((m) => ({
+    default: m.InspectionsView,
+  }))
+);
+const KpiView = lazy(() =>
+  import('./views/KpiView').then((m) => ({ default: m.KpiView }))
+);
+const MedicalCasesView = lazy(() =>
+  import('./views/MedicalCasesView').then((m) => ({
+    default: m.MedicalCasesView,
+  }))
+);
+const OversightView = lazy(() =>
+  import('./views/OversightView').then((m) => ({ default: m.OversightView }))
+);
+const ReportsArchiveView = lazy(() =>
+  import('./views/ReportsArchiveView').then((m) => ({
+    default: m.ReportsArchiveView,
+  }))
+);
+const ShiftAttendanceView = lazy(() =>
+  import('./views/ShiftAttendanceView').then((m) => ({
+    default: m.ShiftAttendanceView,
+  }))
+);
+const ShiftHandoverView = lazy(() =>
+  import('./views/ShiftHandoverView').then((m) => ({
+    default: m.ShiftHandoverView,
+  }))
+);
+const SupervisorReviewView = lazy(() =>
+  import('./views/SupervisorReviewView').then((m) => ({
+    default: m.SupervisorReviewView,
+  }))
+);
+const TasksView = lazy(() =>
+  import('./views/TasksView').then((m) => ({ default: m.TasksView }))
+);
+const UsersManagementView = lazy(() =>
+  import('./views/UsersManagementView').then((m) => ({
+    default: m.UsersManagementView,
+  }))
+);
 
 export default function App() {
   const initialStateRef = useRef<HseState | null>(null);
@@ -648,11 +785,17 @@ export default function App() {
     []
   );
 
+  const lastSyncedLabelRef = useRef<string>('');
   const markCloudSynced = useCallback(() => {
-    setCloudSyncStatus('synced');
-    setLastSyncedTime(
-      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    );
+    const label = new Date().toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    setCloudSyncStatus((prev) => (prev === 'synced' ? prev : 'synced'));
+    if (lastSyncedLabelRef.current !== label) {
+      lastSyncedLabelRef.current = label;
+      setLastSyncedTime(label);
+    }
   }, []);
 
   useEffect(() => {
@@ -772,11 +915,13 @@ export default function App() {
     };
   }, [markCloudSynced, pushToast]);
 
-  // In-memory state updater (Cloud Firestore is the single source of truth; no operational localStorage)
+  // Fast in-memory state updater (preserves untouched collection references & avoids full deep-clone stalls)
   const updateLocalState = useCallback(
     (updater: (prev: HseState) => HseState): HseState => {
-      const next = updater(stateRef.current);
-      const saved = persistState(next, true);
+      const prev = stateRef.current;
+      const next = updater(prev);
+      if (next === prev) return prev;
+      const saved = persistIncrementalState(prev, next);
       stateRef.current = saved;
       setState(saved);
       return saved;
@@ -912,8 +1057,10 @@ export default function App() {
     };
   }, [activeUserId, markCloudSynced]);
 
+  const activeUserRolesKey = (activeUser?.roles || []).join(',');
+
   // Real-time Cloud Firestore listeners for Medical Cases, Notifications, Tasks, and Shift Handovers.
-  // Bounded with limit(), read-only inside snapshot callbacks, and cleaned up on unmount.
+  // Bounded with limit(), read-only inside snapshot callbacks, coalesced into batched state commits, and cleaned up on unmount.
   useEffect(() => {
     if (!activeUserId) {
       medicalSnapshotReadyRef.current = false;
@@ -1090,6 +1237,49 @@ export default function App() {
       );
     };
 
+    // Coalesce rapid initial/burst Firestore snapshot callbacks into a single React commit
+    // (eliminates 15+ back-to-back full-app re-renders on login/reload).
+    let pendingStateUpdaters: Array<(prev: HseState) => HseState> = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingCloudSynced = false;
+
+    const flushQueuedSnapshots = () => {
+      flushTimer = null;
+      if (!listenerActive) {
+        pendingStateUpdaters = [];
+        pendingCloudSynced = false;
+        return;
+      }
+      const batch = pendingStateUpdaters;
+      const shouldMarkSynced = pendingCloudSynced;
+      pendingStateUpdaters = [];
+      pendingCloudSynced = false;
+      if (batch.length > 0) {
+        setState((prev) => {
+          let next = prev;
+          for (const fn of batch) {
+            next = fn(next);
+          }
+          stateRef.current = next;
+          return next;
+        });
+      }
+      if (shouldMarkSynced) {
+        markCloudSynced();
+      }
+    };
+
+    const queueSnapshotState = (
+      updater: (prev: HseState) => HseState,
+      markSynced = true
+    ) => {
+      pendingStateUpdaters.push(updater);
+      if (markSynced) pendingCloudSynced = true;
+      if (flushTimer === null) {
+        flushTimer = setTimeout(flushQueuedSnapshots, 45);
+      }
+    };
+
     const unsubMedical = subscribeToMedicalCases(
       (remoteCases) => {
         if (!medicalSnapshotReadyRef.current) {
@@ -1133,21 +1323,15 @@ export default function App() {
         }
       }
 
-      setState((prev) => {
-        const mergedCases = mergeRemoteWithPendingLocal(
+      queueSnapshotState((prev) => ({
+        ...prev,
+        medicalCases: mergeRemoteWithPendingLocal(
           'medical_cases',
           remoteCases,
           prev.medicalCases || []
-        );
-        const next: HseState = {
-          ...prev,
-          medicalCases: mergedCases,
-        };
-        stateRef.current = next;
-        return next;
-      });
+        ),
+      }));
       markOperationalCollectionReady('medical');
-      markCloudSynced();
     }, undefined, employeeQueryScope);
 
     const activeRecipientTokens = activeUser
@@ -1201,7 +1385,7 @@ export default function App() {
         }
       }
 
-      setState((prev) => {
+      queueSnapshotState((prev) => {
         const prevMap = new Map(prev.notifications.map((n) => [n.id, n]));
         const mergedMap = new Map<string, HseNotification>();
         for (const n of filteredRemote) {
@@ -1223,34 +1407,29 @@ export default function App() {
         const mergedList = Array.from(mergedMap.values()).sort(
           (a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || '')
         );
-        const next: HseState = {
+        return {
           ...prev,
           notifications: mergedList,
         };
-        stateRef.current = next;
-        return next;
-      });
+      }, false);
 
       setOpenedUnreadNotifications((prev) =>
-        prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
+        prev.length === 0
+          ? prev
+          : prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
       );
     });
 
     const unsubTasks = subscribeToTasks(
       (remoteTasks) => {
-        setState((prev) => {
-          const next: HseState = {
-            ...prev,
-            tasks: mergeRemoteWithPendingLocal(
-              'tasks',
-              remoteTasks,
-              prev.tasks || []
-            ),
-          };
-          stateRef.current = next;
-          return next;
-        });
-        markCloudSynced();
+        queueSnapshotState((prev) => ({
+          ...prev,
+          tasks: mergeRemoteWithPendingLocal(
+            'tasks',
+            remoteTasks,
+            prev.tasks || []
+          ),
+        }));
       },
       undefined,
       employeeQueryScope
@@ -1258,20 +1437,15 @@ export default function App() {
 
     const unsubHandovers = subscribeToShiftHandovers(
       (remoteHandovers) => {
-        setState((prev) => {
-          const next: HseState = {
-            ...prev,
-            shiftHandovers: mergeRemoteWithPendingLocal(
-              'shift_handovers',
-              remoteHandovers,
-              prev.shiftHandovers || []
-            ),
-          };
-          stateRef.current = next;
-          return next;
-        });
+        queueSnapshotState((prev) => ({
+          ...prev,
+          shiftHandovers: mergeRemoteWithPendingLocal(
+            'shift_handovers',
+            remoteHandovers,
+            prev.shiftHandovers || []
+          ),
+        }));
         markOperationalCollectionReady('handovers');
-        markCloudSynced();
       },
       undefined,
       employeeQueryScope
@@ -1279,20 +1453,15 @@ export default function App() {
 
     const unsubReports = subscribeToReports(
       (remoteReports) => {
-        setState((prev) => {
-          const next: HseState = {
-            ...prev,
-            reports: mergeRemoteWithPendingLocal(
-              'reports',
-              remoteReports,
-              prev.reports || []
-            ),
-          };
-          stateRef.current = next;
-          return next;
-        });
+        queueSnapshotState((prev) => ({
+          ...prev,
+          reports: mergeRemoteWithPendingLocal(
+            'reports',
+            remoteReports,
+            prev.reports || []
+          ),
+        }));
         markOperationalCollectionReady('reports');
-        markCloudSynced();
       },
       undefined,
       employeeQueryScope
@@ -1301,7 +1470,7 @@ export default function App() {
     const unsubAttendances = subscribeToShiftAttendances(
       (remoteAttendances) => {
         if (!listenerActive) return;
-        setState((prev) => {
+        queueSnapshotState((prev) => {
           const mergedAttendances = mergeRemoteWithPendingLocal(
             'shift_attendances',
             remoteAttendances,
@@ -1337,16 +1506,13 @@ export default function App() {
             if (dateCmp !== 0) return dateCmp;
             return (SHIFT_RANK[b.shift] || 0) - (SHIFT_RANK[a.shift] || 0);
           });
-          const next: HseState = {
+          return {
             ...prev,
             shiftAttendances: dedupedAttendances,
           };
-          stateRef.current = next;
-          return next;
         });
         setAttendanceLoadedForUserId(activeUserId);
         markOperationalCollectionReady('attendances');
-        markCloudSynced();
       },
       () => {
         if (!listenerActive) return;
@@ -1358,33 +1524,27 @@ export default function App() {
     // so submitted/confirmed/returned daily reports appear immediately without page refresh.
     let unsubDailyReports: (() => void) | null = null;
     if (isIsolatedSession) {
-      setState((prev) => {
-        const next: HseState = {
+      queueSnapshotState(
+        (prev) => ({
           ...prev,
           supervisorDailyReports: [],
-        };
-        stateRef.current = next;
-        return next;
-      });
+        }),
+        false
+      );
       markOperationalCollectionReady('dailyReports');
     } else {
       unsubDailyReports = subscribeToSupervisorDailyReports(
         (remoteDailyReports) => {
           if (!listenerActive) return;
-          setState((prev) => {
-            const next: HseState = {
-              ...prev,
-              supervisorDailyReports: mergeRemoteWithPendingLocal(
-                'supervisor_daily_reports',
-                remoteDailyReports,
-                prev.supervisorDailyReports || []
-              ),
-            };
-            stateRef.current = next;
-            return next;
-          });
+          queueSnapshotState((prev) => ({
+            ...prev,
+            supervisorDailyReports: mergeRemoteWithPendingLocal(
+              'supervisor_daily_reports',
+              remoteDailyReports,
+              prev.supervisorDailyReports || []
+            ),
+          }));
           markOperationalCollectionReady('dailyReports');
-          markCloudSynced();
         },
         () => {
           if (!listenerActive) return;
@@ -1396,17 +1556,16 @@ export default function App() {
     void loadSystemSettingsFromFirestore().then((remoteSettings) => {
       if (!listenerActive) return;
       if (remoteSettings.hotelAreas || remoteSettings.floors) {
-        setState((prev) => {
-          const next: HseState = {
+        queueSnapshotState(
+          (prev) => ({
             ...prev,
             ...(remoteSettings.hotelAreas
               ? { hotelAreas: remoteSettings.hotelAreas }
               : {}),
             ...(remoteSettings.floors ? { floors: remoteSettings.floors } : {}),
-          };
-          stateRef.current = next;
-          return next;
-        });
+          }),
+          false
+        );
       }
       if (remoteSettings.autoTaskConfig) {
         setAutoTaskConfig(remoteSettings.autoTaskConfig);
@@ -1424,14 +1583,13 @@ export default function App() {
 
     void loadDailyInspectionAxesFromFirestore().then((remoteAxes) => {
       if (!listenerActive) return;
-      setState((prev) => {
-        const next: HseState = {
+      queueSnapshotState(
+        (prev) => ({
           ...prev,
           dailyInspectionAxes: remoteAxes,
-        };
-        stateRef.current = next;
-        return next;
-      });
+        }),
+        false
+      );
     });
 
     // Real-time role-scoped listeners for Performance Alerts & Administrative Violation Minutes
@@ -1439,15 +1597,10 @@ export default function App() {
     const unsubPerformanceAlerts = subscribeToPerformanceAlerts(
       (remoteAlerts) => {
         if (!listenerActive) return;
-        setState((prev) => {
-          const next: HseState = {
-            ...prev,
-            performanceAlerts: remoteAlerts,
-          };
-          stateRef.current = next;
-          return next;
-        });
-        markCloudSynced();
+        queueSnapshotState((prev) => ({
+          ...prev,
+          performanceAlerts: remoteAlerts,
+        }));
       },
       undefined,
       employeeQueryScope
@@ -1457,15 +1610,10 @@ export default function App() {
     const unsubAdminMinutes = subscribeToAdminMinutes(
       (remoteMinutes) => {
         if (!listenerActive) return;
-        setState((prev) => {
-          const next: HseState = {
-            ...prev,
-            adminMinutes: remoteMinutes,
-          };
-          stateRef.current = next;
-          return next;
-        });
-        markCloudSynced();
+        queueSnapshotState((prev) => ({
+          ...prev,
+          adminMinutes: remoteMinutes,
+        }));
       },
       undefined,
       employeeQueryScope
@@ -1473,6 +1621,11 @@ export default function App() {
 
     return () => {
       listenerActive = false;
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      pendingStateUpdaters = [];
       unsubMedical();
       unsubNotifications();
       unsubTasks();
@@ -1488,7 +1641,7 @@ export default function App() {
     activeUser?.loginId,
     activeUser?.username,
     activeUser?.role,
-    activeUser?.roles,
+    activeUserRolesKey,
     markCloudSynced,
     pushToast,
   ]);
@@ -3427,6 +3580,7 @@ export default function App() {
       notes: payload.notes,
       area: payload.area,
       severity: payload.severity,
+      riskLevel: payload.severity,
       workflowTrack: payload.workflowTrack,
     });
     const baseStage = resolveSubmissionApprovalStage(activeUser, isPreviewMode);
@@ -3481,6 +3635,7 @@ export default function App() {
       locationZone: payload.locationZone,
       area: payload.area,
       severity: payload.severity,
+      riskLevel: payload.severity,
       status: approvalStage,
       notes: payload.notes,
       photos: payload.photos,
@@ -3492,12 +3647,13 @@ export default function App() {
       supervisorNotes: isSupervisorDirectRoutine
         ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — المشرف: ${issuerNameAr} (#${activeUser.loginId}).`
         : approvalStage === 'pending_manager'
-          ? 'تم إعداد ومراجعة بلاغ الطوارئ / الاحتجاز من المشرف ورفعه للختم النهائي من مدير السلامة.'
+          ? 'تم إعداد ومراجعة بلاغ الطوارئ / الحرج من المشرف ورفعه للختم النهائي من مدير السلامة.'
           : '',
       ...(isSupervisorDirectRoutine || approvalStage === 'pending_manager'
         ? {
             reviewedById: activeUser.id,
             reviewedByLoginId: activeUser.loginId,
+            supervisorApprovedAt: nowIso,
           }
         : {}),
       reviewedByName:
@@ -4005,6 +4161,153 @@ export default function App() {
     }
   };
 
+  const handleDispatchFirstAidTasks = async (
+    payload: FirstAidTaskDispatchPayload
+  ): Promise<{ createdCount: number }> => {
+    if (!activeUser || !payload.assignments || payload.assignments.length === 0) {
+      return { createdCount: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    const activeShift = detectActiveShift();
+    const dueDate = getOperationalDateForShift(activeShift);
+    const taskPriority: SeverityLevel =
+      payload.severity === 'critical' ? 'high' : payload.severity;
+
+    const basePool = getOperationalStaffUsers(stateRef.current.users);
+    const eligiblePool =
+      isQaTestAccount(activeUser) && loggedInUser
+        ? [...basePool, loggedInUser]
+        : basePool;
+
+    const cleanItemDetail =
+      normalizeInput(payload.itemDetail) || 'تشييك ومتابعة الصندوق';
+    const rawTitle = `صناديق الإسعافات الأولية — ${cleanItemDetail}`;
+    const taskTitle =
+      rawTitle.length > 290 ? `${rawTitle.slice(0, 287)}...` : rawTitle;
+    const cleanExtraNote = normalizeInput(payload.extraNote || '');
+    const issuerNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+
+    const workingTasksForIdGen = [...stateRef.current.tasks];
+    const createdTasks: HseTask[] = [];
+    const createdNotifications: HseNotification[] = [];
+
+    for (let i = 0; i < payload.assignments.length; i += 1) {
+      const entry = payload.assignments[i];
+      const cleanLocation = normalizeInput(entry.location);
+      const cleanAssigneeId = normalizeInput(entry.assigneeId);
+      if (!cleanLocation || !cleanAssigneeId) continue;
+
+      const assignee = eligiblePool.find(
+        (u) => u.id === cleanAssigneeId || u.loginId === cleanAssigneeId
+      );
+      if (!assignee) continue;
+
+      const newTaskId = generateNextId('TSK', workingTasksForIdGen, 300);
+      const instructionsLines = [
+        `مهمة متابعة صناديق الإسعافات الأولية — ${cleanItemDetail}`,
+        `الموقع: ${cleanLocation}`,
+        ...(payload.reportId ? [`مرجع البلاغ: ${payload.reportId}`] : []),
+        ...(cleanExtraNote ? [`ملاحظة إضافية: ${cleanExtraNote}`] : []),
+      ];
+
+      const newTask: HseTask = {
+        id: newTaskId,
+        title: taskTitle,
+        floor: 'عام',
+        floors: ['عام'],
+        locationZone: '',
+        area: cleanLocation,
+        priority: taskPriority,
+        shift: activeShift,
+        dueDate,
+        instructions: instructionsLines.join('\n'),
+        assignedToId: assignee.loginId,
+        assignedToName: assignee.name,
+        assignedToIds: buildTaskAssigneeTokens([assignee]),
+        assignedToNames: [assignee.name],
+        assigneeConfirmations: buildInitialAssigneeConfirmations([assignee]),
+        status: 'open',
+        completionNotes: '',
+        photos: [],
+        supervisorNotes: '',
+        reviewedByName: '',
+        deliveryChannel: 'not_sent',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      workingTasksForIdGen.unshift(newTask);
+      createdTasks.push(newTask);
+
+      const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
+        activeUser,
+        assignee,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          activeShift
+        ),
+        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+      ]);
+
+      const notif: HseNotification = {
+        id: `NTF-${Date.now()}-FA-${i + 1}-${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
+        type: 'operational',
+        priority: taskPriority === 'high' ? 'urgent' : 'normal',
+        targetRole: assignee.role,
+        targetUserId: assignee.loginId,
+        targetUserIds: Array.from(
+          new Set(
+            [
+              assignee.loginId,
+              assignee.id,
+              (assignee.username || '').trim().toLowerCase(),
+            ].filter(Boolean)
+          )
+        ),
+        recipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        ...(payload.reportId ? { reportId: payload.reportId } : {}),
+        titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
+        titleEn: `New Task Assigned: ${newTask.id}`,
+        bodyAr: `أرسل ${issuerNameAr} مهمة (${newTask.title} — الموقع: ${cleanLocation}) إلى (${assignee.name}) موعدها ${dueDate}. تفقد قسم (المهام الميدانية / أدائي ومهامي).`,
+        bodyEn: `${issuerNameAr} assigned (${newTask.title} — Location: ${cleanLocation}) to (${assignee.name}), due ${dueDate}. Check "Field Tasks / My Dashboard".`,
+        read: false,
+        createdAt: nowIso,
+      };
+      createdNotifications.push(notif);
+    }
+
+    if (createdTasks.length === 0) {
+      return { createdCount: 0 };
+    }
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: [...createdTasks, ...prev.tasks],
+      notifications: [...createdNotifications, ...prev.notifications],
+    }));
+
+    for (let i = 0; i < createdTasks.length; i += 1) {
+      const tk = createdTasks[i];
+      const ntf = createdNotifications[i];
+      await syncTaskAndNotifications(tk, ntf ? [ntf] : [], next);
+    }
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم إنشاء وإرسال (${createdTasks.length}) مهمة ميدانية لصناديق الإسعافات الأولية وإشعار الموظفين المكلّفين فوراً.`
+        : `Created and dispatched (${createdTasks.length}) First Aid Kit field task(s) and notified assigned staff immediately.`,
+      'success'
+    );
+
+    return { createdCount: createdTasks.length };
+  };
+
   const handleUpdateTask = async (taskId: string, payload: TaskUpsertPayload) => {
     if (
       !activeUser ||
@@ -4330,6 +4633,161 @@ export default function App() {
     return { createdCount: createdTasks.length };
   };
 
+  const handleSequentialFloorDistribute = async (payload: {
+    assignments: SequentialFloorAssignment[];
+    lastFloorInBatch: string | null;
+    nextOfficerOffset: number;
+  }): Promise<{ createdCount: number }> => {
+    if (!activeUser) return { createdCount: 0 };
+    const canDispatch =
+      isSystemAdmin(activeUser) ||
+      hasSupervisorRole(activeUser) ||
+      activeUser.role === 'safety_monitor';
+    if (!canDispatch) {
+      pushToast('غير مصرح لك بتوزيع المهمات.', 'warning');
+      return { createdCount: 0 };
+    }
+    if (!payload.assignments || payload.assignments.length === 0) {
+      pushToast('لا توجد مهمات جاهزة للإرسال في المعاينة الحالية.', 'info');
+      return { createdCount: 0 };
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingTasksSnapshot = stateRef.current.tasks;
+    const workingTasksForIdGen = [...existingTasksSnapshot];
+    const createdTasks: HseTask[] = [];
+    const createdNotifications: HseNotification[] = [];
+
+    for (const item of payload.assignments) {
+      const officer = item.officer;
+      const newTaskId = generateNextId('TSK', workingTasksForIdGen, 300);
+      const newTask: HseTask = {
+        id: newTaskId,
+        title: item.title,
+        inspectionFrequency: 'daily',
+        floor: item.floor,
+        floors: [item.floor],
+        locationZone: 'Zone 1 & Zone 2',
+        area: item.area,
+        priority: item.priority || 'medium',
+        shift: item.shift,
+        dueDate: item.date,
+        instructions: item.instructions,
+        assignedToId: officer.loginId,
+        assignedToName: officer.name,
+        assignedToIds: buildTaskAssigneeTokens([officer]),
+        assignedToNames: [officer.name],
+        assigneeConfirmations: buildInitialAssigneeConfirmations([officer]),
+        status: 'open',
+        isAutoDistributed: true,
+        autoTaskTemplateId: 'sequential_floor_round',
+        completionNotes: '',
+        photos: [],
+        supervisorNotes: '',
+        reviewedByName: '',
+        deliveryChannel: 'not_sent',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      workingTasksForIdGen.unshift(newTask);
+      createdTasks.push(newTask);
+
+      // Routine field tasks stay in the Employee -> Supervisor workflow (no Safety Manager escalation)
+      const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
+        activeUser,
+        officer,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          item.shift
+        ),
+      ]);
+
+      const tasksPreview = item.taskItems.slice(0, 3).join('، ');
+      const moreSuffix =
+        item.taskItems.length > 3 ? ` (+${item.taskItems.length - 3})` : '';
+
+      const notif: HseNotification = {
+        id: `NTF-${Date.now()}-SEQ-${createdTasks.length}-${Math.random()
+          .toString(36)
+          .slice(2, 5)}`,
+        type: 'operational',
+        priority: item.priority === 'high' ? 'urgent' : 'normal',
+        targetRole: officer.role,
+        targetUserId: officer.loginId,
+        targetUserIds: Array.from(
+          new Set(
+            [
+              officer.loginId,
+              officer.id,
+              (officer.username || '').trim().toLowerCase(),
+            ].filter(Boolean)
+          )
+        ),
+        recipientIds,
+        isGlobalEmergency: false,
+        targetRoute: 'tasks',
+        titleAr: `مهمة وجولة تفتيش — الطابق ${item.floor}`,
+        titleEn: `Floor Inspection Task — Floor ${item.floor}`,
+        bodyAr: `تم إسناد الطابق ${item.floor} لك في ${getShiftLabel('ar', item.shift)} (${item.date}). المطلوب: ${tasksPreview}${moreSuffix}.`,
+        bodyEn: `Assigned Floor ${item.floor} (${getShiftLabel('en', item.shift)}, ${item.date}): ${tasksPreview}${moreSuffix}.`,
+        read: false,
+        createdAt: nowIso,
+      };
+      createdNotifications.push(notif);
+    }
+
+    const next = updateLocalState((prev) => ({
+      ...prev,
+      tasks: [...createdTasks, ...prev.tasks],
+      notifications: [...createdNotifications, ...prev.notifications],
+    }));
+
+    for (let i = 0; i < createdTasks.length; i += 1) {
+      const tk = createdTasks[i];
+      const ntf = createdNotifications[i];
+      await syncTaskAndNotifications(tk, ntf ? [ntf] : [], next);
+    }
+
+    // Persist last distributed floor cursor immediately to Firestore /system/settings
+    const distributedFloors = Array.from(
+      new Set(payload.assignments.map((a) => a.floor).filter(Boolean))
+    );
+    const lastFloor =
+      payload.lastFloorInBatch ||
+      distributedFloors[distributedFloors.length - 1] ||
+      autoTaskConfig.lastDistributedFloor;
+    const updatedConfig = sanitizeAutoTaskConfig({
+      ...autoTaskConfig,
+      lastDistributedFloor: lastFloor,
+      lastDistributedFloors: distributedFloors,
+      lastDistributedAt: nowIso,
+      lastDistributedBy: `${activeUser.name} (${activeUser.loginId || activeUser.id})`,
+      lastDistributedShift: payload.assignments[0]?.shift,
+      lastOfficerOffset: payload.nextOfficerOffset,
+      updatedAt: nowIso,
+      updatedBy: activeUser.id,
+    });
+    setAutoTaskConfig(updatedConfig);
+    saveCachedAutoTaskConfig(updatedConfig);
+    const cursorRes = await saveAutoTaskConfigToFirestore(
+      updatedConfig,
+      activeUser.id
+    );
+    if (!cursorRes.ok) {
+      console.warn(
+        '[SequentialFloorDistribute] Cursor saved locally; Firestore sync queued:',
+        cursorRes.error
+      );
+    }
+
+    pushToast(
+      `تم إرسال (${createdTasks.length}) مهمة وجولة تفتيش للطوابق (${distributedFloors.join('، ')}) وحفظ آخر طابق موزع (${lastFloor || '—'}) تلقائياً.`,
+      'success'
+    );
+    return { createdCount: createdTasks.length };
+  };
+
   const handleCompleteTask = async (
     taskId: string,
     completionNotes: string,
@@ -4640,6 +5098,7 @@ export default function App() {
           reviewedByLoginId: supervisorBadge,
           reviewedByName: activeUser.name,
           reviewedAt: nowIso,
+          supervisorApprovedAt: nowIso,
           approvedAt: nowIso,
           updatedAt: nowIso,
           managerNotified: false,
@@ -4663,6 +5122,7 @@ export default function App() {
           reviewedByLoginId: supervisorBadge,
           reviewedByName: activeUser.name,
           reviewedAt: nowIso,
+          supervisorApprovedAt: nowIso,
           updatedAt: nowIso,
           managerNotified: true,
           managerNotifiedAt: nowIso,
@@ -9941,42 +10401,103 @@ export default function App() {
     setWhatsappReport(report);
   };
 
-  const inspectedReport =
-    state.reports.find((r) => r.id === inspectedReportId) || null;
-  const printingReport =
-    state.reports.find((r) => r.id === printingReportId) || null;
+  const inspectedReport = useMemo(
+    () =>
+      inspectedReportId
+        ? state.reports.find((r) => r.id === inspectedReportId) || null
+        : null,
+    [inspectedReportId, state.reports]
+  );
+  const printingReport = useMemo(
+    () =>
+      printingReportId
+        ? state.reports.find((r) => r.id === printingReportId) || null
+        : null,
+    [printingReportId, state.reports]
+  );
+
+  const visibleInspectionsForView = useMemo(() => {
+    if (!activeUser) return [];
+    return activeUser.role === 'officer'
+      ? visibleReportsForUser.filter(
+          (r) =>
+            r.category === 'inspection' &&
+            !r.workflowTrack &&
+            r.createdById === activeUser.id
+        )
+      : visibleReportsForUser.filter(
+          (r) => r.category === 'inspection' && !r.workflowTrack
+        );
+  }, [activeUser, visibleReportsForUser]);
+
+  const archiveReportsForView = useMemo(
+    () =>
+      allVisibleReportsIncludingVoided.filter(
+        (r) => r.category !== 'inspection' || Boolean(r.workflowTrack)
+      ),
+    [allVisibleReportsIncludingVoided]
+  );
+
+  const navigateRoute = useCallback((route: RouteId) => {
+    startTransition(() => {
+      setActiveRoute(route);
+    });
+  }, []);
+
+  const viewFallback = (
+    <div className="flex items-center justify-center py-16">
+      <div className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-white border border-[#D8DFD8] shadow-xs text-xs font-bold text-[#3B443B]">
+        <span className="w-3.5 h-3.5 rounded-full border-2 border-[#3B443B] border-t-transparent animate-spin" />
+        <span>{state.lang === 'ar' ? 'جاري التحميل...' : 'Loading...'}</span>
+      </div>
+    </div>
+  );
 
   return (
     <>
-      {/* Dedicated Print / Save PDF Sheets */}
-      <PrintReportSheet report={printingReport} lang={state.lang} />
-      <PrintKpiSheet
-        summary={printingKpi}
-        lang={state.lang}
-        preparedByName={
-          activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
-        }
-      />
-      <PrintMedicalCaseSheet
-        medicalCase={printingMedicalCase}
-        lang={state.lang}
-      />
-      <PrintShiftHandoverSheet handover={printingShiftHandover} />
-      <PrintShiftAttendanceSheet attendance={printingShiftAttendance} />
-      <PrintDailyReportSheet
-        report={printingDailyReport}
-        lang={state.lang}
-        axes={effectiveDailyInspectionAxes}
-      />
-      <PrintEmployeePerformanceSheet
-        evaluation={printingEmployeeEval}
-        lang={state.lang}
-        preparedByName={
-          activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
-        }
-        onClose={() => setPrintingEmployeeEval(null)}
-        onSendToHrEmail={handleSendHrEvaluationEmail}
-      />
+      {/* Dedicated Print / Save PDF Sheets — mounted strictly on demand */}
+      {printingReport && (
+        <PrintReportSheet report={printingReport} lang={state.lang} />
+      )}
+      {printingKpi && (
+        <PrintKpiSheet
+          summary={printingKpi}
+          lang={state.lang}
+          preparedByName={
+            activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
+          }
+        />
+      )}
+      {printingMedicalCase && (
+        <PrintMedicalCaseSheet
+          medicalCase={printingMedicalCase}
+          lang={state.lang}
+        />
+      )}
+      {printingShiftHandover && (
+        <PrintShiftHandoverSheet handover={printingShiftHandover} />
+      )}
+      {printingShiftAttendance && (
+        <PrintShiftAttendanceSheet attendance={printingShiftAttendance} />
+      )}
+      {printingDailyReport && (
+        <PrintDailyReportSheet
+          report={printingDailyReport}
+          lang={state.lang}
+          axes={effectiveDailyInspectionAxes}
+        />
+      )}
+      {printingEmployeeEval && (
+        <PrintEmployeePerformanceSheet
+          evaluation={printingEmployeeEval}
+          lang={state.lang}
+          preparedByName={
+            activeUser ? getLocalizedUserName(activeUser, state.lang) : undefined
+          }
+          onClose={() => setPrintingEmployeeEval(null)}
+          onSendToHrEmail={handleSendHrEvaluationEmail}
+        />
+      )}
 
       {/* Toast Stack */}
       <div className="no-print fixed bottom-4 inset-x-4 sm:inset-x-auto sm:end-5 z-50 flex flex-col gap-2 max-w-md pointer-events-none">
@@ -10033,13 +10554,13 @@ export default function App() {
             previewRole={previewRole}
             onSelectPreviewRole={(role) => {
               setPreviewRole(role);
-              setActiveRoute('dashboard');
+              navigateRoute('dashboard');
               setMobileMenuOpen(false);
             }}
             onCloseMobile={() => setMobileMenuOpen(false)}
             onSelectRoute={(route) => {
-              setActiveRoute(route);
               setMobileMenuOpen(false);
+              navigateRoute(route);
             }}
             onOpenEmailAccount={() => {
               setMobileMenuOpen(false);
@@ -10276,6 +10797,7 @@ export default function App() {
               )}
 
             <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
+              <Suspense fallback={viewFallback}>
               {effectiveRoute === 'dashboard' && (
                 <DashboardView
                   lang={state.lang}
@@ -10389,19 +10911,7 @@ export default function App() {
                   inspectionTemplatesConfig={inspectionTemplatesConfig}
                   canManageHotelAreas={canManageHotelAreas(activeUser)}
                   onOpenManageHotelAreas={() => setHotelAreasModalOpen(true)}
-                  inspections={
-                    activeUser.role === 'officer'
-                      ? visibleReportsForUser.filter(
-                          (r) =>
-                            r.category === 'inspection' &&
-                            !r.workflowTrack &&
-                            r.createdById === activeUser.id
-                        )
-                      : visibleReportsForUser.filter(
-                          (r) =>
-                            r.category === 'inspection' && !r.workflowTrack
-                        )
-                  }
+                  inspections={visibleInspectionsForView}
                   preselectedFloor={preselectedFloor}
                   issuerName={
                     getLocalizedUserName(activeUser, 'ar') || activeUser.name
@@ -10445,6 +10955,7 @@ export default function App() {
                   autoTaskConfig={autoTaskConfig}
                   onSaveAutoTaskConfig={handleSaveAutoTaskConfig}
                   onAutoDistributeTasks={handleAutoDistributeShiftTasks}
+                  onSequentialFloorDistribute={handleSequentialFloorDistribute}
                   prefilledDirective={prefilledDirective}
                   onClearPrefilledDirective={() => setPrefilledDirective(null)}
                   initialStatusFilter={pendingTasksFilter}
@@ -10471,11 +10982,13 @@ export default function App() {
                 <FieldReportsView
                   lang={state.lang}
                   user={activeUser}
+                  users={operationalUsers}
                   floors={state.floors}
                   reports={visibleReportsForUser}
                   hotelAreas={state.hotelAreas}
                   reportBuilderConfig={reportBuilderConfig}
                   onSubmitReport={handleSubmitReport}
+                  onDispatchFirstAidTasks={handleDispatchFirstAidTasks}
                   onPrintReport={handlePrintReport}
                   onNavigateToArchive={() => setActiveRoute('reports_archive')}
                 />
@@ -10493,10 +11006,7 @@ export default function App() {
                 <ReportsArchiveView
                   lang={state.lang}
                   user={activeUser}
-                  reports={allVisibleReportsIncludingVoided.filter(
-                    (r) =>
-                      r.category !== 'inspection' || Boolean(r.workflowTrack)
-                  )}
+                  reports={archiveReportsForView}
                   onResubmitReport={handleResubmitReport}
                   onCloseMaintenanceReport={handleCloseMaintenanceReport}
                   onInspectReport={(id) => setInspectedReportId(id)}
@@ -10839,51 +11349,63 @@ export default function App() {
                   }
                 />
               )}
+              </Suspense>
             </main>
           </div>
         </div>
       )}
 
-      <ReportDetailModal
-        lang={state.lang}
-        report={inspectedReport}
-        canUnlock={canUnlockApprovedRecord(activeUser)}
-        onUnlockReport={handleUnlockReport}
-        onClose={() => setInspectedReportId(null)}
-        onPrint={handlePrintReport}
-        onSaveReportFile={handleSaveReportFile}
-        onShareWhatsApp={handleOpenWhatsAppShare}
-        onEmailReport={handleOpenEmailForReport}
-        onPreviewPhoto={(src) => setLightboxPhoto(src)}
-      />
+      <Suspense fallback={null}>
+      {inspectedReport && (
+        <ReportDetailModal
+          lang={state.lang}
+          report={inspectedReport}
+          canUnlock={canUnlockApprovedRecord(activeUser)}
+          onUnlockReport={handleUnlockReport}
+          onClose={() => setInspectedReportId(null)}
+          onPrint={handlePrintReport}
+          onSaveReportFile={handleSaveReportFile}
+          onShareWhatsApp={handleOpenWhatsAppShare}
+          onEmailReport={handleOpenEmailForReport}
+          onPreviewPhoto={(src) => setLightboxPhoto(src)}
+        />
+      )}
 
-      <AutomatedDispatchModal
-        lang={state.lang}
-        report={dispatchedReport}
-        onClose={() => setDispatchedReport(null)}
-        onEmailReport={handleOpenEmailForReport}
-      />
+      {dispatchedReport && (
+        <AutomatedDispatchModal
+          lang={state.lang}
+          report={dispatchedReport}
+          onClose={() => setDispatchedReport(null)}
+          onEmailReport={handleOpenEmailForReport}
+        />
+      )}
 
-      <WhatsAppShareModal
-        lang={state.lang}
-        report={whatsappReport}
-        onClose={() => setWhatsappReport(null)}
-        onToast={(msg, variant) => pushToast(msg, variant)}
-      />
+      {whatsappReport && (
+        <WhatsAppShareModal
+          lang={state.lang}
+          report={whatsappReport}
+          onClose={() => setWhatsappReport(null)}
+          onToast={(msg, variant) => pushToast(msg, variant)}
+        />
+      )}
 
-      <KpiShareModal
-        lang={state.lang}
-        summary={sharingKpi}
-        onClose={() => setSharingKpi(null)}
-        onToast={(msg, variant) => pushToast(msg, variant)}
-      />
+      {sharingKpi && (
+        <KpiShareModal
+          lang={state.lang}
+          summary={sharingKpi}
+          onClose={() => setSharingKpi(null)}
+          onToast={(msg, variant) => pushToast(msg, variant)}
+        />
+      )}
 
+      {notificationsOpen && (
       <NotificationsModal
         open={notificationsOpen}
         lang={state.lang}
-        notifications={userNotifications.filter(
-          (n) => !getDeletedNotificationIds().has(n.id)
-        )}
+        notifications={(() => {
+          const deletedIds = getDeletedNotificationIds();
+          return userNotifications.filter((n) => !deletedIds.has(n.id));
+        })()}
         performanceAlerts={state.performanceAlerts || []}
         shiftAttendances={state.shiftAttendances || []}
         currentUser={activeUser}
@@ -10956,32 +11478,28 @@ export default function App() {
             ensureTargetLoaded(targetId);
           }
 
-          // If the current user cannot access the notification's targetRoute
-          // (e.g. Safety Officer clicking a supervisor_review/final_reports notification),
-          // remap directly to the screen where their record is visible instead of dumping to dashboard.
           if (activeUser && !canAccessRouteForUser(route, activeUser)) {
             if (upperTargetId.startsWith('TSK-')) {
-              setActiveRoute('tasks');
+              navigateRoute('tasks');
               return;
             }
             if (
               upperTargetId.startsWith('ADM-') ||
               upperTargetId.startsWith('MIN-')
             ) {
-              setActiveRoute('admin_minutes');
+              navigateRoute('admin_minutes');
               return;
             }
             if (upperTargetId.startsWith('INSP-')) {
-              setActiveRoute('inspections');
+              navigateRoute('inspections');
               if (targetId) setInspectedReportId(targetId);
               return;
             }
-            setActiveRoute('reports_archive');
+            navigateRoute('reports_archive');
             if (targetId) setInspectedReportId(targetId);
             return;
           }
 
-          // Safety Manager / Admin opening a supervisor_review notification
           if (
             activeUser &&
             isSystemAdmin(activeUser) &&
@@ -10989,7 +11507,7 @@ export default function App() {
           ) {
             if (targetId) {
               if (upperTargetId.startsWith('TSK-')) {
-                setActiveRoute('tasks');
+                navigateRoute('tasks');
                 return;
               }
               const matchedDaily = (
@@ -10998,7 +11516,7 @@ export default function App() {
                 (dr) => dr.id === targetId || dr.reportNumber === targetId
               );
               if (matchedDaily) {
-                setActiveRoute('supervisor_daily_report');
+                navigateRoute('supervisor_daily_report');
                 return;
               }
               const matchedReport = stateRef.current.reports.find(
@@ -11012,18 +11530,17 @@ export default function App() {
                 !matchedReport.managerApprovedAt
               ) {
                 setPendingFinalReportsFilter('awaiting_manager');
-                setActiveRoute('final_reports');
+                navigateRoute('final_reports');
                 return;
               }
-              setActiveRoute('oversight');
+              navigateRoute('oversight');
               setInspectedReportId(targetId);
               return;
             }
-            setActiveRoute('oversight');
+            navigateRoute('oversight');
             return;
           }
 
-          // When opening final_reports for a specific item, pre-select the matching approval filter
           if (route === 'final_reports') {
             if (targetId) {
               const matchedRep = stateRef.current.reports.find(
@@ -11048,12 +11565,10 @@ export default function App() {
                 isAlreadyApproved ? 'all' : 'awaiting_manager'
               );
             }
-            setActiveRoute('final_reports');
+            navigateRoute('final_reports');
             return;
           }
 
-          // If a Supervisor clicks supervisor_review for a record that has already been confirmed/approved,
-          // open its appropriate viewable archive/tasks screen rather than an empty review queue.
           if (
             activeUser &&
             hasSupervisorRole(activeUser) &&
@@ -11071,7 +11586,7 @@ export default function App() {
                 matchedTk.status !== 'completed_by_staff' &&
                 matchedTk.status !== 'open'
               ) {
-                setActiveRoute('tasks');
+                navigateRoute('tasks');
                 return;
               }
             } else {
@@ -11079,7 +11594,7 @@ export default function App() {
                 (r) => r.id === targetId
               );
               if (matchedRep && matchedRep.status !== 'pending_supervisor') {
-                setActiveRoute(
+                navigateRoute(
                   upperTargetId.startsWith('INSP-') && !matchedRep.workflowTrack
                     ? 'inspections'
                     : 'reports_archive'
@@ -11090,7 +11605,7 @@ export default function App() {
             }
           }
 
-          setActiveRoute(route);
+          navigateRoute(route);
         }}
         onInspectReport={(id) => {
           const upperId = id.trim().toUpperCase();
@@ -11106,7 +11621,7 @@ export default function App() {
                 );
               });
             }
-            setActiveRoute('tasks');
+            navigateRoute('tasks');
             return;
           }
 
@@ -11118,9 +11633,9 @@ export default function App() {
               hasSupervisorRole(activeUser) &&
               !isSystemAdmin(activeUser)
             ) {
-              setActiveRoute('supervisor_review');
+              navigateRoute('supervisor_review');
             } else {
-              setActiveRoute('supervisor_daily_report');
+              navigateRoute('supervisor_daily_report');
             }
           };
 
@@ -11181,11 +11696,12 @@ export default function App() {
         onEmailNotification={handleOpenEmailForNotification}
         onViewMedicalCase={(mcId) => {
           setHighlightedMedicalCaseId(mcId);
-          setActiveRoute('medical_cases');
+          navigateRoute('medical_cases');
         }}
       />
+      )}
 
-      {activeUser && (
+      {activeUser && emailAccountOpen && (
         <EmailAccountModal
           open={emailAccountOpen}
           lang={state.lang}
@@ -11202,64 +11718,68 @@ export default function App() {
         />
       )}
 
-      <EmailSendConfirmModal
-        open={Boolean(emailDraft)}
-        lang={state.lang}
-        activeUser={activeUser}
-        initialDraft={emailDraft}
-        users={operationalUsers}
-        googleSession={googleSession}
-        hasActiveToken={hasActiveGmailToken}
-        connecting={emailConnecting}
-        sending={emailSending}
-        errorMsg={emailSendError}
-        onClose={() => {
-          setEmailDraft(null);
-          setEmailSendError(null);
-        }}
-        onConnectGmail={handleConnectGmailForSend}
-        onConfirmSend={handleConfirmSendEmail}
-      />
-
-      <PhotoLightboxModal
-        src={lightboxPhoto}
-        onClose={() => setLightboxPhoto(null)}
-      />
-
-      {canManageAllRecords && (
-        <>
-          <SuperAdminEditModal
-            target={adminEditTarget}
-            lang={state.lang}
-            floors={state.floors}
-            isBusy={adminActionBusy}
-            errorMsg={adminActionError}
-            onCancel={() => {
-              if (!adminActionBusy) {
-                setAdminEditTarget(null);
-                setAdminActionError(null);
-              }
-            }}
-            onSave={handleAdminSaveEdit}
-          />
-
-          <SuperAdminDeleteConfirmModal
-            target={adminDeleteTarget}
-            lang={state.lang}
-            isBusy={adminActionBusy}
-            errorMsg={adminActionError}
-            onCancel={() => {
-              if (!adminActionBusy) {
-                setAdminDeleteTarget(null);
-                setAdminActionError(null);
-              }
-            }}
-            onConfirm={handleAdminConfirmDelete}
-          />
-        </>
+      {emailDraft && (
+        <EmailSendConfirmModal
+          open={Boolean(emailDraft)}
+          lang={state.lang}
+          activeUser={activeUser}
+          initialDraft={emailDraft}
+          users={operationalUsers}
+          googleSession={googleSession}
+          hasActiveToken={hasActiveGmailToken}
+          connecting={emailConnecting}
+          sending={emailSending}
+          errorMsg={emailSendError}
+          onClose={() => {
+            setEmailDraft(null);
+            setEmailSendError(null);
+          }}
+          onConnectGmail={handleConnectGmailForSend}
+          onConfirmSend={handleConfirmSendEmail}
+        />
       )}
 
-      {activeUser && canManageHotelAreas(activeUser) && (
+      {lightboxPhoto && (
+        <PhotoLightboxModal
+          src={lightboxPhoto}
+          onClose={() => setLightboxPhoto(null)}
+        />
+      )}
+
+      {canManageAllRecords && adminEditTarget && (
+        <SuperAdminEditModal
+          target={adminEditTarget}
+          lang={state.lang}
+          floors={state.floors}
+          isBusy={adminActionBusy}
+          errorMsg={adminActionError}
+          onCancel={() => {
+            if (!adminActionBusy) {
+              setAdminEditTarget(null);
+              setAdminActionError(null);
+            }
+          }}
+          onSave={handleAdminSaveEdit}
+        />
+      )}
+
+      {canManageAllRecords && adminDeleteTarget && (
+        <SuperAdminDeleteConfirmModal
+          target={adminDeleteTarget}
+          lang={state.lang}
+          isBusy={adminActionBusy}
+          errorMsg={adminActionError}
+          onCancel={() => {
+            if (!adminActionBusy) {
+              setAdminDeleteTarget(null);
+              setAdminActionError(null);
+            }
+          }}
+          onConfirm={handleAdminConfirmDelete}
+        />
+      )}
+
+      {activeUser && canManageHotelAreas(activeUser) && hotelAreasModalOpen && (
         <HotelAreasManagerModal
           open={hotelAreasModalOpen}
           lang={state.lang}
@@ -11269,7 +11789,7 @@ export default function App() {
         />
       )}
 
-      {activeUser && canManageDailyAxes(activeUser) && (
+      {activeUser && canManageDailyAxes(activeUser) && dailyAxesModalOpen && (
         <DailyInspectionAxesModal
           open={dailyAxesModalOpen}
           lang={state.lang}
@@ -11280,7 +11800,9 @@ export default function App() {
         />
       )}
 
-      {activeUser && canManagePerformanceAlerts(activeUser) && (
+      {activeUser &&
+        canManagePerformanceAlerts(activeUser) &&
+        performanceAlertModalState.open && (
         <PerformanceAlertsModal
           open={performanceAlertModalState.open}
           lang={state.lang}
@@ -11299,7 +11821,7 @@ export default function App() {
         />
       )}
 
-      {activeUser && (
+      {activeUser && profileModalOpen && (
         <EmployeeProfileModal
           open={profileModalOpen}
           lang={state.lang}
@@ -11312,13 +11834,16 @@ export default function App() {
         />
       )}
 
-      <AdminPinConfirmModal
-        request={adminPinConfirmRequest}
-        lang={state.lang}
-        onClose={() => setAdminPinConfirmRequest(null)}
-      />
+      {adminPinConfirmRequest && (
+        <AdminPinConfirmModal
+          request={adminPinConfirmRequest}
+          lang={state.lang}
+          onClose={() => setAdminPinConfirmRequest(null)}
+        />
+      )}
 
       {activeUser &&
+        dailyAttendancePromptOpen &&
         previewRole === null &&
         !isPreviewMode &&
         canAutoCheckInUser(activeUser, isPreviewMode) && (
@@ -11348,6 +11873,7 @@ export default function App() {
             onSkip={handleSkipDailyCheckIn}
           />
         )}
+      </Suspense>
 
       <OfflineIndicator lang={state.lang} />
     </>

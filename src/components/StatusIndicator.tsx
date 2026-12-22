@@ -89,6 +89,13 @@ export function SeverityIndicator({
   lang: Language;
 }) {
   const label = getSeverityLabel(lang, level);
+  if (level === 'critical') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-xs font-extrabold text-rose-800">
+        {lang === 'ar' ? `الخطورة: ${label}` : `Severity: ${label}`}
+      </span>
+    );
+  }
   const tone =
     level === 'high'
       ? 'text-rose-700'

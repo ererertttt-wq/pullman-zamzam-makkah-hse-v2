@@ -969,6 +969,170 @@ async function startServer() {
     if (fs.existsSync(publicDir)) {
       app.use(express.static(publicDir, { setHeaders: pwaHeaders }));
     }
+    // Prevent browsers (especially Safari/WebKit) from mixing cached /src modules
+    // or immutable-cached Vite dep chunks across restarts (which causes duplicate React instances),
+    // and enforce singleton React / ReactDOM exports in dev mode.
+    app.use((req: Request, res: Response, next) => {
+      const urlPath = req.path || '';
+      const isReactDepChunk =
+        urlPath.startsWith('/node_modules/.vite/deps/react') &&
+        urlPath.endsWith('.js');
+      const isNoCacheDevAsset =
+        urlPath === '/' ||
+        urlPath.endsWith('.html') ||
+        urlPath.startsWith('/src/') ||
+        urlPath.startsWith('/@') ||
+        isReactDepChunk;
+
+      if (isNoCacheDevAsset) {
+        delete req.headers['if-none-match'];
+        delete req.headers['if-modified-since'];
+
+        const originalSetHeader = res.setHeader.bind(res);
+        res.setHeader = ((
+          name: string,
+          value: number | string | readonly string[]
+        ) => {
+          const lower = name.toLowerCase();
+          if (lower === 'etag' || lower === 'last-modified') {
+            return res;
+          }
+          if (lower === 'cache-control') {
+            return originalSetHeader(
+              'Cache-Control',
+              'no-store, no-cache, must-revalidate, max-age=0'
+            );
+          }
+          return originalSetHeader(name, value);
+        }) as typeof res.setHeader;
+
+        const originalWriteHead = res.writeHead.bind(res);
+        res.writeHead = ((
+          statusCode: number,
+          reasonOrHeaders?: unknown,
+          maybeHeaders?: unknown
+        ) => {
+          const sanitizeHeaders = (hdrs: unknown) => {
+            if (!hdrs || typeof hdrs !== 'object' || Array.isArray(hdrs)) {
+              return hdrs;
+            }
+            const clean: Record<string, unknown> = {};
+            for (const [k, v] of Object.entries(
+              hdrs as Record<string, unknown>
+            )) {
+              const lower = k.toLowerCase();
+              if (lower === 'etag' || lower === 'last-modified') continue;
+              if (lower === 'cache-control') {
+                clean['Cache-Control'] =
+                  'no-store, no-cache, must-revalidate, max-age=0';
+                continue;
+              }
+              clean[k] = v;
+            }
+            return clean;
+          };
+
+          res.removeHeader('ETag');
+          res.removeHeader('Last-Modified');
+          originalSetHeader(
+            'Cache-Control',
+            'no-store, no-cache, must-revalidate, max-age=0'
+          );
+          if (typeof reasonOrHeaders === 'string') {
+            return (originalWriteHead as (...args: unknown[]) => Response)(
+              statusCode,
+              reasonOrHeaders,
+              sanitizeHeaders(maybeHeaders)
+            );
+          }
+          if (reasonOrHeaders !== undefined) {
+            return (originalWriteHead as (...args: unknown[]) => Response)(
+              statusCode,
+              sanitizeHeaders(reasonOrHeaders)
+            );
+          }
+          return originalWriteHead(statusCode);
+        }) as typeof res.writeHead;
+
+        originalSetHeader(
+          'Cache-Control',
+          'no-store, no-cache, must-revalidate, max-age=0'
+        );
+        originalSetHeader('Pragma', 'no-cache');
+        originalSetHeader('Expires', '0');
+      }
+
+      if (isReactDepChunk && req.method === 'GET') {
+        const chunks: Buffer[] = [];
+        const originalWrite = res.write.bind(res);
+        const originalEnd = res.end.bind(res);
+
+        res.write = ((
+          chunk: unknown,
+          encoding?: BufferEncoding | (() => void),
+          cb?: () => void
+        ) => {
+          if (chunk !== undefined && chunk !== null) {
+            chunks.push(
+              Buffer.isBuffer(chunk)
+                ? chunk
+                : Buffer.from(
+                    String(chunk),
+                    typeof encoding === 'string' ? encoding : 'utf8'
+                  )
+            );
+          }
+          const done = typeof encoding === 'function' ? encoding : cb;
+          if (done) done();
+          return true;
+        }) as typeof res.write;
+
+        res.end = ((
+          chunk?: unknown,
+          encoding?: BufferEncoding | (() => void),
+          cb?: () => void
+        ) => {
+          if (
+            chunk !== undefined &&
+            chunk !== null &&
+            typeof chunk !== 'function'
+          ) {
+            chunks.push(
+              Buffer.isBuffer(chunk)
+                ? chunk
+                : Buffer.from(
+                    String(chunk),
+                    typeof encoding === 'string' ? encoding : 'utf8'
+                  )
+            );
+          }
+          const bodyStr = Buffer.concat(chunks).toString('utf8');
+          const patched = bodyStr
+            .replace(
+              'module.exports = require_react_development();',
+              'module.exports = (globalThis.__VITE_SINGLETON_REACT__ || (globalThis.__VITE_SINGLETON_REACT__ = require_react_development()));'
+            )
+            .replace(
+              'module.exports = require_react_dom_development();',
+              'module.exports = (globalThis.__VITE_SINGLETON_REACT_DOM__ || (globalThis.__VITE_SINGLETON_REACT_DOM__ = require_react_dom_development()));'
+            );
+          const outBuf = Buffer.from(patched, 'utf8');
+          res.removeHeader('Content-Length');
+          res.setHeader('Content-Length', outBuf.length);
+          res.write = originalWrite;
+          res.end = originalEnd;
+          const done =
+            typeof chunk === 'function'
+              ? chunk
+              : typeof encoding === 'function'
+                ? encoding
+                : cb;
+          return originalEnd(outBuf, done as (() => void) | undefined);
+        }) as typeof res.end;
+      }
+
+      next();
+    });
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },

@@ -1311,12 +1311,19 @@ export async function flushOfflineWriteQueueToFirestore(): Promise<{
   ok: boolean;
   flushedCount: number;
 }> {
-  if (writeQuotaExhausted || isBrowserOffline()) {
-    return { ok: false, flushedCount: 0 };
-  }
   const initialCount = OfflineQueueService.getPendingCount();
   if (initialCount === 0) {
     return { ok: true, flushedCount: 0 };
+  }
+  if (isBrowserOffline()) {
+    return { ok: false, flushedCount: 0 };
+  }
+  if (writeQuotaExhausted) {
+    OfflineQueueService.markFlushFailed(
+      'Firestore write quota exhausted',
+      false
+    );
+    return { ok: false, flushedCount: 0 };
   }
 
   let committedCount = 0;
@@ -1370,7 +1377,8 @@ export async function flushOfflineWriteQueueToFirestore(): Promise<{
         await withWriteTimeout(
           setDoc(doc(firestoreDb, op.collectionName, op.docId), cleanData, {
             merge: true,
-          })
+          }),
+          5000
         );
         recordSyncedDoc(op.collectionName, op.docId, cleanData);
         outcome.succeededIds.push(...op.sourceItemIds);
@@ -2945,7 +2953,7 @@ export async function saveStateToFirestore(
           })),
           ...preparedReports.map((r) => ({
             path: [REPORTS_COLLECTION, r.id] as [string, string],
-            data: stripUndefinedDeep(r) as unknown as Record<string, unknown>,
+            data: serializeReportForFirestore(r),
           })),
           ...preparedTasks.map((tk) => ({
             path: [TASKS_COLLECTION, tk.id] as [string, string],
@@ -3032,6 +3040,24 @@ export async function saveStateToFirestore(
 }
 
 /**
+ * Serializes a report for Cloud Firestore so `severity` always satisfies the untouched
+ * `isValidSeverity` rule (`low` | `medium` | `high`) while preserving `'critical'`
+ * verbatim in `riskLevel` (restored automatically to `severity: 'critical'` on read).
+ */
+function serializeReportForFirestore(
+  report: HseReport
+): Record<string, unknown> {
+  const effectiveRiskLevel = report.riskLevel || report.severity;
+  const rulesSafeSeverity =
+    report.severity === 'critical' ? 'high' : report.severity;
+  return stripUndefinedDeep({
+    ...report,
+    severity: rulesSafeSeverity,
+    riskLevel: effectiveRiskLevel,
+  }) as unknown as Record<string, unknown>;
+}
+
+/**
  * Granular atomic writer: saves a single report (uploading media to Firebase Storage first).
  */
 export async function saveReportToFirestore(
@@ -3057,7 +3083,7 @@ export async function saveReportToFirestore(
       await commitSingleSet(
         REPORTS_COLLECTION,
         prepared.id,
-        stripUndefinedDeep(prepared) as unknown as Record<string, unknown>
+        serializeReportForFirestore(prepared)
       );
       unmarkRecordIdsDeletedLocally([prepared.id]);
       activeStorageMode = 'collections';
@@ -3834,10 +3860,10 @@ export async function updateReportInFirestore(
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   try {
-    const clean = stripUndefinedDeep({
+    const clean = serializeReportForFirestore({
       ...report,
       updatedAt: new Date().toISOString(),
-    }) as unknown as Record<string, unknown>;
+    });
     await commitSingleUpdate(REPORTS_COLLECTION, report.id, clean);
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
@@ -3866,10 +3892,10 @@ export async function batchApproveRecordsInFirestore(params: {
 
   for (const r of params.reports || []) {
     if (!r?.id) continue;
-    const clean = stripUndefinedDeep({
+    const clean = serializeReportForFirestore({
       ...r,
       updatedAt: r.updatedAt || new Date().toISOString(),
-    }) as unknown as Record<string, unknown>;
+    });
     ops.push({ collectionName: REPORTS_COLLECTION, docId: r.id, data: clean });
   }
 

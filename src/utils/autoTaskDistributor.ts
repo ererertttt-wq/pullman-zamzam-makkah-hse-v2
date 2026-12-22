@@ -3,6 +3,7 @@ import { isTaskAssignedToUser } from '../storage';
 import type {
   HseReport,
   HseTask,
+  SeverityLevel,
   ShiftAttendanceEntry,
   ShiftAttendanceRecord,
   ShiftType,
@@ -12,7 +13,10 @@ import {
   isAttendanceExcludedEntry,
   matchesAttendanceEntryUser,
 } from './attendanceHelpers';
-import { getMakkahTodayDateStr } from './makkahTime';
+import {
+  getEmployeeAssignedShift,
+  getMakkahTodayDateStr,
+} from './makkahTime';
 import {
   isQaTestAccount,
   isSafetyManagerAccount,
@@ -27,6 +31,13 @@ export interface AutoTaskConfig {
   tasksPerPresentShift: number;
   updatedAt?: string;
   updatedBy?: string;
+  // Persistent cursor for Sequential 4-Floor Auto-Distribution (saved in Firestore /system/settings)
+  lastDistributedFloor?: string;
+  lastDistributedFloors?: string[];
+  lastDistributedAt?: string;
+  lastDistributedBy?: string;
+  lastDistributedShift?: ShiftType;
+  lastOfficerOffset?: number;
 }
 
 export const DEFAULT_AUTO_TASK_CONFIG: AutoTaskConfig = {
@@ -52,6 +63,29 @@ export function sanitizeAutoTaskConfig(raw?: unknown): AutoTaskConfig {
     ? Math.max(1, Math.min(3, Math.round(rawPerShift)))
     : DEFAULT_AUTO_TASK_CONFIG.tasksPerPresentShift;
 
+  const cleanLastFloors = Array.isArray(obj.lastDistributedFloors)
+    ? Array.from(
+        new Set(
+          obj.lastDistributedFloors
+            .map((f) => String(f || '').trim())
+            .filter(Boolean)
+        )
+      )
+    : undefined;
+
+  const validShift =
+    obj.lastDistributedShift === 'morning' ||
+    obj.lastDistributedShift === 'evening' ||
+    obj.lastDistributedShift === 'night'
+      ? obj.lastDistributedShift
+      : undefined;
+
+  const rawOffset = Number(obj.lastOfficerOffset);
+  const cleanOffset =
+    Number.isFinite(rawOffset) && rawOffset >= 0
+      ? Math.floor(rawOffset)
+      : undefined;
+
   return {
     monthlyAutoTaskCap,
     tasksPerPresentShift,
@@ -61,6 +95,23 @@ export function sanitizeAutoTaskConfig(raw?: unknown): AutoTaskConfig {
     ...(typeof obj.updatedBy === 'string' && obj.updatedBy.trim()
       ? { updatedBy: obj.updatedBy.trim() }
       : {}),
+    ...(typeof obj.lastDistributedFloor === 'string' &&
+    obj.lastDistributedFloor.trim()
+      ? { lastDistributedFloor: obj.lastDistributedFloor.trim() }
+      : {}),
+    ...(cleanLastFloors && cleanLastFloors.length > 0
+      ? { lastDistributedFloors: cleanLastFloors }
+      : {}),
+    ...(typeof obj.lastDistributedAt === 'string' &&
+    obj.lastDistributedAt.trim()
+      ? { lastDistributedAt: obj.lastDistributedAt.trim() }
+      : {}),
+    ...(typeof obj.lastDistributedBy === 'string' &&
+    obj.lastDistributedBy.trim()
+      ? { lastDistributedBy: obj.lastDistributedBy.trim() }
+      : {}),
+    ...(validShift ? { lastDistributedShift: validShift } : {}),
+    ...(cleanOffset !== undefined ? { lastOfficerOffset: cleanOffset } : {}),
   };
 }
 
@@ -548,5 +599,427 @@ export function buildShiftAutoDistributionPreview(params: {
     assignments,
     skipped,
     hasAttendanceSheet,
+  };
+}
+
+// ============================================================================
+// SEQUENTIAL 4-FLOOR + INSPECTION ROUNDS AUTO-DISTRIBUTION ENGINE
+// ============================================================================
+
+export interface SequentialInspectionPreset {
+  id: string;
+  labelAr: string;
+  detailAr: string;
+  areaAr: string;
+}
+
+export const SEQUENTIAL_INSPECTION_PRESETS: SequentialInspectionPreset[] = [
+  {
+    id: 'comprehensive_tour',
+    labelAr: 'جولة تفتيش شاملة',
+    detailAr:
+      'تنفيذ جولة تفتيش شاملة على كامل الطابق والممرات والتأكد من خلوها من المخاطر والالتزام باشتراطات السلامة.',
+    areaAr: 'جولة تفتيش شاملة للطابق',
+  },
+  {
+    id: 'emergency_exits',
+    labelAr: 'فحص مخارج الطوارئ',
+    detailAr:
+      'التأكد من خلو مخارج وممرات الطوارئ والسلالم من أي عوائق وسلامة أبواب الطوارئ واللوحات المضيئة.',
+    areaAr: 'مخارج وممرات الطوارئ',
+  },
+  {
+    id: 'fire_extinguishers',
+    labelAr: 'فحص طفايات الحريق',
+    detailAr:
+      'فحص ضغط وصلاحية طفايات الحريق وأختام الأمان وصناديق خراطيم الإطفاء وسهولة الوصول إليها.',
+    areaAr: 'طفايات الحريق وصناديق الخراطيم',
+  },
+  {
+    id: 'riser_doors',
+    labelAr: 'فحص أبواب المناور/الرايزر',
+    detailAr:
+      'التأكد من إحكام إغلاق أبواب المناور (Riser) وغرف الخدمات والكهرباء وخلوها من أي تخزين مخالف.',
+    areaAr: 'أبواب المناور (Riser) والخدمات',
+  },
+  {
+    id: 'observations_followup',
+    labelAr: 'متابعة الملاحظات',
+    detailAr:
+      'متابعة الملاحظات المرصودة سابقاً في الطابق والتحقق من معالجتها وإغلاقها ميدانياً.',
+    areaAr: 'متابعة الملاحظات الميدانية',
+  },
+  {
+    id: 'sprinklers_alarm',
+    labelAr: 'فحص مرشات وإنذار الحريق',
+    detailAr:
+      'فحص مرشات الحريق وكواشف الدخان والتأكد من نظافتها وخلوها من أي عوائق أو تغطية.',
+    areaAr: 'شبكة مرشات وإنذار الحريق',
+  },
+];
+
+/**
+ * Builds a deterministic, hotel-ordered floor cycle starting with guest floors
+ * (`01`, `02`, ..., `33`), followed by Mezzanine (`M1`, `M2`) and Podium (`P11`, `P12`, `P13`),
+ * plus any extra custom floors configured in the hotel directory.
+ * Guarantees smooth sequential batches like `01..04` -> `05..08` -> ... -> wraps back to `01`.
+ */
+export function buildSequentialFloorOrder(floors: string[]): string[] {
+  const source = (floors.length > 0 ? floors : HOTEL_FLOORS)
+    .map((f) => String(f || '').trim())
+    .filter(Boolean);
+  const unique = Array.from(new Set(source));
+
+  const numericFloors = unique
+    .filter((f) => /^\d+$/.test(f))
+    .sort((a, b) => Number(a) - Number(b));
+
+  const mezzanineFloors = unique
+    .filter((f) => /^M\d+$/i.test(f))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+
+  const podiumFloors = unique
+    .filter((f) => /^P\d+$/i.test(f))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+
+  const knownSet = new Set([
+    ...numericFloors,
+    ...mezzanineFloors,
+    ...podiumFloors,
+  ]);
+  const otherFloors = unique.filter((f) => !knownSet.has(f));
+
+  return [...numericFloors, ...mezzanineFloors, ...podiumFloors, ...otherFloors];
+}
+
+export interface SequentialFloorSuggestion {
+  suggestedFloors: string[];
+  lastFloorUsed: string | null;
+  orderedCycle: string[];
+  startIndex: number;
+  wrappedAround: boolean;
+}
+
+/**
+ * Computes the next `count` (default 4) consecutive hotel floors starting strictly
+ * from the floor immediately following `lastDistributedFloor` (persisted in Firestore),
+ * automatically wrapping back to the first floor once the cycle completes.
+ */
+export function getNextSequentialFloors(params: {
+  floors: string[];
+  lastDistributedFloor?: string;
+  count?: number;
+  tasks?: HseTask[];
+}): SequentialFloorSuggestion {
+  const orderedCycle = buildSequentialFloorOrder(params.floors);
+  const batchSize = Math.max(
+    1,
+    Math.min(params.count ?? 4, orderedCycle.length || 1)
+  );
+
+  if (orderedCycle.length === 0) {
+    return {
+      suggestedFloors: [],
+      lastFloorUsed: null,
+      orderedCycle: [],
+      startIndex: 0,
+      wrappedAround: false,
+    };
+  }
+
+  let effectiveLastFloor: string | null =
+    typeof params.lastDistributedFloor === 'string' &&
+    params.lastDistributedFloor.trim()
+      ? params.lastDistributedFloor.trim()
+      : null;
+
+  // Fallback inference if no Firestore cursor has been saved yet: inspect most recent sequential floor task
+  if (!effectiveLastFloor && Array.isArray(params.tasks) && params.tasks.length > 0) {
+    const latestSeqTask = [...params.tasks]
+      .filter(
+        (tk) =>
+          tk.autoTaskTemplateId === 'sequential_floor_round' &&
+          Boolean(tk.floor)
+      )
+      .sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      )[0];
+    if (latestSeqTask?.floor) {
+      const candidate = String(latestSeqTask.floor).trim();
+      if (orderedCycle.includes(candidate)) {
+        effectiveLastFloor = candidate;
+      }
+    }
+  }
+
+  let startIndex = 0;
+  if (effectiveLastFloor) {
+    const idx = orderedCycle.findIndex(
+      (fl) => fl.toUpperCase() === effectiveLastFloor!.toUpperCase()
+    );
+    if (idx >= 0) {
+      effectiveLastFloor = orderedCycle[idx];
+      startIndex = (idx + 1) % orderedCycle.length;
+    } else {
+      effectiveLastFloor = null;
+      startIndex = 0;
+    }
+  }
+
+  const suggestedFloors: string[] = [];
+  let wrappedAround = false;
+  for (let i = 0; i < batchSize; i += 1) {
+    const pos = (startIndex + i) % orderedCycle.length;
+    if (i > 0 && pos < startIndex) {
+      wrappedAround = true;
+    }
+    suggestedFloors.push(orderedCycle[pos]);
+  }
+  if (effectiveLastFloor && startIndex === 0) {
+    wrappedAround = true;
+  }
+
+  return {
+    suggestedFloors,
+    lastFloorUsed: effectiveLastFloor,
+    orderedCycle,
+    startIndex,
+    wrappedAround,
+  };
+}
+
+export interface ActiveShiftOfficersResult {
+  officers: UserAccount[];
+  source: 'attendance_sheet' | 'assigned_shift_fallback' | 'none';
+  hasAttendanceSheet: boolean;
+}
+
+/**
+ * Resolves field officers currently on duty for the active/receiving shift.
+ * 1. Prefers confirmed on-duty officers (`حاضر`, `بديل`, `متأخر`) from today's Shift Attendance sheet.
+ * 2. Falls back cleanly to active field officers assigned to that shift (excluding anyone marked absent/off/leave today)
+ *    when the shift attendance sheet has not yet been submitted.
+ */
+export function resolveActiveShiftOfficers(params: {
+  shift: ShiftType;
+  date?: string;
+  users: UserAccount[];
+  shiftAttendances: ShiftAttendanceRecord[];
+}): ActiveShiftOfficersResult {
+  const date = params.date || getMakkahTodayDateStr();
+  const fieldOfficers = params.users.filter(isAutoDistributableOfficer);
+
+  const matchingSheets = (params.shiftAttendances || [])
+    .filter((rec) => rec.date === date && rec.shift === params.shift)
+    .sort((a, b) =>
+      String(b.updatedAt || b.submittedAt || '').localeCompare(
+        String(a.updatedAt || a.submittedAt || '')
+      )
+    );
+
+  const hasAttendanceSheet = matchingSheets.length > 0;
+  const latestSheet = matchingSheets[0] || null;
+
+  if (latestSheet && Array.isArray(latestSheet.entries)) {
+    const onDuty = fieldOfficers.filter((officer) => {
+      const entry = latestSheet.entries.find((e) =>
+        matchesAttendanceEntryUser(e, officer)
+      );
+      return isConfirmedOnDutyEntry(entry);
+    });
+
+    if (onDuty.length > 0) {
+      onDuty.sort((a, b) =>
+        String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
+      );
+      return {
+        officers: onDuty,
+        source: 'attendance_sheet',
+        hasAttendanceSheet: true,
+      };
+    }
+  }
+
+  // Fallback: scheduled field officers on this shift who are NOT marked absent/leave/day_off today
+  const sameDaySheets = (params.shiftAttendances || []).filter(
+    (rec) => rec.date === date
+  );
+  const scheduled = fieldOfficers.filter((officer) => {
+    if (getEmployeeAssignedShift(officer) !== params.shift) return false;
+    const excludedToday = sameDaySheets.some((sheet) =>
+      (sheet.entries || []).some(
+        (entry) =>
+          matchesAttendanceEntryUser(entry, officer) &&
+          isAttendanceExcludedEntry(entry)
+      )
+    );
+    return !excludedToday;
+  });
+
+  scheduled.sort((a, b) =>
+    String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
+  );
+
+  return {
+    officers: scheduled,
+    source: scheduled.length > 0 ? 'assigned_shift_fallback' : 'none',
+    hasAttendanceSheet,
+  };
+}
+
+export interface SequentialFloorAssignment {
+  officer: UserAccount;
+  floor: string;
+  taskItems: string[];
+  title: string;
+  area: string;
+  instructions: string;
+  date: string;
+  shift: ShiftType;
+  priority: SeverityLevel;
+}
+
+export interface SequentialFloorDistributionPreview {
+  assignments: SequentialFloorAssignment[];
+  lastFloorInBatch: string | null;
+  nextOfficerOffset: number;
+}
+
+/**
+ * Distributes the selected consecutive floors (typically 4) evenly across active-shift
+ * officers, attaching the chosen preset and custom inspection tasks/rounds to each assignment.
+ */
+export function buildSequentialFloorDistributionPreview(params: {
+  shift: ShiftType;
+  date: string;
+  selectedFloors: string[];
+  selectedTaskItems: string[];
+  officers: UserAccount[];
+  tasks: HseTask[];
+  officerOffset?: number;
+  priority?: SeverityLevel;
+}): SequentialFloorDistributionPreview {
+  const cleanFloors = Array.from(
+    new Set(
+      params.selectedFloors
+        .map((f) => String(f || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const cleanTaskItems = Array.from(
+    new Set(
+      params.selectedTaskItems
+        .map((item) => String(item || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const priority: SeverityLevel = params.priority || 'medium';
+
+  if (
+    cleanFloors.length === 0 ||
+    cleanTaskItems.length === 0 ||
+    params.officers.length === 0
+  ) {
+    return {
+      assignments: [],
+      lastFloorInBatch: cleanFloors[cleanFloors.length - 1] || null,
+      nextOfficerOffset: params.officerOffset ?? 0,
+    };
+  }
+
+  // Count how many tasks each officer already has in this shift/date for fair load balancing
+  const dailyTaskCount = new Map<string, number>();
+  for (const officer of params.officers) {
+    const count = (params.tasks || []).filter(
+      (tk) =>
+        (tk.dueDate === params.date ||
+          String(tk.createdAt || '').slice(0, 10) === params.date) &&
+        tk.shift === params.shift &&
+        isTaskAssignedToUser(tk, officer)
+    ).length;
+    dailyTaskCount.set(officer.id, count);
+  }
+
+  // Base stable order rotated by lastOfficerOffset, then sorted by fewest tasks today
+  const baseSorted = [...params.officers].sort((a, b) =>
+    String(a.loginId || a.id).localeCompare(String(b.loginId || b.id), 'en')
+  );
+  const rot =
+    baseSorted.length > 0
+      ? ((params.officerOffset ?? 0) % baseSorted.length + baseSorted.length) %
+        baseSorted.length
+      : 0;
+  const rotated = [...baseSorted.slice(rot), ...baseSorted.slice(0, rot)];
+  const fairPool = rotated
+    .map((officer, rotIdx) => ({
+      officer,
+      load: dailyTaskCount.get(officer.id) || 0,
+      rotIdx,
+    }))
+    .sort((a, b) => a.load - b.load || a.rotIdx - b.rotIdx)
+    .map((x) => x.officer);
+
+  const primaryPreset = SEQUENTIAL_INSPECTION_PRESETS.find((p) =>
+    cleanTaskItems.includes(p.labelAr)
+  );
+  const areaLabel = primaryPreset?.areaAr || 'جولة تفتيش ومهام السلامة بالطابق';
+
+  const shiftLabelAr =
+    params.shift === 'morning'
+      ? 'الوردية الصباحية'
+      : params.shift === 'evening'
+      ? 'الوردية المسائية'
+      : 'الوردية الليلية';
+
+  const assignments: SequentialFloorAssignment[] = cleanFloors.map(
+    (floor, idx) => {
+      const officer = fairPool[idx % fairPool.length];
+      const primaryTask = cleanTaskItems[0];
+      const extraCount = cleanTaskItems.length - 1;
+      const rawTitle =
+        extraCount > 0
+          ? `جولة ومهام الطابق ${floor}: ${primaryTask} (+${extraCount})`
+          : `جولة ومهام الطابق ${floor}: ${primaryTask}`;
+      const title = rawTitle.slice(0, 260);
+
+      const formattedChecklist = cleanTaskItems
+        .map((label, itemIdx) => {
+          const preset = SEQUENTIAL_INSPECTION_PRESETS.find(
+            (p) => p.labelAr === label
+          );
+          return preset
+            ? `${itemIdx + 1}. ${preset.labelAr}: ${preset.detailAr}`
+            : `${itemIdx + 1}. ${label}`;
+        })
+        .join('\n');
+
+      const instructions = [
+        `الدور المسند: الطابق ${floor} — ${shiftLabelAr} (${params.date})`,
+        'المهام وجولات التفتيش المطلوبة:',
+        formattedChecklist,
+        'يرجى تنفيذ جميع البنود أعلاه في الطابق المحدد وتوثيق الإنجاز لرفعها للمشرف للاعتماد.',
+      ].join('\n');
+
+      return {
+        officer,
+        floor,
+        taskItems: cleanTaskItems,
+        title,
+        area: areaLabel,
+        instructions,
+        date: params.date,
+        shift: params.shift,
+        priority,
+      };
+    }
+  );
+
+  const nextOfficerOffset =
+    baseSorted.length > 0 ? (rot + cleanFloors.length) % baseSorted.length : 0;
+
+  return {
+    assignments,
+    lastFloorInBatch: cleanFloors[cleanFloors.length - 1] || null,
+    nextOfficerOffset,
   };
 }

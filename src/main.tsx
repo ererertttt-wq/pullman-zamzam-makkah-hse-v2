@@ -21,14 +21,43 @@ if (typeof window !== 'undefined') {
   });
 }
 
-// Register lightweight Firestore-safe PWA Service Worker
+// Register lightweight Firestore-safe PWA Service Worker in production only;
+// in Vite dev mode, unregister stale workers so dev dependency hashes never mismatch.
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
+  if (import.meta.env.PROD) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker
+        .register('/sw.js', { scope: '/' })
+        .catch(() => {
+          // Silently ignore in restricted preview iframes or unsupported contexts
+        });
+    });
+  } else {
     navigator.serviceWorker
-      .register('/sw.js', { scope: '/' })
-      .catch(() => {
-        // Silently ignore in restricted preview iframes or unsupported contexts
-      });
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          reg.unregister().catch(() => {});
+        });
+      })
+      .catch(() => {});
+  }
+}
+
+if (typeof window !== 'undefined' && import.meta.env.DEV) {
+  window.addEventListener('error', (event) => {
+    const msg = String(event?.message || event?.error?.message || '');
+    if (
+      msg.includes('resolveDispatcher') ||
+      msg.includes('Invalid hook call')
+    ) {
+      const key = '__pullman_dev_react_cache_recover';
+      const last = Number(sessionStorage.getItem(key) || '0');
+      if (Date.now() - last > 15000) {
+        sessionStorage.setItem(key, String(Date.now()));
+        window.location.reload();
+      }
+    }
   });
 }
 

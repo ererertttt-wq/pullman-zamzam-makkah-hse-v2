@@ -1110,7 +1110,7 @@ export function FinalReportsView({
                   >
                     <MessageCircle className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      {lang === 'ar' ? 'واتساب + صور' : 'WhatsApp'}
+                      {lang === 'ar' ? 'مشاركة واتساب' : 'Share WhatsApp'}
                     </span>
                   </button>
 

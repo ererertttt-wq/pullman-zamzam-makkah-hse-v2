@@ -29,6 +29,7 @@ import {
   formatMakkahDateTimeWithShift,
   formatMakkahTimestamp,
 } from './makkahTime';
+import { isDirectSupervisorApprovedRoutineReport } from './supervisorReview';
 import {
   getActionStatusLabel,
   resolveReportCardMetadata,
@@ -52,22 +53,22 @@ import {
 } from './whatsappTemplates';
 
 export const PULLMAN_COLORS = {
-  oliveDark: '#133A2A',
-  oliveDeep: '#0E2B1F',
-  emeraldBanner: '#133A2A',
-  emeraldDeep: '#0E2B1F',
-  mintAccent: '#4ADE80',
-  mintBright: '#5CE68C',
-  mintDarkText: '#14241C',
-  mintTintBg: '#EEFBF2',
+  oliveDark: '#1F3A31',
+  oliveDeep: '#172C25',
+  emeraldBanner: '#1F3A31',
+  emeraldDeep: '#2A3B34',
+  mintAccent: '#5E8474',
+  mintBright: '#8BB5A3',
+  mintDarkText: '#18241F',
+  mintTintBg: '#E7EFEA',
   canvasBg: '#FFFFFF',
   cardBg: '#FFFFFF',
-  cardHeaderBg: '#F4F7F5',
-  border: '#CBD7D0',
+  cardHeaderBg: '#EEF2F0',
+  border: '#D6DFDA',
   divider: '#E2EAE5',
-  textPrimary: '#14241C',
-  textSecondary: '#475950',
-  textMuted: '#5D7066',
+  textPrimary: '#18241F',
+  textSecondary: '#4E5E56',
+  textMuted: '#55645C',
   signatureBlue: '#1D4ED8',
 };
 
@@ -284,7 +285,8 @@ export function drawPullmanSplitEmblem(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
-  r: number
+  r: number,
+  color = '#8BB5A3'
 ) {
   ctx.save();
   ctx.beginPath();
@@ -298,7 +300,7 @@ export function drawPullmanSplitEmblem(
   const stripeH = pitch * 0.5;
   const extent = r * 1.45;
 
-  ctx.fillStyle = '#4ADE80';
+  ctx.fillStyle = color;
 
   // Left half (x < 0)
   ctx.save();
@@ -324,8 +326,8 @@ export function drawPullmanSplitEmblem(
 }
 
 /**
- * Draws the unified Official Pullman Zamzam Makkah Deep Emerald (#133A2A) header banner:
- * - Left: white lowercase geometric "pullman" wordmark + #4ADE80 striped circular sphere emblem + "ZAMZAM MAKKAH | زمزم مكة"
+ * Draws the unified Official Pullman Zamzam Makkah Forest-Charcoal (#1F3A31) header banner:
+ * - Left: white lowercase geometric "pullman" wordmark + striped circular sphere emblem + "ZAMZAM MAKKAH | زمزم مكة"
  * - Right: bold "فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية" + Arabic report title + English uppercase subtitle + refId badge
  */
 export function drawPullmanCardHeader(
@@ -339,15 +341,15 @@ export function drawPullmanCardHeader(
 ): number {
   const headerH = 176;
 
-  // Official Pullman Zamzam Makkah Deep Emerald (#133A2A) banner
-  ctx.fillStyle = '#133A2A';
+  // Unified Official Pullman Zamzam Makkah Forest-Charcoal (#1F3A31) banner
+  ctx.fillStyle = '#1F3A31';
   ctx.fillRect(0, 0, width, headerH);
 
-  // Crisp Pullman Mint Green (#4ADE80) bottom trim
-  ctx.fillStyle = '#4ADE80';
+  // Subtle Pullman Forest-Sage (#5E8474) bottom trim
+  ctx.fillStyle = '#5E8474';
   ctx.fillRect(0, headerH - 5, width, 5);
 
-  // Left Brand Lockup (always LTR): geometric lowercase white "pullman" + #4ADE80 diagonal-striped circular sphere + "ZAMZAM MAKKAH | زمزم مكة"
+  // Left Brand Lockup (always LTR)
   ctx.save();
   ctx.direction = 'ltr';
   ctx.textAlign = 'left';
@@ -360,21 +362,21 @@ export function drawPullmanCardHeader(
     wx += ctx.measureText(ch).width + 2.6;
   }
 
-  // Diagonal-striped circular Pullman sphere emblem in Vibrant Mint Green (#4ADE80)
+  // Diagonal-striped circular Pullman sphere emblem (#8BB5A3)
   const emblemCx = wx + 40;
   const emblemCy = 64;
-  drawPullmanSplitEmblem(ctx, emblemCx, emblemCy, 33);
+  drawPullmanSplitEmblem(ctx, emblemCx, emblemCy, 33, '#8BB5A3');
 
-  // Bilingual property lockup beneath wordmark with mint green divider
+  // Bilingual property lockup beneath wordmark
   ctx.font = `700 15px ${fontStackEn}`;
-  ctx.fillStyle = '#E6F2EC';
+  ctx.fillStyle = '#E6EFEA';
   const enSub = 'ZAMZAM MAKKAH';
   ctx.fillText(enSub, 48, 114);
   const enSubW = ctx.measureText(enSub).width;
-  ctx.fillStyle = '#4ADE80';
+  ctx.fillStyle = '#8BB5A3';
   ctx.fillText(' | ', 48 + enSubW, 114);
   const pipeW = ctx.measureText(' | ').width;
-  ctx.fillStyle = '#E6F2EC';
+  ctx.fillStyle = '#E6EFEA';
   ctx.font = `700 15.5px ${fontStackAr}`;
   ctx.fillText('زمزم مكة', 48 + enSubW + pipeW, 114);
 
@@ -384,9 +386,9 @@ export function drawPullmanCardHeader(
     const refText = `REF: ${refId}`;
     const badgeW = Math.min(340, Math.max(170, ctx.measureText(refText).width + 28));
     drawRoundedRect(ctx, 46, 128, badgeW, 30, 8);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(74, 222, 128, 0.55)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.fillStyle = '#FFFFFF';
@@ -401,7 +403,7 @@ export function drawPullmanCardHeader(
   ctx.textAlign = 'right';
   const rx = width - 46;
 
-  ctx.fillStyle = '#86EFAC';
+  ctx.fillStyle = '#B7D3C6';
   ctx.font = `800 19px ${fontStackAr}`;
   ctx.fillText(
     'فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية',
@@ -416,7 +418,7 @@ export function drawPullmanCardHeader(
 
   ctx.direction = 'ltr';
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#D1E5DB';
+  ctx.fillStyle = '#CFDCD6';
   ctx.font = `700 14px ${fontStackEn}`;
   ctx.fillText(moduleTitleEn.toUpperCase(), rx, 134, maxTitleW);
   ctx.restore();
@@ -425,7 +427,7 @@ export function drawPullmanCardHeader(
 }
 
 /**
- * Draws the official solid Pullman Zamzam Makkah Deep Emerald (#133A2A) bottom footer bar
+ * Draws the unified Official Pullman Zamzam Makkah Forest-Charcoal (#1F3A31) bottom footer bar
  * with English department line and unified Makkah timestamp (Asia/Riyadh).
  */
 export function drawPullmanFooterBar(
@@ -438,10 +440,10 @@ export function drawPullmanFooterBar(
 ) {
   const footerH = 74;
   const fy = totalHeight - footerH;
-  ctx.fillStyle = '#133A2A';
+  ctx.fillStyle = '#1F3A31';
   ctx.fillRect(0, fy, width, footerH);
 
-  ctx.fillStyle = '#4ADE80';
+  ctx.fillStyle = '#5E8474';
   ctx.fillRect(0, fy, width, 3);
 
   const stampText = makkahTimestamp || formatMakkahTimestamp(new Date().toISOString(), true);
@@ -460,7 +462,7 @@ export function drawPullmanFooterBar(
 
   ctx.direction = 'ltr';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#A7F3D0';
+  ctx.fillStyle = '#B7D3C6';
   ctx.font = `700 12.5px ${fontStackEn}`;
   ctx.fillText(
     'ZAMZAM PULLMAN MAKKAH — Safety & Occupational Health Department',
@@ -476,52 +478,52 @@ function getTonePalette(tone: 'ok' | 'warn' | 'danger' | 'info' | 'neutral') {
     case 'ok':
       return {
         bg: '#FFFFFF',
-        border: '#D5DDD6',
-        badgeBg: '#4ADE80',
-        badgeText: '#1F261F',
+        border: '#DCE3DF',
+        badgeBg: '#1F3A31',
+        badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#1F261F',
-        subText: '#2D6A42',
+        text: '#18241F',
+        subText: '#4E5E56',
       };
     case 'warn':
       return {
         bg: '#FFFFFF',
-        border: '#F59E0B',
-        badgeBg: '#D97706',
+        border: '#E7D2A3',
+        badgeBg: '#9A5B04',
         badgeText: '#FFFFFF',
         symbol: '!',
-        text: '#1F261F',
-        subText: '#B45309',
+        text: '#18241F',
+        subText: '#7C4A03',
       };
     case 'danger':
       return {
         bg: '#FFFFFF',
-        border: '#FCA5A5',
-        badgeBg: '#DC2626',
+        border: '#DEC2C2',
+        badgeBg: '#8C2323',
         badgeText: '#FFFFFF',
         symbol: '!',
         text: '#7F1D1D',
-        subText: '#B91C1C',
+        subText: '#8C2323',
       };
     case 'info':
       return {
         bg: '#FFFFFF',
-        border: '#CBD7D0',
-        badgeBg: '#133A2A',
-        badgeText: '#4ADE80',
+        border: '#D6DFDA',
+        badgeBg: '#2A3B34',
+        badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#14241C',
-        subText: '#133A2A',
+        text: '#18241F',
+        subText: '#2A3B34',
       };
     default:
       return {
         bg: '#FFFFFF',
-        border: '#CBD7D0',
-        badgeBg: '#4ADE80',
-        badgeText: '#14241C',
+        border: '#DCE3DF',
+        badgeBg: '#5A6B63',
+        badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#14241C',
-        subText: '#475950',
+        text: '#18241F',
+        subText: '#55645C',
       };
   }
 }
@@ -529,13 +531,13 @@ function getTonePalette(tone: 'ok' | 'warn' | 'danger' | 'info' | 'neutral') {
 function getStatusPillColors(tone: 'ok' | 'warn' | 'danger' | 'info' = 'ok') {
   switch (tone) {
     case 'warn':
-      return { bg: '#FEF3C7', border: '#F59E0B', text: '#92400E', checkBg: '#D97706' };
+      return { bg: '#FEF9EC', border: '#E7D2A3', text: '#7C4A03', checkBg: '#9A5B04' };
     case 'danger':
-      return { bg: '#FEE2E2', border: '#F87171', text: '#991B1B', checkBg: '#DC2626' };
+      return { bg: '#FBF1F1', border: '#DEC2C2', text: '#7F1D1D', checkBg: '#8C2323' };
     case 'info':
-      return { bg: '#E0F2FE', border: '#38BDF8', text: '#075985', checkBg: '#0284C7' };
+      return { bg: '#EEF2F0', border: '#C8D4CE', text: '#1F3A31', checkBg: '#2A3B34' };
     default:
-      return { bg: '#4ADE80', border: '#34D374', text: '#14241C', checkBg: '#133A2A' };
+      return { bg: '#E7EFEA', border: '#B9CCC2', text: '#1F3A31', checkBg: '#1F3A31' };
   }
 }
 
@@ -732,10 +734,7 @@ export async function renderPullmanCardBlob(
   ctx.fill();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle =
-    blueprint.statusTone === 'ok' || !blueprint.statusTone
-      ? '#4ADE80'
-      : '#FFFFFF';
+  ctx.fillStyle = '#FFFFFF';
   ctx.font = `900 13px ${fontStackEn}`;
   ctx.fillText('✓', chkCx, chkCy + 4.5);
 
@@ -1651,13 +1650,29 @@ export async function generateUnifiedReportCardBlob(
     'ar'
   );
 
+  const isRoutineDirectApproved = isDirectSupervisorApprovedRoutineReport(report);
+  const isManagerFinalApproved = Boolean(report.managerApprovedAt);
+  const isSupervisorConfirmed =
+    isRoutineDirectApproved ||
+    report.status === 'approved_by_supervisor' ||
+    report.status === 'pending_manager' ||
+    report.status === 'approved';
+  const officerDisplay = `${report.createdByName || 'فريق السلامة'}${
+    report.createdByLoginId ? ` (#${report.createdByLoginId})` : ''
+  }`;
+  const supervisorDisplay = report.reviewedByName
+    ? `${report.reviewedByName}${
+        report.reviewedByLoginId ? ` (#${report.reviewedByLoginId})` : ''
+      }`
+    : '';
+
   const tiles: CardStatusTile[] = [
     {
       ar: 'مستوى الخطورة',
       valueAr: sevAr,
       en: `Severity: ${sevEn}`,
       tone:
-        report.severity === 'high'
+        report.severity === 'high' || report.severity === 'critical'
           ? 'danger'
           : report.severity === 'medium'
             ? 'warn'
@@ -1669,7 +1684,9 @@ export async function generateUnifiedReportCardBlob(
       en: `Action: ${report.actionStatus === 'resolved' ? 'Resolved' : statusEn}`,
       tone:
         report.actionStatus === 'resolved' ||
-        report.status === 'approved_by_supervisor'
+        isRoutineDirectApproved ||
+        isManagerFinalApproved ||
+        isSupervisorConfirmed
           ? 'ok'
           : 'warn',
     },
@@ -1681,18 +1698,22 @@ export async function generateUnifiedReportCardBlob(
     },
     {
       ar: 'التأكيد والاعتماد',
-      valueAr: report.managerApprovedAt
-        ? 'معتمد نهائياً'
-        : report.status === 'approved_by_supervisor'
-          ? 'مؤكد ومعتمد'
-          : 'قيد المراجعة',
-      en: report.managerApprovedAt
-        ? 'Final Approved'
-        : report.status === 'approved_by_supervisor'
-          ? 'Confirmed'
-          : 'Pending Review',
+      valueAr: isRoutineDirectApproved
+        ? 'اعتماد مباشر بالمشرف (بلاغ روتيني دون تصعيد)'
+        : isManagerFinalApproved
+          ? 'معتمد ومختوم نهائياً من مدير السلامة'
+          : isSupervisorConfirmed
+            ? 'مؤكد من المشرف — بانتظار ختم المدير'
+            : 'بانتظار مراجعة المشرف',
+      en: isRoutineDirectApproved
+        ? 'Supervisor Direct Approval'
+        : isManagerFinalApproved
+          ? 'Final Approved'
+          : isSupervisorConfirmed
+            ? 'Pending Manager Seal'
+            : 'Pending Review',
       tone:
-        report.managerApprovedAt || report.status === 'approved_by_supervisor'
+        isRoutineDirectApproved || isManagerFinalApproved
           ? 'ok'
           : 'warn',
     },
@@ -1741,14 +1762,15 @@ export async function generateUnifiedReportCardBlob(
     });
   }
 
-  const isApproved =
-    Boolean(report.managerApprovedAt) ||
-    report.status === 'approved_by_supervisor' ||
-    report.actionStatus === 'resolved';
+  const isApproved = isRoutineDirectApproved || isManagerFinalApproved;
 
-  const statusPillText = isApproved
-    ? 'مؤكد ومعتمد | CONFIRMED & APPROVED'
-    : `${statusAr} | ${statusEn.toUpperCase()}`;
+  const statusPillText = isRoutineDirectApproved
+    ? 'اعتماد مباشر (بلاغ روتيني — الموظف والمشرف دون تصعيد) | ROUTINE APPROVED'
+    : isManagerFinalApproved
+      ? 'معتمد ومختوم نهائياً من مدير السلامة | MANAGER SEALED'
+      : isSupervisorConfirmed
+        ? 'مؤكد من المشرف — بانتظار ختم مدير السلامة | PENDING MANAGER SEAL'
+        : `${statusAr} | ${statusEn.toUpperCase()}`;
 
   const sections: CardSection[] = [
     {
@@ -1800,17 +1822,21 @@ export async function generateUnifiedReportCardBlob(
           en: 'Responsible Dept',
         },
         {
-          labelAr: 'مُعد البلاغ',
-          labelEn: 'Reporting Officer',
-          value: report.createdByName || '—',
-          ar: `مُعد البلاغ: ${report.createdByName || '—'}`,
-          en: 'Reporting Officer',
+          labelAr: 'مُعد البلاغ (الاسم والرقم)',
+          labelEn: 'Reporting Officer & ID',
+          value: officerDisplay,
+          ar: `مُعد البلاغ: ${officerDisplay}`,
+          en: 'Reporting Officer & ID',
         },
         {
-          labelAr: 'الاعتماد والمراجعة',
-          labelEn: 'Reviewer / Approver',
-          value: report.managerApprovedBy || report.reviewedByName || 'قيد المراجعة',
-          ar: `المراجع: ${report.managerApprovedBy || report.reviewedByName || 'قيد المراجعة'}`,
+          labelAr: isRoutineDirectApproved
+            ? 'اعتماد المشرف المباشر (الاسم والرقم)'
+            : 'الاعتماد والمراجعة',
+          labelEn: isRoutineDirectApproved
+            ? 'Supervisor Direct Approval & ID'
+            : 'Reviewer / Approver',
+          value: report.managerApprovedBy || supervisorDisplay || 'قيد المراجعة',
+          ar: `المراجع: ${report.managerApprovedBy || supervisorDisplay || 'قيد المراجعة'}`,
           en: 'Approver',
         },
       ],
@@ -1840,7 +1866,7 @@ export async function generateUnifiedReportCardBlob(
   }
 
   const approverName =
-    report.managerApprovedBy || report.reviewedByName || 'مدير / مشرف السلامة';
+    report.managerApprovedBy || supervisorDisplay || report.reviewedByName || 'مدير / مشرف السلامة';
   const approverSig = loadedMgrSig || loadedSupSig;
   const approverTimestamp = report.managerApprovedAt
     ? formatMakkahTimestamp(report.managerApprovedAt)
@@ -1855,25 +1881,31 @@ export async function generateUnifiedReportCardBlob(
     statusPillText,
     statusTone: isApproved
       ? 'ok'
-      : report.severity === 'high'
+      : report.severity === 'high' || report.severity === 'critical'
         ? 'danger'
         : 'warn',
     sections,
     signatures: [
       {
-        titleAr: 'توقيع مُعد البلاغ',
+        titleAr: 'مُعد البلاغ (الاسم والرقم الوظيفي)',
         titleEn: 'Reporting Officer',
-        signerName: report.createdByName,
+        signerName: officerDisplay,
         timestamp: makkahCreatedDisplay,
       },
       {
-        titleAr: report.managerApprovedAt
-          ? 'اعتماد مدير السلامة'
-          : 'تأكيد واعتماد المشرف / المدير',
-        titleEn: report.managerApprovedAt
-          ? 'Safety Manager Approval'
-          : 'Supervisor / Manager Confirmation',
-        signerName: approverName,
+        titleAr: isRoutineDirectApproved
+          ? 'اعتماد مشرف السلامة المباشر (دون تصعيد)'
+          : report.managerApprovedAt
+            ? 'الختم والاعتماد النهائي لمدير السلامة'
+            : 'تأكيد واعتماد المشرف / المدير',
+        titleEn: isRoutineDirectApproved
+          ? 'Supervisor Direct Approval'
+          : report.managerApprovedAt
+            ? 'Safety Manager Final Seal'
+            : 'Supervisor / Manager Confirmation',
+        signerName: isRoutineDirectApproved
+          ? supervisorDisplay || approverName
+          : approverName,
         signatureImage: approverSig,
         timestamp: approverTimestamp,
       },

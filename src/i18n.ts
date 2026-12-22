@@ -52,9 +52,10 @@ export const TRANSLATIONS = {
     statusApproved: 'معتمد نهائياً من مدير السلامة',
     statusApprovedSupervisor: 'معتمد من المشرف — بانتظار اعتماد المدير',
     statusCancelled: 'سجل ملغى',
-    severityLow: 'منخفض',
-    severityMedium: 'متوسط',
-    severityHigh: 'مرتفع / عاجل',
+    severityLow: 'منخفضة',
+    severityMedium: 'متوسطة',
+    severityHigh: 'عالية',
+    severityCritical: 'حرجة / طارئة',
     categoryReport: 'تقرير سلامة',
     categoryIncident: 'بلاغ / ملاحظة سلامة',
     categoryInspection: 'جولة تفتيش طابق',
@@ -114,7 +115,8 @@ export const TRANSLATIONS = {
     statusCancelled: 'Voided Record',
     severityLow: 'Low',
     severityMedium: 'Medium',
-    severityHigh: 'High / Urgent',
+    severityHigh: 'High',
+    severityCritical: 'Critical / Emergency',
     categoryReport: 'Safety Report',
     categoryIncident: 'Incident / Hazard',
     categoryInspection: 'Floor Inspection',
@@ -171,6 +173,7 @@ export function getStatusLabel(lang: Language, status: WorkflowStatus): string {
 }
 
 export function getSeverityLabel(lang: Language, level: SeverityLevel): string {
+  if (level === 'critical') return t(lang, 'severityCritical');
   if (level === 'high') return t(lang, 'severityHigh');
   if (level === 'medium') return t(lang, 'severityMedium');
   return t(lang, 'severityLow');

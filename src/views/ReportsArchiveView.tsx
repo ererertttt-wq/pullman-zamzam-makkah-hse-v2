@@ -24,6 +24,7 @@ import {
   PullmanLogTablePrintPortal,
   type PrintLogRow,
 } from '../components/PullmanLogTablePrintPortal';
+import { SeverityIndicator } from '../components/StatusIndicator';
 import { normalizeInput } from '../storage';
 import {
   type HseReport,
@@ -212,6 +213,7 @@ function getArchiveLifecycleBadge(r: HseReport): {
 }
 
 export function ReportsArchiveView({
+  lang,
   user,
   reports,
   onResubmitReport,
@@ -632,13 +634,16 @@ export function ReportsArchiveView({
                                 {executorLabel}
                               </p>
                             )}
-                            {actionLabel && (
-                              <span
-                                className={`mt-1 inline-flex px-2 py-0.5 rounded-md border text-[10.5px] font-extrabold ${getActionStatusBadgeClasses(r.actionStatus)}`}
-                              >
-                                {actionLabel}
-                              </span>
-                            )}
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {actionLabel && (
+                                <span
+                                  className={`inline-flex px-2 py-0.5 rounded-md border text-[10.5px] font-extrabold ${getActionStatusBadgeClasses(r.actionStatus)}`}
+                                >
+                                  {actionLabel}
+                                </span>
+                              )}
+                              <SeverityIndicator level={r.severity} lang={lang} />
+                            </div>
                           </td>
 
                           <td className="px-3.5 py-3 align-top">
@@ -897,16 +902,17 @@ export function ReportsArchiveView({
                       </div>
                     </div>
 
-                    {actionLabel && (
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {actionLabel && (
                         <span
                           className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${getActionStatusBadgeClasses(r.actionStatus)}`}
                         >
                           {actionLabel}
                         </span>
-                        <DeliveryChannelBadge channel={r.deliveryChannel} />
-                      </div>
-                    )}
+                      )}
+                      <SeverityIndicator level={r.severity} lang={lang} />
+                      <DeliveryChannelBadge channel={r.deliveryChannel} />
+                    </div>
 
                     <div
                       className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-[#E8EEE9]"

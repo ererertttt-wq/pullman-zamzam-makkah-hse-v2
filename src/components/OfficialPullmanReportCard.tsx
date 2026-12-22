@@ -466,7 +466,7 @@ export function buildFieldReportOfficialCard(
     statusTone:
       isRoutineDirectApproved || isManagerFinalApproved
         ? 'ok'
-        : report.severity === 'high'
+        : report.severity === 'high' || report.severity === 'critical'
           ? 'danger'
           : 'warn',
     detailsTitleAr: 'بيانات البلاغ والموقع',
@@ -526,7 +526,7 @@ export function buildFieldReportOfficialCard(
         labelEn: `Severity (${sevEn})`,
         value: sevAr,
         tone:
-          report.severity === 'high'
+          report.severity === 'high' || report.severity === 'critical'
             ? 'danger'
             : report.severity === 'medium'
               ? 'warn'
@@ -763,30 +763,44 @@ export function OfficialPullmanReportCard({
 }: OfficialPullmanReportCardProps) {
   const pillClasses =
     data.statusTone === 'ok'
-      ? 'bg-[#4ADE80] text-[#1F261F] border-[#34D374]'
+      ? 'bg-[#E7EFEA] text-[#1F3A31] border-[#B9CCC2]'
       : data.statusTone === 'danger'
-        ? 'bg-rose-100 text-rose-800 border-rose-300'
+        ? 'bg-[#FBF1F1] text-[#7F1D1D] border-[#DEC2C2]'
         : data.statusTone === 'info'
-          ? 'bg-sky-100 text-sky-900 border-sky-300'
-          : 'bg-amber-100 text-amber-900 border-amber-300';
+          ? 'bg-[#EEF2F0] text-[#1F3A31] border-[#C8D4CE]'
+          : 'bg-[#FEF9EC] text-[#7C4A03] border-[#E7D2A3]';
 
   const getStatusCheckBadge = (tone: OfficialCardTone) => {
     if (tone === 'danger') {
       return (
-        <span className="w-5 h-5 rounded-full bg-rose-600 text-white inline-flex items-center justify-center shrink-0">
+        <span className="w-5 h-5 rounded-full bg-[#8C2323] text-white inline-flex items-center justify-center shrink-0">
           <AlertCircle className="w-3.5 h-3.5" />
         </span>
       );
     }
     if (tone === 'warn') {
       return (
-        <span className="w-5 h-5 rounded-full bg-amber-500 text-white inline-flex items-center justify-center shrink-0">
+        <span className="w-5 h-5 rounded-full bg-[#9A5B04] text-white inline-flex items-center justify-center shrink-0">
           <AlertCircle className="w-3.5 h-3.5" />
         </span>
       );
     }
+    if (tone === 'info') {
+      return (
+        <span className="w-5 h-5 rounded-full bg-[#2A3B34] text-white inline-flex items-center justify-center shrink-0">
+          <Check className="w-3.5 h-3.5 stroke-[3]" />
+        </span>
+      );
+    }
+    if (tone === 'neutral') {
+      return (
+        <span className="w-5 h-5 rounded-full bg-[#5A6B63] text-white inline-flex items-center justify-center shrink-0">
+          <Check className="w-3.5 h-3.5 stroke-[3]" />
+        </span>
+      );
+    }
     return (
-      <span className="w-5 h-5 rounded-full bg-[#4ADE80] text-[#1F261F] inline-flex items-center justify-center shrink-0">
+      <span className="w-5 h-5 rounded-full bg-[#1F3A31] text-white inline-flex items-center justify-center shrink-0">
         <Check className="w-3.5 h-3.5 stroke-[3]" />
       </span>
     );
@@ -795,15 +809,15 @@ export function OfficialPullmanReportCard({
   return (
     <div
       dir="rtl"
-      className={`bg-white border border-[#CBD7D0] overflow-hidden text-[#14241C] ${
-        printMode ? 'rounded-none border-[#133A2A]/35' : 'rounded-xl shadow-xs'
+      className={`bg-white border border-[#CED7D2] overflow-hidden text-[#18241F] ${
+        printMode ? 'rounded-none border-[#1F3A31]/35' : 'rounded-xl shadow-xs'
       }`}
     >
-      {/* 1. Official Pullman Zamzam Makkah Deep Emerald Header Banner (#133A2A) */}
-      <div className="bg-[#133A2A] text-white px-5 py-4 sm:px-6 sm:py-5 border-b-4 border-[#4ADE80] flex flex-wrap items-center justify-between gap-4 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
+      {/* 1. Unified Official Pullman Zamzam Makkah Forest-Charcoal Header Banner (#1F3A31) */}
+      <div className="bg-[#1F3A31] text-white px-5 py-4 sm:px-6 sm:py-5 border-b-4 border-[#5E8474] flex flex-wrap items-center justify-between gap-4 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         {/* Right side (RTL start): Official Pullman Zamzam Makkah Title + Report Title */}
         <div className="min-w-0 text-right">
-          <p className="text-[11px] sm:text-xs font-extrabold text-[#86EFAC]">
+          <p className="text-[11px] sm:text-xs font-extrabold text-[#B7D3C6]">
             فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية
           </p>
           <h2 className="text-base sm:text-xl font-extrabold text-white mt-0.5 leading-snug">
@@ -811,30 +825,30 @@ export function OfficialPullmanReportCard({
           </h2>
           <p
             dir="ltr"
-            className="text-[10px] sm:text-[11px] font-bold tracking-[0.08em] text-[#D1E5DB] uppercase mt-0.5 text-right"
+            className="text-[10px] sm:text-[11px] font-bold tracking-[0.08em] text-[#CFDCD6] uppercase mt-0.5 text-right"
           >
             {data.moduleTitleEn}
           </p>
         </div>
 
-        {/* Left side (RTL end): Official White Geometric "pullman" Wordmark + #4ADE80 Diagonal-Striped Sphere Emblem + Ref Code */}
+        {/* Left side (RTL end): Official White Geometric "pullman" Wordmark + Pullman Emblem + Ref Code */}
         <div dir="ltr" className="flex flex-col items-start shrink-0">
           <div className="flex items-center gap-3">
             <span className="text-2xl sm:text-[32px] font-normal lowercase tracking-[0.06em] leading-none text-white font-['Plus_Jakarta_Sans','Cairo',sans-serif]">
               pullman
             </span>
-            <PullmanBrandMark size={42} color="#4ADE80" />
+            <PullmanBrandMark size={42} color="#8BB5A3" />
           </div>
-          <span className="text-[9.5px] sm:text-[10.5px] font-bold tracking-[0.1em] text-[#E6F2EC] mt-1.5 inline-flex items-center gap-1.5">
+          <span className="text-[9.5px] sm:text-[10.5px] font-bold tracking-[0.1em] text-[#E6EFEA] mt-1.5 inline-flex items-center gap-1.5">
             <span>ZAMZAM MAKKAH</span>
-            <span className="text-[#4ADE80] font-normal" aria-hidden="true">
+            <span className="text-[#8BB5A3] font-normal" aria-hidden="true">
               |
             </span>
             <span dir="rtl" className="tracking-normal">
               زمزم مكة
             </span>
           </span>
-          <span className="mt-1.5 inline-flex items-center px-2.5 py-0.5 rounded-md bg-white/12 border border-[#4ADE80]/50 text-[10px] sm:text-[11px] font-extrabold font-mono-tabular text-white">
+          <span className="mt-1.5 inline-flex items-center px-2.5 py-0.5 rounded-md bg-white/10 border border-white/25 text-[10px] sm:text-[11px] font-extrabold font-mono-tabular text-white">
             REF: {data.refId}
           </span>
         </div>
@@ -842,15 +856,18 @@ export function OfficialPullmanReportCard({
 
       {/* 2. Reference & Status Badge Row on Crisp Pure White (#FFFFFF) */}
       <div className="bg-white px-5 py-3 sm:px-6 border-b border-[#E2EAE5] flex flex-wrap items-center justify-between gap-2.5">
-        {/* Right side: Vibrant Pullman Mint Pill Badge with Checkmark */}
         <span
           className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-[11px] sm:text-xs font-extrabold ${pillClasses}`}
         >
           <span
             className={`w-4 h-4 rounded-full inline-flex items-center justify-center shrink-0 ${
               data.statusTone === 'ok'
-                ? 'bg-[#133A2A] text-[#4ADE80]'
-                : 'bg-current/15 text-current'
+                ? 'bg-[#1F3A31] text-white'
+                : data.statusTone === 'danger'
+                  ? 'bg-[#8C2323] text-white'
+                  : data.statusTone === 'info'
+                    ? 'bg-[#2A3B34] text-white'
+                    : 'bg-[#9A5B04] text-white'
             }`}
           >
             <Check className="w-3 h-3 stroke-[3]" />
@@ -859,7 +876,7 @@ export function OfficialPullmanReportCard({
         </span>
 
         {/* Left side: Reference Number */}
-        <span className="text-xs sm:text-sm font-extrabold text-[#133A2A] font-mono-tabular">
+        <span className="text-xs sm:text-sm font-extrabold text-[#1F3A31] font-mono-tabular">
           الرقم المرجعي: {data.refId}
         </span>
       </div>
@@ -867,14 +884,14 @@ export function OfficialPullmanReportCard({
       {/* 3. Unified Clean Card Sections (#F4F6F4 Title Bars & Crisp #FFFFFF Grid Boxes) */}
       <div className="p-4 sm:p-5 space-y-4 bg-white">
         {/* Section A: Structured 2-Row Details Grid */}
-        <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
-          <div className="bg-[#F4F6F4] px-4 py-2.5 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden bg-white print-avoid-break">
+          <div className="bg-[#EEF2F0] px-4 py-2.5 border-b border-[#D6DFDA] flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#1F3A31]">
               {data.detailsTitleAr}
             </h3>
             <span
               dir="ltr"
-              className="text-[10.5px] sm:text-[11px] font-bold text-[#4F5B50]"
+              className="text-[10.5px] sm:text-[11px] font-bold text-[#4E5E56]"
             >
               {data.detailsTitleEn}
             </span>
@@ -888,17 +905,17 @@ export function OfficialPullmanReportCard({
             {data.detailsGrid.map((cell, idx) => (
               <div
                 key={`${cell.labelEn}-${idx}`}
-                className="rounded-lg border border-[#D5DDD6] bg-white px-3 py-2.5"
+                className="rounded-lg border border-[#DCE3DF] bg-white px-3 py-2.5"
               >
-                <p className="text-[10.5px] font-bold text-[#637065] leading-tight">
+                <p className="text-[10.5px] font-bold text-[#55645C] leading-tight">
                   {cell.labelAr}
                 </p>
-                <p className="text-xs sm:text-[13px] font-extrabold text-[#1F261F] mt-1 leading-snug break-words">
+                <p className="text-xs sm:text-[13px] font-extrabold text-[#18241F] mt-1 leading-snug break-words">
                   {cell.value || '—'}
                 </p>
                 <p
                   dir="ltr"
-                  className="text-[9.5px] font-semibold text-[#7A877C] mt-0.5 text-right"
+                  className="text-[9.5px] font-semibold text-[#6E7D75] mt-0.5 text-right"
                 >
                   {cell.labelEn}
                 </p>
@@ -907,15 +924,15 @@ export function OfficialPullmanReportCard({
           </div>
         </section>
 
-        {/* Section B: Four Side-by-Side White Status Boxes with Mint Green Checkmarks */}
-        <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
-          <div className="bg-[#F4F6F4] px-4 py-2.5 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+        {/* Section B: Four Side-by-Side White Status Boxes */}
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden bg-white print-avoid-break">
+          <div className="bg-[#EEF2F0] px-4 py-2.5 border-b border-[#D6DFDA] flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#1F3A31]">
               {data.statusSectionTitleAr}
             </h3>
             <span
               dir="ltr"
-              className="text-[10.5px] sm:text-[11px] font-bold text-[#4F5B50]"
+              className="text-[10.5px] sm:text-[11px] font-bold text-[#4E5E56]"
             >
               {data.statusSectionTitleEn}
             </span>
@@ -935,20 +952,20 @@ export function OfficialPullmanReportCard({
             {data.statusBoxes.map((box, idx) => (
               <div
                 key={`${box.labelEn}-${idx}`}
-                className="rounded-lg border border-[#D5DDD6] bg-white p-3 flex flex-col justify-between"
+                className="rounded-lg border border-[#DCE3DF] bg-white p-3 flex flex-col justify-between"
               >
                 <div className="flex items-center gap-2">
                   {getStatusCheckBadge(box.tone)}
-                  <span className="text-[11px] font-bold text-[#637065] leading-tight">
+                  <span className="text-[11px] font-bold text-[#55645C] leading-tight">
                     {box.labelAr}
                   </span>
                 </div>
-                <p className="text-xs sm:text-[13px] font-extrabold text-[#1F261F] mt-2 leading-snug">
+                <p className="text-xs sm:text-[13px] font-extrabold text-[#18241F] mt-2 leading-snug">
                   {box.value}
                 </p>
                 <p
                   dir="ltr"
-                  className="text-[9.5px] font-semibold text-[#2D6A42] mt-0.5 text-right truncate"
+                  className="text-[9.5px] font-semibold text-[#4E5E56] mt-0.5 text-right truncate"
                 >
                   {box.labelEn}
                 </p>
@@ -958,14 +975,14 @@ export function OfficialPullmanReportCard({
         </section>
 
         {/* Section C: Case & Response Summary */}
-        <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
-          <div className="bg-[#F4F6F4] px-4 py-2.5 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden bg-white print-avoid-break">
+          <div className="bg-[#EEF2F0] px-4 py-2.5 border-b border-[#D6DFDA] flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#1F3A31]">
               {data.summaryTitleAr}
             </h3>
             <span
               dir="ltr"
-              className="text-[10.5px] sm:text-[11px] font-bold text-[#4F5B50]"
+              className="text-[10.5px] sm:text-[11px] font-bold text-[#4E5E56]"
             >
               {data.summaryTitleEn}
             </span>
@@ -987,13 +1004,13 @@ export function OfficialPullmanReportCard({
               return (
                 <div key={`${row.labelAr}-${idx}`} className="py-2.5 space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-[11px] font-extrabold text-[#3B443B]">
+                    <span className="text-[11px] font-extrabold text-[#1F3A31]">
                       {row.labelAr}
                     </span>
                     {row.labelEn && (
                       <span
                         dir="ltr"
-                        className="text-[10px] font-semibold text-[#637065]"
+                        className="text-[10px] font-semibold text-[#55645C]"
                       >
                         {row.labelEn}
                       </span>
@@ -1005,7 +1022,7 @@ export function OfficialPullmanReportCard({
                       printMode={printMode}
                     />
                   ) : (
-                    <p className="text-xs sm:text-[13px] font-semibold text-[#1F261F] leading-relaxed whitespace-pre-line">
+                    <p className="text-xs sm:text-[13px] font-semibold text-[#18241F] leading-relaxed whitespace-pre-line">
                       {row.value}
                     </p>
                   )}
@@ -1017,12 +1034,12 @@ export function OfficialPullmanReportCard({
 
         {/* Optional Field Observation Photo */}
         {data.attachedPhoto && (
-          <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
-            <div className="bg-[#F4F6F4] px-4 py-2 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
-              <h3 className="text-xs font-extrabold text-[#3B443B]">
+          <section className="rounded-xl border border-[#D6DFDA] overflow-hidden bg-white print-avoid-break">
+            <div className="bg-[#EEF2F0] px-4 py-2 border-b border-[#D6DFDA] flex items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold text-[#1F3A31]">
                 الصورة الميدانية المرفقة
               </h3>
-              <span dir="ltr" className="text-[10.5px] font-bold text-[#4F5B50]">
+              <span dir="ltr" className="text-[10.5px] font-bold text-[#4E5E56]">
                 Attached Field Photo
               </span>
             </div>
@@ -1035,7 +1052,7 @@ export function OfficialPullmanReportCard({
                     ? () => onPreviewPhoto(data.attachedPhoto!)
                     : undefined
                 }
-                className={`max-h-64 rounded-lg border border-[#D5DDD6] object-contain ${
+                className={`max-h-64 rounded-lg border border-[#D6DFDA] object-contain ${
                   onPreviewPhoto ? 'cursor-pointer' : ''
                 }`}
               />
@@ -1044,14 +1061,14 @@ export function OfficialPullmanReportCard({
         )}
 
         {/* Section D: Signatures & Automated Attribution */}
-        <section className="rounded-xl border border-[#D5DDD6] overflow-hidden bg-white print-avoid-break">
-          <div className="bg-[#F4F6F4] px-4 py-2.5 border-b border-[#D5DDD6] flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+        <section className="rounded-xl border border-[#D6DFDA] overflow-hidden bg-white print-avoid-break">
+          <div className="bg-[#EEF2F0] px-4 py-2.5 border-b border-[#D6DFDA] flex items-center justify-between gap-2">
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#1F3A31]">
               {data.signaturesTitleAr || 'التوقيعات والاعتماد'}
             </h3>
             <span
               dir="ltr"
-              className="text-[10.5px] sm:text-[11px] font-bold text-[#4F5B50]"
+              className="text-[10.5px] sm:text-[11px] font-bold text-[#4E5E56]"
             >
               {data.signaturesTitleEn || 'Signatures & Approvals'}
             </span>
@@ -1151,8 +1168,8 @@ export function OfficialPullmanReportCard({
         </section>
       </div>
 
-      {/* 4. Official Solid Pullman Zamzam Makkah Deep Emerald Footer Bar (#133A2A) */}
-      <footer className="bg-[#133A2A] text-white border-t-[3px] border-[#4ADE80] px-4 py-3 text-center space-y-1 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
+      {/* 4. Unified Official Pullman Zamzam Makkah Forest-Charcoal Footer Bar (#1F3A31) */}
+      <footer className="bg-[#1F3A31] text-white border-t-[3px] border-[#5E8474] px-4 py-3 text-center space-y-1 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         <p className="text-[11px] sm:text-xs font-bold tracking-wide text-white">
           فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية | توقيت مكة المكرمة (Asia/Riyadh):{' '}
           <span className="font-mono-tabular">
@@ -1161,7 +1178,7 @@ export function OfficialPullmanReportCard({
         </p>
         <p
           dir="ltr"
-          className="text-[10px] sm:text-[11px] font-bold tracking-[0.06em] text-[#A7F3D0]"
+          className="text-[10px] sm:text-[11px] font-bold tracking-[0.06em] text-[#B7D3C6]"
         >
           ZAMZAM PULLMAN MAKKAH — Safety &amp; Occupational Health Department
         </p>

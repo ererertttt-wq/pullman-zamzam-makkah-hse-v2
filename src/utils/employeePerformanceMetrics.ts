@@ -286,7 +286,7 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     (r) =>
       r.status !== 'cancelled' &&
       !r.cancelledAt &&
-      matchesEmployeeIdentifier([r.createdById], user) &&
+      matchesEmployeeIdentifier([r.createdById, r.createdByLoginId], user) &&
       isDateInMonth(getReportApprovalDateIso(r), monthKey)
   );
   const inspectionsConducted = myApprovedMonthReports.filter(
