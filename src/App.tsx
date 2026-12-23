@@ -403,6 +403,7 @@ import {
 import {
   classifyReportApprovalTrack,
   getSupervisorPendingReviewSummary,
+  isReportAwaitingManagerFinalSeal,
   isReportPendingSupervisorReview,
   requiresManagerFinalSeal,
 } from './utils/supervisorReview';
@@ -2337,13 +2338,8 @@ export default function App() {
     ).filter((d) => getDailyReportEffectiveStage(d) === 'pending_manager').length;
 
     const pendingSupervisor = supervisorPendingSummary.totalPendingCount;
-    const awaitingManagerSealCount = state.reports.filter(
-      (r) =>
-        requiresManagerFinalSeal(r) &&
-        (r.status === 'approved_by_supervisor' ||
-          r.status === 'pending_manager') &&
-        !r.cancelledAt &&
-        !r.managerApprovedAt
+    const awaitingManagerSealCount = state.reports.filter((r) =>
+      isReportAwaitingManagerFinalSeal(r)
     ).length;
     const pendingInvestigationsForManager = state.reports.filter(
       (r) =>
@@ -2871,16 +2867,7 @@ export default function App() {
   }, [activeUser, isIsolatedEmployee, state.medicalCases]);
 
   const awaitingManagerReports = useMemo(
-    () =>
-      state.reports.filter(
-        (r) =>
-          requiresManagerFinalSeal(r) &&
-          r.status !== 'cancelled' &&
-          !r.cancelledAt &&
-          (r.status === 'approved_by_supervisor' ||
-            r.status === 'pending_manager') &&
-          !r.managerApprovedAt
-      ),
+    () => state.reports.filter((r) => isReportAwaitingManagerFinalSeal(r)),
     [state.reports]
   );
 
@@ -3031,11 +3018,16 @@ export default function App() {
     taskId: string,
     patch: Partial<HseTask>,
     notifs: HseNotification[],
-    fallbackState: HseState
+    fallbackState: HseState,
+    clearFields?: string[]
   ): Promise<FirestoreWriteResult> => {
     const uid = activeUser?.id;
     const taskWriteResult = await trackCloudWrite(
-      patchTaskInFirestore(taskId, patch)
+      patchTaskInFirestore(
+        taskId,
+        patch,
+        clearFields && clearFields.length > 0 ? { clearFields } : undefined
+      )
     );
     if (
       notifs.length > 0 &&
@@ -4746,7 +4738,7 @@ export default function App() {
       targetTask.status === 'approved' ||
       targetTask.status === 'pending_manager' ||
       targetTask.status === 'approved_by_supervisor' ||
-      Boolean(targetTask.locked)
+      isRecordLockedAfterApproval(targetTask)
     ) {
       return;
     }
@@ -4907,6 +4899,15 @@ export default function App() {
             managerApprovedAt: nowIso,
             managerStamp: buildOfficialStamp(activeUser, 'executive', nowIso),
             locked: true,
+          }
+        : {}),
+      ...(!isDirectApproved
+        ? {
+            locked: false,
+            approvedAt: undefined,
+            managerApprovedAt: undefined,
+            managerApprovedBy: undefined,
+            managerStamp: undefined,
           }
         : {}),
       updatedAt: nowIso,
@@ -5452,7 +5453,7 @@ export default function App() {
       targetProgress.total > 0 && !targetProgress.allConfirmed;
 
     if (
-      (targetTask.status === 'approved' || Boolean(targetTask.locked)) &&
+      isRecordLockedAfterApproval(targetTask) &&
       !canUnlockApprovedRecord(activeUser) &&
       !hasMissingAssigneeConfirmation
     ) {
@@ -5539,6 +5540,13 @@ export default function App() {
     const updatedTask: HseTask = {
       ...targetTask,
       status: 'open',
+      locked: false,
+      approvedAt: undefined,
+      managerApprovedAt: undefined,
+      managerApprovedBy: undefined,
+      managerNotes: undefined,
+      managerStamp: undefined,
+      supervisorStamp: undefined,
       assigneeConfirmations:
         Object.keys(resetConfirmations).length > 0
           ? resetConfirmations
@@ -5561,6 +5569,7 @@ export default function App() {
       taskId,
       {
         status: 'open',
+        locked: false,
         assigneeConfirmations: updatedTask.assigneeConfirmations,
         completionNotes: updatedTask.completionNotes,
         supervisorNotes: cleanNote,
@@ -5568,7 +5577,16 @@ export default function App() {
         updatedAt: nowIso,
       },
       returnNotifs,
-      next
+      next,
+      [
+        'approvedAt',
+        'managerApprovedAt',
+        'managerApprovedBy',
+        'managerNotes',
+        'managerStamp',
+        'supervisorStamp',
+        'isLocked',
+      ]
     );
 
     if (writeRes.ok) {
@@ -7630,36 +7648,51 @@ export default function App() {
       );
     }
 
+    let attendancesLoadPromise: Promise<ShiftAttendanceRecord[]> | null = null;
     if (needed.has('shift_attendances')) {
-      tasksToRun.push(
-        loadShiftAttendancesFromFirestore().then((remoteAttendances) => {
-          if (cancelled) return;
-          updateLocalState((prev) => ({
-            ...prev,
-            shiftAttendances: dedupeAttendances(
-              remoteAttendances,
-              prev.shiftAttendances || []
-            ),
-          }));
-          loadedOperationalCollectionsRef.current.add('attendances');
-        })
+      attendancesLoadPromise = loadShiftAttendancesFromFirestore().then(
+        (remoteAttendances) => {
+          const merged = dedupeAttendances(
+            remoteAttendances,
+            stateRef.current.shiftAttendances || []
+          );
+          if (!cancelled) {
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftAttendances: dedupeAttendances(
+                remoteAttendances,
+                prev.shiftAttendances || []
+              ),
+            }));
+            loadedOperationalCollectionsRef.current.add('attendances');
+          }
+          return merged;
+        }
       );
+      tasksToRun.push(attendancesLoadPromise.then(() => undefined));
     }
 
     if (needed.has('shift_handovers')) {
       tasksToRun.push(
-        loadShiftHandoversFromFirestore(scope).then((remoteHandovers) => {
-          if (cancelled) return;
-          updateLocalState((prev) => ({
-            ...prev,
-            shiftHandovers: mergePendingLocal(
-              'shift_handovers',
-              remoteHandovers,
-              prev.shiftHandovers || []
-            ),
-          }));
-          loadedOperationalCollectionsRef.current.add('handovers');
-        })
+        (attendancesLoadPromise
+          ? attendancesLoadPromise
+          : Promise.resolve(stateRef.current.shiftAttendances || [])
+        ).then((effectiveAttendances) =>
+          loadShiftHandoversFromFirestore(scope, {
+            shiftAttendances: effectiveAttendances,
+          }).then((remoteHandovers) => {
+            if (cancelled) return;
+            updateLocalState((prev) => ({
+              ...prev,
+              shiftHandovers: mergePendingLocal(
+                'shift_handovers',
+                remoteHandovers,
+                prev.shiftHandovers || []
+              ),
+            }));
+            loadedOperationalCollectionsRef.current.add('handovers');
+          })
+        )
       );
     }
 
@@ -12072,13 +12105,7 @@ export default function App() {
               const matchedReport = stateRef.current.reports.find(
                 (r) => r.id === targetId
               );
-              if (
-                matchedReport &&
-                requiresManagerFinalSeal(matchedReport) &&
-                (matchedReport.status === 'pending_manager' ||
-                  matchedReport.status === 'approved_by_supervisor') &&
-                !matchedReport.managerApprovedAt
-              ) {
+              if (isReportAwaitingManagerFinalSeal(matchedReport)) {
                 setPendingFinalReportsFilter('awaiting_manager');
                 navigateRoute('final_reports');
                 return;

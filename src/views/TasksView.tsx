@@ -81,6 +81,7 @@ import {
   hasSupervisorRole,
   isExclusiveSafetyManager,
   isQaTestAccount,
+  isRecordLockedAfterApproval,
   isSafetyManagerAccount,
   isSupportAccount,
   isSystemAdmin,
@@ -1215,8 +1216,13 @@ export function TasksView({
     onToast?.(praise, 'success');
   };
 
-  const handleCompleteSubmit = (ev: FormEvent) => {
-    ev.preventDefault();
+  const executeCompleteSubmit = () => {
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement instanceof HTMLElement
+    ) {
+      document.activeElement.blur();
+    }
     if (!completingTask) return;
     setModalError(null);
     const cleanNotes = normalizeInput(completionNotes);
@@ -1233,6 +1239,11 @@ export function TasksView({
     setCompletingTask(null);
     setCompletionNotes('');
     triggerMotivationalAppreciation(completedTarget);
+  };
+
+  const handleCompleteSubmit = (ev: FormEvent) => {
+    ev.preventDefault();
+    executeCompleteSubmit();
   };
 
   // Filter based on activeTab (My Tasks vs All Tasks)
@@ -2999,10 +3010,7 @@ export function TasksView({
         ) : (
           <div className="space-y-3">
             {filtered.map((tk) => {
-              const isTaskLocked =
-                tk.status === 'approved' ||
-                Boolean(tk.managerApprovedAt) ||
-                Boolean(tk.locked);
+              const isTaskLocked = isRecordLockedAfterApproval(tk);
               const isAwaitingManagerStage =
                 (tk.status === 'pending_manager' ||
                   tk.status === 'approved_by_supervisor') &&
@@ -3679,12 +3687,12 @@ export function TasksView({
 
       {/* Complete Task Modal */}
       {completingTask && (
-        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="no-print fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pb-[max(1rem,env(safe-area-inset-bottom))]">
           <form
             onSubmit={handleCompleteSubmit}
-            className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl w-full max-w-lg overflow-hidden"
+            className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl flex flex-col w-full max-w-lg max-h-[86vh] supports-[height:100dvh]:max-h-[86dvh] overflow-hidden"
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-[#2E362E] bg-[#3B443B] text-white">
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-[#2E362E] bg-[#3B443B] text-white">
               <div className="min-w-0">
                 <p className="text-[11px] font-extrabold text-[#4ADE80]">
                   {lang === 'ar'
@@ -3701,13 +3709,13 @@ export function TasksView({
                 type="button"
                 onClick={() => setCompletingTask(null)}
                 aria-label={lang === 'ar' ? 'إغلاق' : 'Close'}
-                className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+                className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0 touch-manipulation"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] p-6 space-y-4">
               <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="text-xs font-extrabold text-[#3B443B]">
@@ -3813,17 +3821,18 @@ export function TasksView({
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-[#E4E9E4] bg-[#F4F6F4] flex justify-end gap-3">
+            <div className="shrink-0 px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-[#E4E9E4] bg-[#F4F6F4] flex justify-end gap-3">
               <button
                 type="button"
                 onClick={() => setCompletingTask(null)}
-                className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+                className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer touch-manipulation"
               >
                 {lang === 'ar' ? 'إلغاء' : 'Cancel'}
               </button>
               <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer"
+                type="button"
+                onClick={executeCompleteSubmit}
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer touch-manipulation"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>

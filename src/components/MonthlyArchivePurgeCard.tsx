@@ -32,7 +32,7 @@ import {
   buildMonthlyArchiveFiles,
   downloadAllMonthlyArchiveFiles,
   getArabicMonthDisplay,
-  getDefaultPreviousArchiveMonth,
+  getDefaultCurrentArchiveMonth,
   triggerLocalBlobDownload,
   type MonthlyArchiveDataset,
   type MonthlyArchiveFileItem,
@@ -70,7 +70,7 @@ export function MonthlyArchivePurgeCard({
   onExecuteSafePurge,
 }: MonthlyArchivePurgeCardProps) {
   const [selectedMonth, setSelectedMonth] = useState<string>(() =>
-    getDefaultPreviousArchiveMonth()
+    getDefaultCurrentArchiveMonth()
   );
   const [isExporting, setIsExporting] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState<{

@@ -1261,17 +1261,37 @@ export function sanitizeTasks(rawTasks: unknown, fallback: HseTask[] = []): HseT
           : undefined,
         reviewedByName: normalizeSupportDisplayName(normalizeInput(tk.reviewedByName)),
         reviewedAt: tk.reviewedAt ? normalizeInput(tk.reviewedAt) : undefined,
-        approvedAt: tk.approvedAt ? normalizeInput(tk.approvedAt) : undefined,
-        managerNotes: tk.managerNotes ? String(tk.managerNotes).trim() : undefined,
-        managerApprovedBy: tk.managerApprovedBy
-          ? normalizeSupportDisplayName(normalizeInput(tk.managerApprovedBy))
-          : undefined,
-        managerApprovedAt: tk.managerApprovedAt
-          ? normalizeInput(tk.managerApprovedAt)
-          : undefined,
-        locked: typeof tk.locked === 'boolean' ? tk.locked : undefined,
-        supervisorStamp: sanitizeOfficialStamp(tk.supervisorStamp),
-        managerStamp: sanitizeOfficialStamp(tk.managerStamp),
+        approvedAt:
+          sanitizeStatus(tk.status) === 'approved' && tk.approvedAt
+            ? normalizeInput(tk.approvedAt)
+            : undefined,
+        managerNotes:
+          sanitizeStatus(tk.status) === 'approved' && tk.managerNotes
+            ? String(tk.managerNotes).trim()
+            : undefined,
+        managerApprovedBy:
+          sanitizeStatus(tk.status) === 'approved' && tk.managerApprovedBy
+            ? normalizeSupportDisplayName(normalizeInput(tk.managerApprovedBy))
+            : undefined,
+        managerApprovedAt:
+          sanitizeStatus(tk.status) === 'approved' && tk.managerApprovedAt
+            ? normalizeInput(tk.managerApprovedAt)
+            : undefined,
+        locked:
+          sanitizeStatus(tk.status) === 'approved'
+            ? typeof tk.locked === 'boolean'
+              ? tk.locked
+              : true
+            : false,
+        supervisorStamp:
+          sanitizeStatus(tk.status) === 'open' ||
+          sanitizeStatus(tk.status) === 'returned'
+            ? undefined
+            : sanitizeOfficialStamp(tk.supervisorStamp),
+        managerStamp:
+          sanitizeStatus(tk.status) === 'approved'
+            ? sanitizeOfficialStamp(tk.managerStamp)
+            : undefined,
         createdAt,
         updatedAt,
       });

@@ -64,6 +64,19 @@ export interface MonthlyArchiveDataset {
 }
 
 /**
+ * Defaults to the current calendar month (`YYYY-MM`) in Riyadh (`Asia/Riyadh`) time.
+ */
+export function getDefaultCurrentArchiveMonth(now: Date = new Date()): string {
+  const parts = getMakkahDateParts(now);
+  const y = Number(parts.year);
+  const m = Number(parts.month);
+  if (!Number.isFinite(y) || !Number.isFinite(m)) {
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+/**
  * Defaults to the previous completed calendar month (`YYYY-MM`) in Riyadh (`Asia/Riyadh`) time.
  */
 export function getDefaultPreviousArchiveMonth(now: Date = new Date()): string {

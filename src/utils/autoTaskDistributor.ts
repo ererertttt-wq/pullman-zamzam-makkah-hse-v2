@@ -1030,15 +1030,21 @@ export function buildSequentialFloorDistributionPreview(params: {
 
   // Count how many non-cancelled tasks each officer already has in this shift/date for fair load balancing
   const dailyTaskCount = new Map<string, number>();
+  const cleanTargetDate = String(params.date || '').trim().slice(0, 10);
   for (const officer of params.officers) {
-    const count = (params.tasks || []).filter(
-      (tk) =>
-        tk.status !== 'cancelled' &&
-        (tk.dueDate === params.date ||
-          String(tk.createdAt || '').slice(0, 10) === params.date) &&
-        tk.shift === params.shift &&
-        isTaskAssignedToUser(tk, officer)
-    ).length;
+    const count = (params.tasks || []).filter((tk) => {
+      if (tk.status === 'cancelled' || tk.shift !== params.shift) return false;
+      if (!isTaskAssignedToUser(tk, officer)) return false;
+      const dueKey = String(tk.dueDate || '').trim().slice(0, 10);
+      let createdKey = '';
+      if (tk.createdAt) {
+        const parsed = new Date(tk.createdAt);
+        createdKey = !Number.isNaN(parsed.getTime())
+          ? getMakkahDateParts(parsed).isoDate
+          : String(tk.createdAt).trim().slice(0, 10);
+      }
+      return dueKey === cleanTargetDate || createdKey === cleanTargetDate;
+    }).length;
     dailyTaskCount.set(officer.id, count);
   }
 

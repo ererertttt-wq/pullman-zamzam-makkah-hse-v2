@@ -3,6 +3,7 @@ import {
   arrayUnion,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   documentId,
   getDoc,
@@ -64,6 +65,7 @@ import {
   canAccessHandoverRecord,
   isIncidentInvestigationReport,
   isIsolatedEmployeeRole,
+  isRecordLockedAfterApproval,
   matchesEmployeeIdentifier,
   SUPPORT_DISPLAY_NAME_AR,
   SUPPORT_DISPLAY_NAME_EN,
@@ -3401,7 +3403,7 @@ export async function confirmTaskAssigneeInFirestore(params: {
           : prepared;
 
         // If task was already finally approved/locked on server, preserve locked state
-        if (serverTask.status === 'approved' || serverTask.locked) {
+        if (isRecordLockedAfterApproval(serverTask)) {
           return serverTask;
         }
 
@@ -3480,7 +3482,13 @@ export async function confirmTaskAssigneeInFirestore(params: {
                   : {}),
                 locked: true,
               }
-            : {}),
+            : {
+                locked: false,
+                approvedAt: undefined,
+                managerApprovedAt: undefined,
+                managerApprovedBy: undefined,
+                managerStamp: undefined,
+              }),
         };
 
         const payload = stripUndefinedDeep(
@@ -4100,7 +4108,8 @@ export async function patchReportInFirestore(
  */
 export async function patchTaskInFirestore(
   taskId: string,
-  patch: Partial<HseTask>
+  patch: Partial<HseTask>,
+  options?: { clearFields?: string[] }
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   beginInFlightWrite(TASKS_COLLECTION, taskId);
@@ -4109,6 +4118,17 @@ export async function patchTaskInFirestore(
       ...patch,
       updatedAt: patch.updatedAt || new Date().toISOString(),
     }) as unknown as Record<string, unknown>;
+    if (
+      Array.isArray(options?.clearFields) &&
+      options.clearFields.length > 0 &&
+      !isBrowserOffline()
+    ) {
+      for (const field of options.clearFields) {
+        if (field && !(field in cleanPatch)) {
+          cleanPatch[field] = deleteField();
+        }
+      }
+    }
     await commitSingleUpdate(TASKS_COLLECTION, taskId, cleanPatch);
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
@@ -5284,7 +5304,8 @@ export function subscribeToTasks(
 export function subscribeToShiftHandovers(
   onUpdate: (handovers: ShiftHandoverRecord[]) => void,
   onError?: (err: unknown) => void,
-  scope?: EmployeeQueryScope
+  scope?: EmployeeQueryScope,
+  shiftAttendances?: ShiftAttendanceRecord[]
 ): () => void {
   const isolatedUser =
     scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
@@ -5315,7 +5336,8 @@ export function subscribeToShiftHandovers(
           .filter(
             (h) =>
               !isRecordDeletedInFlight(h) &&
-              (!isolatedUser || canAccessHandoverRecord(h, isolatedUser))
+              (!isolatedUser ||
+                canAccessHandoverRecord(h, isolatedUser, shiftAttendances))
           );
         const sanitized = sanitizeShiftHandovers(raw).sort(
           (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)
@@ -5951,7 +5973,10 @@ export async function loadMedicalCasesFromFirestore(
  */
 export async function loadShiftHandoversFromFirestore(
   scope?: EmployeeQueryScope,
-  options?: { forceRefresh?: boolean }
+  options?: {
+    forceRefresh?: boolean;
+    shiftAttendances?: ShiftAttendanceRecord[];
+  }
 ): Promise<ShiftHandoverRecord[]> {
   const isolatedUser =
     scope && isIsolatedEmployeeRole(scope.user) ? scope.user : null;
@@ -5982,7 +6007,12 @@ export async function loadShiftHandoversFromFirestore(
           .filter(
             (h) =>
               !isRecordDeletedInFlight(h) &&
-              (!isolatedUser || canAccessHandoverRecord(h, isolatedUser))
+              (!isolatedUser ||
+                canAccessHandoverRecord(
+                  h,
+                  isolatedUser,
+                  options?.shiftAttendances
+                ))
           );
         const sanitized = sanitizeShiftHandovers(raw).sort(
           (a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt)

@@ -73,6 +73,28 @@ export function isDirectSupervisorApprovedRoutineReport(
 }
 
 /**
+ * Single canonical predicate matching reports confirmed by a Supervisor and awaiting
+ * Safety Manager final approval/seal. Used identically by the Pending Manager Banner,
+ * navigation badges, dashboard counter, and the FinalReportsView `awaiting_manager` tab.
+ * Any non-cancelled report still in `approved_by_supervisor` or `pending_manager` without
+ * `managerApprovedAt` is included so legacy escalated reports can always be reviewed and closed.
+ */
+export function isReportAwaitingManagerFinalSeal(
+  report?: HseReport | null
+): boolean {
+  if (!report) return false;
+  if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
+  if (isDirectSupervisorApprovedRoutineReport(report)) return false;
+  if (report.status === 'approved' || Boolean(report.managerApprovedAt)) {
+    return false;
+  }
+  return (
+    report.status === 'approved_by_supervisor' ||
+    report.status === 'pending_manager'
+  );
+}
+
+/**
  * Strictly matches reports truly awaiting Supervisor review & confirmation.
  * NEVER includes reports whose status is already `pending_manager`,
  * `approved_by_supervisor`, `approved`, `returned`, `open`, `completed_by_staff`, or `cancelled`.

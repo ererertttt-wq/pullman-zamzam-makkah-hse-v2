@@ -17,6 +17,7 @@ import {
 } from '../types';
 import { isTaskAssignedToUser } from '../storage';
 import {
+  getDeduplicatedShiftEntries,
   isAutoPresentEntry,
   isAbsentEntry,
   isManualPresentEntry,
@@ -238,23 +239,37 @@ export function evaluateEmployeeMonthlyPerformance(params: {
   );
   void shiftHandovers;
 
-  // Compute exact Present Shifts in `monthKey` strictly from Firestore shift attendance sheets
-  // (deduplicated per date+shift so an officer is never double-counted)
+  // Compute exact Present Shifts in `monthKey` strictly from deduplicated shared shift rosters
+  // (`date__shift`) so attendance/compliance KPIs stay anchored to the shift team even when
+  // multiple sheets exist or the original creator is absent.
   let autoPresentDays = 0;
   let manualPresentDays = 0;
   let offLeaveDays = 0;
   let unexcusedAbsences = 0;
-  const seenShiftKeys = new Set<string>();
+  const shiftPairs = new Map<
+    string,
+    { date: string; shift: ShiftAttendanceRecord['shift'] }
+  >();
 
   for (const sheet of monthAttendances) {
     const dateKey = String(sheet.date || '').trim().slice(0, 10);
+    if (!dateKey || !sheet.shift) continue;
     const shiftKey = `${dateKey}__${sheet.shift}`;
-    if (!dateKey || seenShiftKeys.has(shiftKey)) continue;
-    const matchedEntry = (sheet.entries || []).find((entry) =>
+    if (!shiftPairs.has(shiftKey)) {
+      shiftPairs.set(shiftKey, { date: dateKey, shift: sheet.shift });
+    }
+  }
+
+  for (const { date: dateKey, shift: shiftType } of shiftPairs.values()) {
+    const dedupedEntries = getDeduplicatedShiftEntries(
+      monthAttendances,
+      dateKey,
+      shiftType
+    );
+    const matchedEntry = dedupedEntries.find((entry) =>
       matchesAttendanceEntryUser(entry, user)
     );
     if (!matchedEntry) continue;
-    seenShiftKeys.add(shiftKey);
 
     if (isAutoPresentEntry(matchedEntry)) {
       autoPresentDays += 1;

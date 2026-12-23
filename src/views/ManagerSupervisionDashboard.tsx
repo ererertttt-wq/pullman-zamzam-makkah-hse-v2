@@ -49,7 +49,7 @@ import {
   SeverityIndicator,
   StatusIndicator,
 } from '../components/StatusIndicator';
-import { requiresManagerFinalSeal } from '../utils/supervisorReview';
+import { isReportAwaitingManagerFinalSeal } from '../utils/supervisorReview';
 import type { FinalReportApprovalFilter } from './FinalReportsView';
 import type { TaskStatusFilter } from './TasksView';
 
@@ -634,12 +634,8 @@ export function ManagerSupervisionDashboard({
   );
 
   const pendingManagerApprovalsCount = useMemo(() => {
-    return activeReports.filter(
-      (r) =>
-        requiresManagerFinalSeal(r) &&
-        (r.status === 'pending_manager' ||
-          (r.status === 'approved_by_supervisor' && !r.managerApprovedAt)) &&
-        !r.managerApprovedAt
+    return activeReports.filter((r) =>
+      isReportAwaitingManagerFinalSeal(r)
     ).length;
   }, [activeReports]);
 

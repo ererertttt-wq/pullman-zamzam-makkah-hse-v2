@@ -1,5 +1,5 @@
 /* Pullman Zamzam Makkah HSE — Lightweight Firestore-Safe Service Worker */
-const SHELL_CACHE = 'pullman-hse-shell-v3';
+const SHELL_CACHE = 'pullman-hse-shell-v4';
 const FONT_CACHE = 'pullman-hse-fonts-v1';
 
 const PRECACHE_ASSETS = [

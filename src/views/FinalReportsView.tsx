@@ -63,6 +63,7 @@ import {
 } from '../utils/permissions';
 import {
   isDirectSupervisorApprovedRoutineReport,
+  isReportAwaitingManagerFinalSeal,
   requiresManagerFinalSeal,
 } from '../utils/supervisorReview';
 import {
@@ -195,6 +196,7 @@ export function FinalReportsView({
   useEffect(() => {
     if (initialApprovalFilter) {
       setApprovalFilter(initialApprovalFilter);
+      setSearchQuery('');
       onConsumeInitialApprovalFilter?.();
     }
   }, [initialApprovalFilter, onConsumeInitialApprovalFilter]);
@@ -216,13 +218,12 @@ export function FinalReportsView({
   const confirmedList = [...reports]
     .filter(
       (r) =>
-        !r.cancelledAt &&
-        !isDirectSupervisorApprovedRoutineReport(r) &&
-        requiresManagerFinalSeal(r) &&
-        (r.status === 'approved_by_supervisor' ||
-          r.status === 'pending_manager' ||
-          r.status === 'approved' ||
-          Boolean(r.managerApprovedAt))
+        isReportAwaitingManagerFinalSeal(r) ||
+        (r.status !== 'cancelled' &&
+          !r.cancelledAt &&
+          !isDirectSupervisorApprovedRoutineReport(r) &&
+          requiresManagerFinalSeal(r) &&
+          (r.status === 'approved' || Boolean(r.managerApprovedAt)))
     )
     .sort((a, b) => {
       const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
@@ -231,9 +232,11 @@ export function FinalReportsView({
     });
 
   const filtered = confirmedList.filter((r) => {
+    const isAwaitingManager = isReportAwaitingManagerFinalSeal(r);
     const isManagerApproved =
-      r.status === 'approved' || Boolean(r.managerApprovedAt);
-    if (approvalFilter === 'awaiting_manager' && isManagerApproved)
+      !isAwaitingManager &&
+      (r.status === 'approved' || Boolean(r.managerApprovedAt));
+    if (approvalFilter === 'awaiting_manager' && !isAwaitingManager)
       return false;
     if (approvalFilter === 'manager_approved' && !isManagerApproved)
       return false;
@@ -831,10 +834,7 @@ export function FinalReportsView({
           </h3>
           <div className="space-y-3">
             {filteredTasks.map((tk) => {
-              const isTaskFinalApproved =
-                tk.status === 'approved' ||
-                Boolean(tk.managerApprovedAt) ||
-                Boolean(tk.locked);
+              const isTaskFinalApproved = isRecordLockedAfterApproval(tk);
               const noteDraft = taskManagerNotesMap[tk.id] || '';
               return (
                 <article
