@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { getRoleLabel } from '../i18n';
 import type {
+  FloorRoomMapDoc,
   HseReport,
   HseTask,
   Language,
@@ -26,6 +27,7 @@ import type {
   UserAccount,
   UserRole,
 } from '../types';
+import { loadAllRoomMapChecksFromFirestore } from '../services/firestoreSync';
 import {
   collectAvailableMonths,
   computeKpiSummary,
@@ -184,6 +186,26 @@ export function KpiView({
   const [scope, setScope] = useState<KpiScopeFilter>('all');
   const [roleFilter, setRoleFilter] = useState<'all' | Exclude<UserRole, 'manager'>>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [roomMapChecks, setRoomMapChecks] = useState<
+    Record<string, FloorRoomMapDoc>
+  >({});
+
+  // Lazy-load evacuation map checks only when KPI view opens (uses 60s TTL cache — zero startup reads)
+  useEffect(() => {
+    let active = true;
+    loadAllRoomMapChecksFromFirestore()
+      .then((res) => {
+        if (active && res?.docs) {
+          setRoomMapChecks(res.docs);
+        }
+      })
+      .catch(() => {
+        // Fallback silently to cached/empty map checks
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Automatic monthly reset at end of every month (Makkah timezone):
   // Checks every minute so an open dashboard automatically rolls over to 0 on the 1st of the new month.
@@ -209,9 +231,10 @@ export function KpiView({
         reports,
         tasks,
         medicalCases,
-        supervisorDailyReports
+        supervisorDailyReports,
+        roomMapChecks
       ),
-    [reports, tasks, medicalCases, supervisorDailyReports]
+    [reports, tasks, medicalCases, supervisorDailyReports, roomMapChecks]
   );
 
   const latestArchivedMonthWithData = useMemo(
@@ -230,6 +253,7 @@ export function KpiView({
         medicalCases,
         supervisorDailyReports,
         shiftAttendances,
+        roomMapChecks,
         floors,
         users,
         lang,
@@ -242,6 +266,7 @@ export function KpiView({
       medicalCases,
       supervisorDailyReports,
       shiftAttendances,
+      roomMapChecks,
       floors,
       users,
       lang,

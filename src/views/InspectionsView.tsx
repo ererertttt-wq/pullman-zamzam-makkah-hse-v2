@@ -66,6 +66,10 @@ import type {
   UserAccount,
 } from '../types';
 import { getDefaultInspectionTemplatesConfig } from '../utils/inspectionTemplatesConfig';
+import {
+  buildOrderedFieldFloors,
+  formatOfficialFieldFloorOption,
+} from '../utils/officialFloorDirectory';
 import { isRecordLockedAfterApproval } from '../utils/permissions';
 import { downloadReportCardPng } from '../utils/reportExport';
 
@@ -440,11 +444,15 @@ export function InspectionsView({
   const isAdminOffices = activeTemplate.id === 'admin_offices';
   const isGuestRoomsTemplate = activeTemplate.id === 'guest_rooms';
 
-  const guestFloorOptions = useMemo(() => {
-    const numeric = floors.filter((f) => /^\d{2}$/.test(f));
-    const others = floors.filter((f) => !/^\d{2}$/.test(f));
-    return [...numeric, ...others];
-  }, [floors]);
+  const orderedInspectionFloors = useMemo(
+    () => buildOrderedFieldFloors(floors),
+    [floors]
+  );
+
+  const orderedAdminFloors = useMemo(
+    () => buildOrderedFieldFloors(floors, { includeGeneral: true }),
+    [floors]
+  );
 
   const allItems = useMemo<StoredInspectionChecklistItem[]>(
     () => activeTemplate.items,
@@ -465,16 +473,19 @@ export function InspectionsView({
 
   // Dynamic formatted Title & Location according to exact specification
   const dynamicTitleAndLocation = useMemo(() => {
+    const cleanRoom = roomNumber.trim();
+    const optionalRoomSuffix = cleanRoom ? ` — غرفة رقم ${cleanRoom}` : '';
     if (isAdminOffices) {
       const dept = resolvedDepartmentName || 'القسم الإداري';
-      return `${dept} — الدور ${adminFloor}`;
+      return `${dept} — الدور ${adminFloor}${optionalRoomSuffix}`;
     }
     if (isGuestRoomsTemplate) {
-      const cleanRoom = roomNumber.trim();
-      return `جولة غرف النزلاء — الدور ${floor} — غرفة رقم ${cleanRoom || '___'}`;
+      return cleanRoom
+        ? `جولة غرف النزلاء — الدور ${floor} — غرفة رقم ${cleanRoom}`
+        : `جولة غرف النزلاء — الدور ${floor}`;
     }
     const zoneAr = localizeZoneLabel('ar', locationZone);
-    return `${stripEnglishKeepExit(activeTemplate.ar)} — الدور ${floor} (${zoneAr})`;
+    return `${stripEnglishKeepExit(activeTemplate.ar)} — الدور ${floor} (${zoneAr})${optionalRoomSuffix}`;
   }, [
     isAdminOffices,
     resolvedDepartmentName,
@@ -750,11 +761,6 @@ export function InspectionsView({
       return;
     }
 
-    if (isGuestRoomsTemplate && !roomNumber.trim()) {
-      setErrorMsg('يرجى إدخال رقم الغرفة لإتمام جولة تفتيش غرف النزلاء.');
-      return;
-    }
-
     const compliantList = allItems
       .filter((c) => itemStatuses[c.id] === 'compliant')
       .map((c) => `✓ [مطابق]: ${stripEnglishKeepExit(c.ar)}`);
@@ -785,14 +791,21 @@ export function InspectionsView({
         ? selectedRespDept.trim()
         : undefined;
 
+    const cleanRoom = roomNumber.trim();
     const resolvedFloor = isAdminOffices ? adminFloor : floor;
     const resolvedZone =
       isAdminOffices || isGuestRoomsTemplate ? '' : locationZone;
     const resolvedArea = isAdminOffices
-      ? resolvedDepartmentName
+      ? cleanRoom
+        ? `${resolvedDepartmentName} — غرفة رقم ${cleanRoom}`
+        : resolvedDepartmentName
       : isGuestRoomsTemplate
-        ? `غرفة رقم ${roomNumber.trim()}`
-        : area;
+        ? cleanRoom
+          ? `غرفة رقم ${cleanRoom}`
+          : 'غرف النزلاء'
+        : cleanRoom
+          ? `${area} — غرفة رقم ${cleanRoom}`
+          : area;
 
     const templateLabelAr = stripEnglishKeepExit(activeTemplate.ar);
 
@@ -1235,61 +1248,26 @@ export function InspectionsView({
                   </div>
                 )}
 
-                <div className="md:col-span-2">
+                <div className="md:col-span-3">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
                     الدور
                   </label>
                   <select
                     value={adminFloor}
                     onChange={(e) => setAdminFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
                   >
-                    {ADMIN_OFFICE_FLOORS.map((fl) => (
+                    {orderedAdminFloors.map((fl) => (
                       <option key={fl} value={fl}>
-                        {fl === 'عام' ? 'عام' : `الدور ${fl}`}
+                        {formatOfficialFieldFloorOption(fl)}
                       </option>
                     ))}
                   </select>
                 </div>
 
-                <div
-                  className={
-                    selectedDepartment === CUSTOM_DEPARTMENT_VALUE
-                      ? 'md:col-span-3'
-                      : 'md:col-span-5'
-                  }
-                >
-                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
-                    عنوان وموقع الجولة (تلقائي)
-                  </label>
-                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
-                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
-                    <span className="truncate">{dynamicTitleAndLocation}</span>
-                  </div>
-                </div>
-              </>
-            ) : isGuestRoomsTemplate ? (
-              <>
-                <div className="md:col-span-3">
+                <div className="md:col-span-2">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    الدور
-                  </label>
-                  <select
-                    value={floor}
-                    onChange={(e) => setFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {guestFloorOptions.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {`الدور ${fl}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-3">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    رقم الغرفة *
+                    رقم الغرفة (اختياري)
                   </label>
                   <input
                     type="text"
@@ -1304,7 +1282,59 @@ export function InspectionsView({
                   />
                 </div>
 
-                <div className="md:col-span-6">
+                <div
+                  className={
+                    selectedDepartment === CUSTOM_DEPARTMENT_VALUE
+                      ? 'md:col-span-12'
+                      : 'md:col-span-12'
+                  }
+                >
+                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
+                    عنوان وموقع الجولة (تلقائي)
+                  </label>
+                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
+                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
+                    <span className="truncate">{dynamicTitleAndLocation}</span>
+                  </div>
+                </div>
+              </>
+            ) : isGuestRoomsTemplate ? (
+              <>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    الدور
+                  </label>
+                  <select
+                    value={floor}
+                    onChange={(e) => setFloor(e.target.value)}
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  >
+                    {orderedInspectionFloors.map((fl) => (
+                      <option key={fl} value={fl}>
+                        {formatOfficialFieldFloorOption(fl)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    رقم الغرفة (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={roomNumber}
+                    onChange={(e) => {
+                      setRoomNumber(e.target.value);
+                      setErrorMsg(null);
+                    }}
+                    placeholder="مثال: 105"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  />
+                </div>
+
+                <div className="md:col-span-5">
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
                     عنوان وموقع الجولة (تلقائي)
                   </label>
@@ -1316,18 +1346,18 @@ export function InspectionsView({
               </>
             ) : (
               <>
-                <div className="md:col-span-3">
+                <div className="md:col-span-4">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
                     الدور
                   </label>
                   <select
                     value={floor}
                     onChange={(e) => setFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
                   >
-                    {floors.map((fl) => (
+                    {orderedInspectionFloors.map((fl) => (
                       <option key={fl} value={fl}>
-                        {`الدور ${fl}`}
+                        {formatOfficialFieldFloorOption(fl)}
                       </option>
                     ))}
                   </select>
@@ -1350,7 +1380,24 @@ export function InspectionsView({
                   </select>
                 </div>
 
-                <div className="md:col-span-6">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    رقم الغرفة (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={roomNumber}
+                    onChange={(e) => {
+                      setRoomNumber(e.target.value);
+                      setErrorMsg(null);
+                    }}
+                    placeholder="مثال: 105"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  />
+                </div>
+
+                <div className="md:col-span-3">
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
                     عنوان وموقع الجولة (تلقائي)
                   </label>

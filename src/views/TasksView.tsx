@@ -24,6 +24,10 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  QuickVacantRoomCheckModal,
+  type QuickVacantRoomCheckPayload,
+} from '../components/QuickVacantRoomCheckModal';
 import { SeverityIndicator, StatusIndicator } from '../components/StatusIndicator';
 import { SuperAdminRecordActions } from '../components/SuperAdminRecordActions';
 import { TaskAssigneeConfirmationsPanel } from '../components/TaskAssigneeConfirmationsPanel';
@@ -41,19 +45,34 @@ import {
   normalizeInput,
   resolveTaskAssigneeUserIds,
 } from '../storage';
+import { loadFloorRoomMapCheckFromFirestore } from '../services/firestoreSync';
 import {
+  type EscapeMapStatus,
   type HotelAreaOption,
   type HseReport,
   type HseTask,
   type InspectionFrequencyKey,
   type Language,
   type NoteDeliveryChannel,
+  type RoomMapCheckTaskMeta,
+  type RoomPhoneStatus,
   type SeverityLevel,
   type ShiftAttendanceRecord,
   type ShiftType,
   type UserAccount,
 } from '../types';
-import { isPresentEntry } from '../utils/attendanceHelpers';
+import {
+  buildRoomMapSummaryNote,
+  getRoomNumbersForFloor,
+  getRoomOrFacilityDisplayLabel,
+} from '../utils/roomMapConfig';
+import {
+  getDeduplicatedShiftEntries,
+  isAttendanceExcludedEntry,
+  isOnDutyAttendanceEntry,
+  isPresentEntry,
+  matchesAttendanceEntryUser,
+} from '../utils/attendanceHelpers';
 import {
   type AutoDistributionAssignment,
   type AutoTaskConfig,
@@ -63,13 +82,16 @@ import {
   getAlreadyAssignedFloorsInShift,
   getDefaultAutoTaskConfig,
   getNextSequentialFloors,
+  isConfirmedOnDutyEntry,
   PREVENTIVE_AUTO_TASK_TEMPLATES,
   resolveActiveShiftOfficers,
   SEQUENTIAL_INSPECTION_PRESETS,
 } from '../utils/autoTaskDistributor';
 import {
   detectActiveShift,
+  getMakkahTodayDateStr,
   getOperationalDateForShift,
+  getOperationalShiftDate,
 } from '../utils/makkahTime';
 import {
   pickRotatingTaskCompletionAppreciation,
@@ -123,6 +145,7 @@ export interface TaskUpsertPayload {
   dueDate: string;
   instructions: string;
   deliveryChannel?: NoteDeliveryChannel;
+  roomMapCheckTask?: RoomMapCheckTaskMeta;
 }
 
 interface TasksViewProps {
@@ -156,10 +179,17 @@ interface TasksViewProps {
   onCompleteTask: (
     taskId: string,
     completionNotes: string,
-    photos: string[]
+    photos: string[],
+    roomMapResults?: Record<
+      string,
+      { map: EscapeMapStatus; phone: RoomPhoneStatus }
+    >
   ) => void | Promise<void>;
   onApproveTask?: (taskId: string, note: string) => void | Promise<void>;
   onReturnTask?: (taskId: string, note: string) => void | Promise<void>;
+  onQuickVacantRoomCheck?: (
+    payload: QuickVacantRoomCheckPayload
+  ) => Promise<{ ok: boolean; error?: string }>;
   onPreviewPhoto?: (src: string) => void;
   onToast?: (msg: string, variant: 'success' | 'info' | 'warning') => void;
   canManageRecords?: boolean;
@@ -254,11 +284,22 @@ const TASK_REQUEST_TEMPLATES: TaskRequestTemplate[] = [
 
 type AssigneeQuickFilterMode = 'all' | 'staff' | 'shift' | 'supervisor';
 
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!match) return isoDate;
+  const shifted = new Date(
+    Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]) + deltaDays,
+      12,
+      0,
+      0
+    )
+  );
+  const y = String(shifted.getUTCFullYear());
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
@@ -356,6 +397,7 @@ export function TasksView({
   onCompleteTask,
   onApproveTask,
   onReturnTask,
+  onQuickVacantRoomCheck,
   onToast,
   canManageRecords = false,
   onAdminEditTask,
@@ -701,7 +743,7 @@ export function TasksView({
     lang === 'ar' ? HOTEL_AREAS[0].ar : HOTEL_AREAS[0].en
   );
   const [priority, setPriority] = useState<SeverityLevel>('medium');
-  const [shift, setShift] = useState<ShiftType>('morning');
+  const [shift, setShift] = useState<ShiftType>(() => detectActiveShift());
   const [assigneeFilterMode, setAssigneeFilterMode] =
     useState<AssigneeQuickFilterMode>('all');
   const [assignQuickNotice, setAssignQuickNotice] = useState<{
@@ -711,7 +753,7 @@ export function TasksView({
   const [selectedAssigneeIds, setSelectedAssigneeIds] = useState<string[]>(
     assignees[0]?.id ? [assignees[0].id] : []
   );
-  const [dueDate, setDueDate] = useState(getLocalTodayIso);
+  const [dueDate, setDueDate] = useState(() => getOperationalShiftDate());
   const [instructions, setInstructions] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmittingTask, setIsSubmittingTask] = useState(false);
@@ -727,8 +769,70 @@ export function TasksView({
   const [viewingTask, setViewingTask] = useState<HseTask | null>(null);
   const [completingTask, setCompletingTask] = useState<HseTask | null>(null);
   const [sharingTask, setSharingTask] = useState<HseTask | null>(null);
+  const [showQuickVacantModal, setShowQuickVacantModal] = useState(false);
   const [completionNotes, setCompletionNotes] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
+  const [roomCheckDraft, setRoomCheckDraft] = useState<
+    Record<string, { map?: EscapeMapStatus; phone?: RoomPhoneStatus }>
+  >({});
+  const [taskRoomQuery, setTaskRoomQuery] = useState('');
+
+  useEffect(() => {
+    setTaskRoomQuery('');
+    const meta = completingTask?.roomMapCheckTask;
+    if (!meta) {
+      setRoomCheckDraft({});
+      return;
+    }
+    if (meta.roomNumbers.length === 0) {
+      const seeded: Record<
+        string,
+        { map?: EscapeMapStatus; phone?: RoomPhoneStatus }
+      > = {};
+      if (meta.completedResults) {
+        for (const [rm, res] of Object.entries(meta.completedResults)) {
+          if (res?.map && res?.phone) {
+            seeded[rm] = { map: res.map, phone: res.phone };
+          }
+        }
+      }
+      setRoomCheckDraft(seeded);
+      return;
+    }
+    const seeded: Record<
+      string,
+      { map?: EscapeMapStatus; phone?: RoomPhoneStatus }
+    > = {};
+    for (const rm of meta.roomNumbers) {
+      const existing = meta.completedResults?.[rm];
+      if (existing) {
+        seeded[rm] = { map: existing.map, phone: existing.phone };
+      }
+    }
+    setRoomCheckDraft(seeded);
+
+    let cancelled = false;
+    void loadFloorRoomMapCheckFromFirestore(meta.floor).then((floorDoc) => {
+      if (cancelled || !floorDoc) return;
+      setRoomCheckDraft((prev) => {
+        const next = { ...prev };
+        for (const rm of meta.roomNumbers) {
+          if (next[rm]?.map && next[rm]?.phone) continue;
+          const saved = floorDoc.rooms?.[rm];
+          if (saved) {
+            next[rm] = {
+              map: next[rm]?.map || saved.map,
+              phone: next[rm]?.phone || saved.phone,
+            };
+          }
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [completingTask]);
   const [appreciationBanner, setAppreciationBanner] = useState<{
     taskId: string;
     taskTitle: string;
@@ -828,43 +932,87 @@ export function TasksView({
     [assignees]
   );
 
-  const activeShiftAttendance = useMemo(() => {
-    const todayIso = getLocalTodayIso();
-    const candidates = shiftAttendances.filter(
-      (rec) =>
-        rec.shift === shift && (rec.date === todayIso || rec.date === dueDate)
-    );
-    if (candidates.length === 0) return null;
-    // Prefer today's attendance record, then most recently updated
-    return [...candidates].sort((a, b) => {
-      const aToday = a.date === todayIso ? 1 : 0;
-      const bToday = b.date === todayIso ? 1 : 0;
-      if (aToday !== bToday) return bToday - aToday;
-      return (b.updatedAt || b.submittedAt || '').localeCompare(
-        a.updatedAt || a.submittedAt || ''
-      );
-    })[0];
-  }, [shiftAttendances, shift, dueDate]);
+  const resolvedShiftAttendance = useMemo(() => {
+    const operationalDate = getOperationalDateForShift(shift);
+    const cleanDueDate = /^\d{4}-\d{2}-\d{2}$/.test(dueDate.trim())
+      ? dueDate.trim()
+      : '';
+    const makkahCalendarToday = getMakkahTodayDateStr();
 
-  const presentShiftUserIds = useMemo(() => {
-    if (!activeShiftAttendance) return [] as string[];
-    const presentEntries = (activeShiftAttendance.entries || []).filter((e) =>
-      isPresentEntry(e)
-    );
-    const matchedIds: string[] = [];
-    for (const entry of presentEntries) {
-      const entryLogin = normalizeInput(entry.loginId).toLowerCase();
-      const matched = assignees.find(
-        (u) =>
-          u.id === entry.userId ||
-          (entryLogin && normalizeInput(u.loginId).toLowerCase() === entryLogin)
+    const candidateDates: string[] = [];
+    const pushDate = (d?: string) => {
+      const clean = (d || '').trim().slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(clean) && !candidateDates.includes(clean)) {
+        candidateDates.push(clean);
+      }
+    };
+
+    // Primary: exact Makkah (Asia/Riyadh) 08:00 operational date for the selected shift
+    pushDate(operationalDate);
+    pushDate(cleanDueDate);
+    // Safe fallback for Night Shift (23:00–08:00): check adjacent calendar date so no legacy post-midnight record is missed
+    if (shift === 'night') {
+      pushDate(makkahCalendarToday);
+      pushDate(shiftIsoDate(operationalDate, 1));
+      pushDate(shiftIsoDate(operationalDate, -1));
+    }
+
+    const findBestRecordForDate = (targetDate: string) => {
+      const matching = shiftAttendances.filter(
+        (rec) =>
+          rec.shift === shift &&
+          String(rec.date || '').trim().slice(0, 10) === targetDate
       );
-      if (matched && !matchedIds.includes(matched.id)) {
-        matchedIds.push(matched.id);
+      if (matching.length === 0) return null;
+      return [...matching].sort((a, b) =>
+        (b.updatedAt || b.submittedAt || '').localeCompare(
+          a.updatedAt || a.submittedAt || ''
+        )
+      )[0];
+    };
+
+    const resolvePresentIdsForDate = (targetDate: string): string[] => {
+      const dedupedEntries = getDeduplicatedShiftEntries(
+        shiftAttendances,
+        targetDate,
+        shift
+      );
+      const onDutyEntries = dedupedEntries.filter(
+        (e) =>
+          Boolean(e) &&
+          !isAttendanceExcludedEntry(e) &&
+          (isOnDutyAttendanceEntry(e) ||
+            isConfirmedOnDutyEntry(e) ||
+            isPresentEntry(e))
+      );
+      const matchedIds: string[] = [];
+      for (const entry of onDutyEntries) {
+        const matched = assignees.find((u) =>
+          matchesAttendanceEntryUser(entry, u)
+        );
+        if (matched && !matchedIds.includes(matched.id)) {
+          matchedIds.push(matched.id);
+        }
+      }
+      return matchedIds;
+    };
+
+    let fallbackRecord: ShiftAttendanceRecord | null = null;
+    for (const candidateDate of candidateDates) {
+      const rec = findBestRecordForDate(candidateDate);
+      if (!rec) continue;
+      if (!fallbackRecord) fallbackRecord = rec;
+      const presentIds = resolvePresentIdsForDate(candidateDate);
+      if (presentIds.length > 0) {
+        return { record: rec, presentUserIds: presentIds };
       }
     }
-    return matchedIds;
-  }, [activeShiftAttendance, assignees]);
+
+    return { record: fallbackRecord, presentUserIds: [] as string[] };
+  }, [shiftAttendances, shift, dueDate, assignees]);
+
+  const activeShiftAttendance = resolvedShiftAttendance.record;
+  const presentShiftUserIds = resolvedShiftAttendance.presentUserIds;
 
   const activeShiftSupervisor = useMemo(() => {
     if (activeShiftAttendance) {
@@ -1225,6 +1373,113 @@ export function TasksView({
     }
     if (!completingTask) return;
     setModalError(null);
+    const roomMeta = completingTask.roomMapCheckTask;
+
+    if (roomMeta) {
+      const isP12Task = roomMeta.floor.trim().toUpperCase() === 'P12';
+      if (roomMeta.roomNumbers.length === 0) {
+        const validFloorRooms = getRoomNumbersForFloor(roomMeta.floor);
+        const validSet = new Set(validFloorRooms);
+        const finalizedResults: Record<
+          string,
+          { map: EscapeMapStatus; phone: RoomPhoneStatus }
+        > = {};
+
+        for (const rm of validFloorRooms) {
+          const st = roomCheckDraft[rm];
+          if (st?.map && st?.phone) {
+            finalizedResults[rm] = { map: st.map, phone: st.phone };
+          }
+        }
+
+        if (Object.keys(finalizedResults).length === 0 && taskRoomQuery.trim()) {
+          const typedTokens = taskRoomQuery
+            .split(/[\s,،]+/)
+            .map((s) => s.trim())
+            .filter((tok) => validSet.has(tok));
+          for (const rm of typedTokens) {
+            finalizedResults[rm] = { map: 'OK', phone: 'OK' };
+          }
+        }
+
+        const orderedChecked = validFloorRooms.filter((rm) =>
+          Boolean(finalizedResults[rm])
+        );
+        if (orderedChecked.length === 0) {
+          setModalError(
+            lang === 'ar'
+              ? isP12Task
+                ? `يرجى اختيار نقطة خريطة واحدة على الأقل قمت بفحصها في الطابق ${roomMeta.floor}.`
+                : `يرجى اختيار أو إدخال غرفة واحدة على الأقل قمت بفحصها في الطابق ${roomMeta.floor}.`
+              : isP12Task
+                ? `Please select at least one checked map point on Floor ${roomMeta.floor}.`
+                : `Please select or enter at least one checked room on Floor ${roomMeta.floor}.`
+          );
+          return;
+        }
+
+        const summaryNote = buildRoomMapSummaryNote(
+          roomMeta.floor,
+          orderedChecked,
+          finalizedResults
+        );
+        const extraNote = normalizeInput(completionNotes);
+        const combinedNotes = extraNote
+          ? `${summaryNote}\nملاحظة إضافية: ${extraNote}`
+          : summaryNote;
+
+        const completedTarget = completingTask;
+        void onCompleteTask(completedTarget.id, combinedNotes, [], finalizedResults);
+        setCompletingTask(null);
+        setCompletionNotes('');
+        setRoomCheckDraft({});
+        setTaskRoomQuery('');
+        triggerMotivationalAppreciation(completedTarget);
+        return;
+      }
+
+      const finalizedResults: Record<
+        string,
+        { map: EscapeMapStatus; phone: RoomPhoneStatus }
+      > = {};
+      const missingRooms: string[] = [];
+      for (const rm of roomMeta.roomNumbers) {
+        const st = roomCheckDraft[rm];
+        if (!st?.map || !st?.phone) {
+          missingRooms.push(rm);
+        } else {
+          finalizedResults[rm] = { map: st.map, phone: st.phone };
+        }
+      }
+      if (missingRooms.length > 0) {
+        setModalError(
+          lang === 'ar'
+            ? `يرجى تحديد حالة الخريطة والهاتف لجميع ${isP12Task ? 'النقاط' : 'الغرف'} المسندة (متبقي ${missingRooms.length} ${isP12Task ? 'نقطة' : 'غرفة'}، أو اضغط «تحديد الكل OK»).`
+            : `Please set Escape Map and Phone status for all assigned ${isP12Task ? 'points' : 'rooms'} (${missingRooms.length} remaining, or tap "Mark All OK").`
+        );
+        return;
+      }
+
+      const summaryNote = buildRoomMapSummaryNote(
+        roomMeta.floor,
+        roomMeta.roomNumbers,
+        finalizedResults
+      );
+      const extraNote = normalizeInput(completionNotes);
+      const combinedNotes = extraNote
+        ? `${summaryNote}\nملاحظة إضافية: ${extraNote}`
+        : summaryNote;
+
+      const completedTarget = completingTask;
+      void onCompleteTask(completedTarget.id, combinedNotes, [], finalizedResults);
+      setCompletingTask(null);
+      setCompletionNotes('');
+      setRoomCheckDraft({});
+      setTaskRoomQuery('');
+      triggerMotivationalAppreciation(completedTarget);
+      return;
+    }
+
     const cleanNotes = normalizeInput(completionNotes);
     if (!cleanNotes) {
       setModalError(
@@ -1333,78 +1588,97 @@ export function TasksView({
           </p>
         </div>
 
-        {canAssign && (
+        {(canAssign || Boolean(onQuickVacantRoomCheck)) && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onSequentialFloorDistribute && (
+            {onQuickVacantRoomCheck && (
               <button
                 type="button"
-                onClick={() => {
-                  setShowSequentialDistributor((prev) => !prev);
-                  setShowAutoDistributor(false);
-                  setShowCreateForm(false);
-                }}
-                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
-                  showSequentialDistributor
-                    ? 'border-[#4ADE80] bg-[#4ADE80] text-[#1A241A]'
-                    : 'border-[#4ADE80] bg-white/15 hover:bg-white/25 text-white'
-                }`}
+                onClick={() => setShowQuickVacantModal(true)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]"
               >
-                <Layers className="w-4 h-4 shrink-0" />
+                <Plus className="w-4 h-4 text-[#1A241A] shrink-0" />
                 <span>
-                  توزيع {formatSeqFloorCountAr(seqFloors.length)} ومهام جولات تفتيش تلقائياً
+                  {lang === 'ar'
+                    ? '+ فحص غرفة شاغرة سريع'
+                    : '+ Quick Vacant Room Check'}
                 </span>
               </button>
             )}
 
-            {onAutoDistributeTasks && (
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAutoDistributor((prev) => !prev);
-                  setShowSequentialDistributor(false);
-                  setShowCreateForm(false);
-                }}
-                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
-                  showAutoDistributor
-                    ? 'border-[#4ADE80] bg-[#4ADE80]/20 text-[#4ADE80]'
-                    : 'border-[#4ADE80]/70 bg-white/10 hover:bg-white/20 text-[#4ADE80]'
-                }`}
-              >
-                <Wand2 className="w-4 h-4 shrink-0" />
-                <span>توزيع مهام الوردية التلقائي</span>
-              </button>
-            )}
+            {canAssign && (
+              <>
+                {onSequentialFloorDistribute && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSequentialDistributor((prev) => !prev);
+                      setShowAutoDistributor(false);
+                      setShowCreateForm(false);
+                    }}
+                    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
+                      showSequentialDistributor
+                        ? 'border-[#4ADE80] bg-[#4ADE80] text-[#1A241A]'
+                        : 'border-[#4ADE80] bg-white/15 hover:bg-white/25 text-white'
+                    }`}
+                  >
+                    <Layers className="w-4 h-4 shrink-0" />
+                    <span>
+                      توزيع {formatSeqFloorCountAr(seqFloors.length)} ومهام جولات تفتيش تلقائياً
+                    </span>
+                  </button>
+                )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowCreateForm((prev) => !prev);
-                setShowAutoDistributor(false);
-                setShowSequentialDistributor(false);
-                setFormError(null);
-              }}
-              className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-extrabold transition cursor-pointer shrink-0 ${
-                showCreateForm
-                  ? 'border border-white/25 bg-white/15 hover:bg-white/20 text-white'
-                  : 'bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]'
-              }`}
-            >
-              {showCreateForm ? (
-                <>
-                  <X className="w-4 h-4" />
-                  <span>{lang === 'ar' ? 'إغلاق نموذج التوجيه' : 'Close Form'}</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="w-4 h-4 text-[#1A241A]" />
-                  <span>
-                    {lang === 'ar'
-                      ? '+ إصدار توجيه / مهمة جديدة'
-                      : '+ Issue New Directive / Task'}
-                  </span>
-                </>
-              )}
-            </button>
+                {onAutoDistributeTasks && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAutoDistributor((prev) => !prev);
+                      setShowSequentialDistributor(false);
+                      setShowCreateForm(false);
+                    }}
+                    className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition cursor-pointer shrink-0 border ${
+                      showAutoDistributor
+                        ? 'border-[#4ADE80] bg-[#4ADE80]/20 text-[#4ADE80]'
+                        : 'border-[#4ADE80]/70 bg-white/10 hover:bg-white/20 text-[#4ADE80]'
+                    }`}
+                  >
+                    <Wand2 className="w-4 h-4 shrink-0" />
+                    <span>توزيع مهام الوردية التلقائي</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowCreateForm((prev) => !prev);
+                    setShowAutoDistributor(false);
+                    setShowSequentialDistributor(false);
+                    setFormError(null);
+                  }}
+                  className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl text-sm font-extrabold transition cursor-pointer shrink-0 ${
+                    showCreateForm
+                      ? 'border border-white/25 bg-white/15 hover:bg-white/20 text-white'
+                      : 'bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A]'
+                  }`}
+                >
+                  {showCreateForm ? (
+                    <>
+                      <X className="w-4 h-4" />
+                      <span>{lang === 'ar' ? 'إغلاق نموذج التوجيه' : 'Close Form'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-4 h-4 text-[#1A241A]" />
+                      <span>
+                        {lang === 'ar'
+                          ? '+ إصدار توجيه / مهمة جديدة'
+                          : '+ Issue New Directive / Task'}
+                      </span>
+                    </>
+                  )}
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -3760,65 +4034,421 @@ export function TasksView({
                 </p>
               )}
 
-              {/* Quick-Fill Execution Note Chips */}
-              <div className="space-y-2">
-                <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#3B443B]">
-                  <Sparkles className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                  <span>
-                    {lang === 'ar'
-                      ? 'إدراج سريع لملاحظة تنفيذ جاهزة (يمكنك التعديل بعدها):'
-                      : 'Quick-Fill Execution Notes (editable after insert):'}
-                  </span>
-                </div>
-                <div className="flex flex-col gap-2">
-                  {TASK_COMPLETION_QUICK_NOTES.map((chip) => {
-                    const chipText = lang === 'ar' ? chip.ar : chip.en;
-                    const isSelected = completionNotes.trim() === chipText.trim();
-                    return (
-                      <button
-                        key={chip.id}
-                        type="button"
-                        onClick={() => {
-                          setCompletionNotes(chipText);
-                          setModalError(null);
-                        }}
-                        className={`w-full text-start px-3.5 py-2.5 rounded-xl border text-xs font-bold leading-relaxed transition cursor-pointer flex items-start gap-2 ${
-                          isSelected
-                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
-                            : 'bg-[#F4F6F4] hover:bg-[#DCFCE7] text-[#3B443B] border-[#D8DFD8] hover:border-[#4ADE80]'
-                        }`}
-                      >
-                        <CheckCircle2
-                          className={`w-4 h-4 shrink-0 mt-0.5 ${
-                            isSelected ? 'text-[#4ADE80]' : 'text-[#16A34A]'
-                          }`}
-                        />
-                        <span>{chipText}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {/* Room Escape Map & Phone Check Editor (Floor-only picker OR pre-assigned rooms) */}
+              {completingTask.roomMapCheckTask ? (
+                (() => {
+                  const meta = completingTask.roomMapCheckTask!;
+                  const isP12Floor = meta.floor.trim().toUpperCase() === 'P12';
+                  const isFloorOnlyMode = meta.roomNumbers.length === 0;
+                  const validFloorRooms = getRoomNumbersForFloor(meta.floor);
+                  const validRoomsSet = new Set(validFloorRooms);
+                  const queryClean = taskRoomQuery.trim().toLowerCase();
+                  const filteredPickerRooms = queryClean
+                    ? validFloorRooms.filter((rm) => {
+                        const label = getRoomOrFacilityDisplayLabel(
+                          meta.floor,
+                          rm
+                        ).toLowerCase();
+                        return (
+                          rm.toLowerCase().includes(queryClean) ||
+                          label.includes(queryClean)
+                        );
+                      })
+                    : validFloorRooms;
+                  const activeRoomRows = isFloorOnlyMode
+                    ? validFloorRooms.filter((rm) => Boolean(roomCheckDraft[rm]))
+                    : meta.roomNumbers;
 
-              <div>
-                <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                  {lang === 'ar' ? 'ملاحظات التنفيذ *' : 'Execution / Completion Notes *'}
-                </label>
-                <textarea
-                  rows={3}
-                  value={completionNotes}
-                  onChange={(e) => {
-                    setCompletionNotes(e.target.value);
-                    if (modalError) setModalError(null);
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  placeholder={
-                    lang === 'ar'
-                      ? 'صف ما تم تنفيذه ميدانياً أو اختر إحدى العبارات الجاهزة أعلاه...'
-                      : 'Describe the completed actions in the field or pick a quick-fill note above...'
-                  }
-                />
-              </div>
+                  const handleAddTypedTaskRooms = () => {
+                    const tokens = taskRoomQuery
+                      .split(/[\s,،]+/)
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+                    if (tokens.length === 0) return;
+                    const matched = tokens.filter((t) => validRoomsSet.has(t));
+                    const invalid = tokens.filter((t) => !validRoomsSet.has(t));
+                    if (matched.length > 0) {
+                      setRoomCheckDraft((prev) => {
+                        const next = { ...prev };
+                        for (const rm of matched) {
+                          if (!next[rm]) {
+                            next[rm] = { map: 'OK', phone: 'OK' };
+                          }
+                        }
+                        return next;
+                      });
+                      setTaskRoomQuery('');
+                      setModalError(null);
+                    }
+                    if (invalid.length > 0 && matched.length === 0) {
+                      setModalError(
+                        lang === 'ar'
+                          ? isP12Floor
+                            ? `رقم النقطة (${invalid.join('، ')}) غير موجود في الطابق ${meta.floor}.`
+                            : `رقم الغرفة (${invalid.join('، ')}) غير موجود في الطابق ${meta.floor}.`
+                          : isP12Floor
+                            ? `Map point (${invalid.join(', ')}) is not valid on Floor ${meta.floor}.`
+                            : `Room (${invalid.join(', ')}) is not valid on Floor ${meta.floor}.`
+                      );
+                    }
+                  };
+
+                  return (
+                    <div className="space-y-3">
+                      {isFloorOnlyMode ? (
+                        <>
+                          <div className="p-3 rounded-xl bg-[#EEF2EE] border border-[#D8DFD8] space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-extrabold text-[#3B443B]">
+                                {lang === 'ar'
+                                  ? isP12Floor
+                                    ? `الطابق ${meta.floor} — اختر نقاط الخريطة التي تم فحصها *`
+                                    : `الطابق ${meta.floor} — اختر الغرف التي تم فحصها *`
+                                  : isP12Floor
+                                    ? `Floor ${meta.floor} — Select Checked Map Points *`
+                                    : `Floor ${meta.floor} — Select Checked Rooms *`}
+                              </p>
+                              {activeRoomRows.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-md bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold font-mono-tabular">
+                                  {lang === 'ar'
+                                    ? `${activeRoomRows.length} ${isP12Floor ? 'نقطة' : 'غرفة'}`
+                                    : `${activeRoomRows.length} selected`}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={taskRoomQuery}
+                                onChange={(e) => {
+                                  setTaskRoomQuery(e.target.value);
+                                  if (modalError) setModalError(null);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddTypedTaskRooms();
+                                  }
+                                }}
+                                placeholder={
+                                  lang === 'ar'
+                                    ? isP12Floor
+                                      ? `ابحث أو اكتب رقم النقطة (مثال: ${validFloorRooms[0] || '1'})`
+                                      : `ابحث أو اكتب رقم الغرفة (مثال: ${validFloorRooms[0] || '3301'})`
+                                    : isP12Floor
+                                      ? `Type point number (e.g., ${validFloorRooms[0] || '1'})`
+                                      : `Type room number (e.g., ${validFloorRooms[0] || '3301'})`
+                                }
+                                className="flex-1 px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddTypedTaskRooms}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold cursor-pointer touch-manipulation shrink-0"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>{lang === 'ar' ? 'إضافة' : 'Add'}</span>
+                              </button>
+                            </div>
+
+                            <div className="max-h-36 overflow-y-auto overscroll-contain p-2 rounded-xl border border-[#D8DFD8] bg-white grid grid-cols-5 sm:grid-cols-6 gap-1.5">
+                              {filteredPickerRooms.map((rm) => {
+                                const isPicked = Boolean(roomCheckDraft[rm]);
+                                return (
+                                  <button
+                                    key={rm}
+                                    type="button"
+                                    onClick={() => {
+                                      setRoomCheckDraft((prev) => {
+                                        if (prev[rm]) {
+                                          const next = { ...prev };
+                                          delete next[rm];
+                                          return next;
+                                        }
+                                        return {
+                                          ...prev,
+                                          [rm]: { map: 'OK', phone: 'OK' },
+                                        };
+                                      });
+                                      setModalError(null);
+                                    }}
+                                    className={`py-1.5 px-1 rounded-lg text-xs font-mono-tabular font-extrabold border transition cursor-pointer touch-manipulation ${
+                                      isPicked
+                                        ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                                        : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B]'
+                                    }`}
+                                  >
+                                    {rm}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#EEF2EE] border border-[#D8DFD8]">
+                          <div>
+                            <p className="text-xs font-extrabold text-[#3B443B]">
+                              {lang === 'ar'
+                                ? `الطابق ${meta.floor} — ${isP12Floor ? 'النقاط المسندة' : 'الغرف المسندة'} (${meta.roomNumbers.length} ${isP12Floor ? 'نقطة' : 'غرفة'})`
+                                : `Floor ${meta.floor} — Assigned (${meta.roomNumbers.length})`}
+                            </p>
+                            <p className="text-[11px] font-semibold text-[#5C675E] mt-0.5 font-mono-tabular">
+                              {meta.roomNumbers
+                                .map((rm) =>
+                                  getRoomOrFacilityDisplayLabel(meta.floor, rm)
+                                )
+                                .join('، ')}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allOk: Record<
+                                string,
+                                { map: EscapeMapStatus; phone: RoomPhoneStatus }
+                              > = {};
+                              for (const rm of meta.roomNumbers) {
+                                allOk[rm] = { map: 'OK', phone: 'OK' };
+                              }
+                              setRoomCheckDraft(allOk);
+                              setModalError(null);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold cursor-pointer touch-manipulation shrink-0"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {lang === 'ar' ? 'تحديد الكل OK' : 'Mark All OK'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
+
+                      {activeRoomRows.length > 0 && (
+                        <div className="rounded-xl border border-[#D8DFD8] overflow-hidden divide-y divide-[#E4E9E4]">
+                          <div
+                            className={`grid ${
+                              isFloorOnlyMode
+                                ? 'grid-cols-[minmax(68px,1fr)_auto_auto_24px]'
+                                : 'grid-cols-[minmax(68px,1fr)_auto_auto]'
+                            } items-center gap-2 px-3 py-2 bg-[#F4F6F4] text-[11px] font-extrabold text-[#3B443B]`}
+                          >
+                            <span>
+                              {isP12Floor
+                                ? lang === 'ar'
+                                  ? 'نقطة خريطة'
+                                  : 'Map Point'
+                                : lang === 'ar'
+                                  ? 'الغرفة / الموقع'
+                                  : 'Room / Site'}
+                            </span>
+                            <span>{lang === 'ar' ? 'خريطة' : 'Map'}</span>
+                            <span>{lang === 'ar' ? 'تلفون' : 'Phone'}</span>
+                            {isFloorOnlyMode && <span />}
+                          </div>
+                          {activeRoomRows.map((rm) => {
+                            const entry = roomCheckDraft[rm] || {};
+                            const displayLabel = getRoomOrFacilityDisplayLabel(
+                              meta.floor,
+                              rm
+                            );
+                            return (
+                              <div
+                                key={rm}
+                                className={`grid ${
+                                  isFloorOnlyMode
+                                    ? 'grid-cols-[minmax(68px,1fr)_auto_auto_24px]'
+                                    : 'grid-cols-[minmax(68px,1fr)_auto_auto]'
+                                } items-center gap-2 px-3 py-2 bg-white`}
+                              >
+                                <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D]">
+                                  {displayLabel}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {(
+                                    [
+                                      { id: 'OK', label: 'OK' },
+                                      { id: 'battery', label: 'بطارية' },
+                                      { id: 'X', label: 'X' },
+                                    ] as const
+                                  ).map((opt) => {
+                                    const active = entry.map === opt.id;
+                                    const activeCls =
+                                      opt.id === 'OK'
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : opt.id === 'battery'
+                                          ? 'bg-amber-500 text-white border-amber-500'
+                                          : 'bg-rose-600 text-white border-rose-600';
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setRoomCheckDraft((prev) => ({
+                                            ...prev,
+                                            [rm]: {
+                                              map: opt.id,
+                                              phone: prev[rm]?.phone || 'OK',
+                                            },
+                                          }));
+                                          setModalError(null);
+                                        }}
+                                        className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer touch-manipulation ${
+                                          active
+                                            ? activeCls
+                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  {(
+                                    [
+                                      { id: 'OK', label: 'OK' },
+                                      { id: 'X', label: 'X' },
+                                    ] as const
+                                  ).map((opt) => {
+                                    const active = entry.phone === opt.id;
+                                    const activeCls =
+                                      opt.id === 'OK'
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-rose-600 text-white border-rose-600';
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setRoomCheckDraft((prev) => ({
+                                            ...prev,
+                                            [rm]: {
+                                              map: prev[rm]?.map || 'OK',
+                                              phone: opt.id,
+                                            },
+                                          }));
+                                          setModalError(null);
+                                        }}
+                                        className={`px-2 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer touch-manipulation ${
+                                          active
+                                            ? activeCls
+                                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                        }`}
+                                      >
+                                        {opt.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                {isFloorOnlyMode && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${rm}`}
+                                    onClick={() => {
+                                      setRoomCheckDraft((prev) => {
+                                        const next = { ...prev };
+                                        delete next[rm];
+                                        return next;
+                                      });
+                                    }}
+                                    className="p-0.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer touch-manipulation"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                          {lang === 'ar'
+                            ? 'ملاحظات إضافية (اختياري)'
+                            : 'Additional Notes (Optional)'}
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={completionNotes}
+                          onChange={(e) => setCompletionNotes(e.target.value)}
+                          className="w-full px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-sm text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                          placeholder={
+                            lang === 'ar'
+                              ? 'ملاحظة إضافية إن وجدت (يتم توثيق أرقام ونتائج الغرف تلقائياً)...'
+                              : 'Optional note (checked rooms are summarized automatically)...'
+                          }
+                        />
+                      </div>
+                    </div>
+                  );
+                })()
+              ) : (
+                <>
+                  {/* Quick-Fill Execution Note Chips */}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-[#3B443B]">
+                      <Sparkles className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'إدراج سريع لملاحظة تنفيذ جاهزة (يمكنك التعديل بعدها):'
+                          : 'Quick-Fill Execution Notes (editable after insert):'}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {TASK_COMPLETION_QUICK_NOTES.map((chip) => {
+                        const chipText = lang === 'ar' ? chip.ar : chip.en;
+                        const isSelected = completionNotes.trim() === chipText.trim();
+                        return (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            onClick={() => {
+                              setCompletionNotes(chipText);
+                              setModalError(null);
+                            }}
+                            className={`w-full text-start px-3.5 py-2.5 rounded-xl border text-xs font-bold leading-relaxed transition cursor-pointer flex items-start gap-2 ${
+                              isSelected
+                                ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                                : 'bg-[#F4F6F4] hover:bg-[#DCFCE7] text-[#3B443B] border-[#D8DFD8] hover:border-[#4ADE80]'
+                            }`}
+                          >
+                            <CheckCircle2
+                              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                                isSelected ? 'text-[#4ADE80]' : 'text-[#16A34A]'
+                              }`}
+                            />
+                            <span>{chipText}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                      {lang === 'ar' ? 'ملاحظات التنفيذ *' : 'Execution / Completion Notes *'}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={completionNotes}
+                      onChange={(e) => {
+                        setCompletionNotes(e.target.value);
+                        if (modalError) setModalError(null);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                      placeholder={
+                        lang === 'ar'
+                          ? 'صف ما تم تنفيذه ميدانياً أو اختر إحدى العبارات الجاهزة أعلاه...'
+                          : 'Describe the completed actions in the field or pick a quick-fill note above...'
+                      }
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="shrink-0 px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-[#E4E9E4] bg-[#F4F6F4] flex justify-end gap-3">
@@ -4034,6 +4664,18 @@ export function TasksView({
           generateCardBlob={generateTaskCard}
           onClose={() => setSharingTask(null)}
           onToast={onToast}
+        />
+      )}
+
+      {/* Quick Vacant Room Check Modal (Employee-facing + Supervisor/Manager floor dispatch) */}
+      {showQuickVacantModal && onQuickVacantRoomCheck && (
+        <QuickVacantRoomCheckModal
+          lang={lang}
+          canAssign={isManager || isSupervisor}
+          assignableStaff={assignees}
+          onDispatchFloorTask={onCreateTask}
+          onClose={() => setShowQuickVacantModal(false)}
+          onSubmit={onQuickVacantRoomCheck}
         />
       )}
     </div>

@@ -87,6 +87,13 @@ import {
   isSafetyFollowupReportType,
   resolveFireFaultsForComponent,
 } from '../utils/reportBuilderConfig';
+import {
+  OFFICIAL_NUMERIC_FIELD_FLOORS,
+  OFFICIAL_SPECIAL_FIELD_FLOORS,
+  buildOrderedFieldFloors,
+  formatOfficialFieldFloorOption,
+  getOfficialFieldFloorLabel,
+} from '../utils/officialFloorDirectory';
 import { downloadReportCardPng } from '../utils/reportExport';
 import { buildAutomatedBilingualDispatchMessage } from '../utils/unifiedWorkflow';
 
@@ -187,10 +194,8 @@ interface SupportEditTarget {
   idOrIndex: string | number;
 }
 
-const DEFAULT_SPECIAL_FLOORS = ['P11', 'P12', 'P13', 'M1', 'M2'];
-const DEFAULT_NUMERIC_FLOORS = Array.from({ length: 33 }, (_, idx) =>
-  String(idx + 1).padStart(2, '0')
-);
+const DEFAULT_SPECIAL_FLOORS = [...OFFICIAL_SPECIAL_FIELD_FLOORS];
+const DEFAULT_NUMERIC_FLOORS = [...OFFICIAL_NUMERIC_FIELD_FLOORS];
 
 function cleanArabicReporterName(rawName?: string): string {
   const raw = (rawName || '').trim();
@@ -1233,26 +1238,33 @@ export function FieldReportsView({
   };
 
   // Canonical multi-floor pools covering P11–P13, M1–M2, and 01–33 (plus any custom floors)
-  const { specialFloorChips, numericFloorChips, canonicalFloorOrder } =
-    useMemo(() => {
-      const extraSpecial = floors.filter(
-        (f) =>
-          f &&
-          f !== 'عام' &&
-          !/^\d{2}$/.test(f) &&
-          !DEFAULT_SPECIAL_FLOORS.includes(f)
-      );
-      const special = [...DEFAULT_SPECIAL_FLOORS, ...extraSpecial];
-      const extraNumeric = floors.filter(
-        (f) => /^\d{2}$/.test(f) && !DEFAULT_NUMERIC_FLOORS.includes(f)
-      );
-      const numeric = [...DEFAULT_NUMERIC_FLOORS, ...extraNumeric];
-      return {
-        specialFloorChips: special,
-        numericFloorChips: numeric,
-        canonicalFloorOrder: ['عام', ...special, ...numeric],
-      };
-    }, [floors]);
+  const {
+    specialFloorChips,
+    numericFloorChips,
+    orderedDirectoryFloors,
+    canonicalFloorOrder,
+  } = useMemo(() => {
+    const extraSpecial = floors.filter(
+      (f) =>
+        f &&
+        f !== 'عام' &&
+        !/^\d{2}$/.test(f) &&
+        !DEFAULT_SPECIAL_FLOORS.includes(f)
+    );
+    const special = [...DEFAULT_SPECIAL_FLOORS, ...extraSpecial];
+    const extraNumeric = floors.filter(
+      (f) => /^\d{2}$/.test(f) && !DEFAULT_NUMERIC_FLOORS.includes(f)
+    );
+    const numeric = [...DEFAULT_NUMERIC_FLOORS, ...extraNumeric];
+    return {
+      specialFloorChips: special,
+      numericFloorChips: numeric,
+      orderedDirectoryFloors: buildOrderedFieldFloors(floors, {
+        includeGeneral: locationType === 'admin_department',
+      }),
+      canonicalFloorOrder: ['عام', ...special, ...numeric],
+    };
+  }, [floors, locationType]);
 
   const sortFloorsCanonically = (list: string[]): string[] => {
     const unique = Array.from(new Set(list.filter(Boolean)));
@@ -1361,19 +1373,22 @@ export function FieldReportsView({
     if (isFirstAidComprehensiveLocationMode) {
       return selectedFirstAidLocationsLabel || 'لم يتم تحديد موقع بعد';
     }
+    const rm = roomNumber.trim();
+    const optionalRoomSuffix = rm ? ` — غرفة رقم ${rm}` : '';
     if (locationType === 'floor_corridor') {
-      return `ممرات ${floorPhraseAr} — ${zoneLabelAr}`;
+      return `ممرات ${floorPhraseAr} — ${zoneLabelAr}${optionalRoomSuffix}`;
     }
     if (locationType === 'guest_room') {
-      const rm = roomNumber.trim();
-      return `${floorPhraseAr} — غرفة رقم ${rm || '___'}`;
+      return rm
+        ? `${floorPhraseAr} — غرفة رقم ${rm}`
+        : `${floorPhraseAr} — غرف النزلاء`;
     }
     if (locationType === 'admin_department') {
       const dept = resolvedDepartment || 'القسم الإداري';
-      return `${dept} — ${floorPhraseAr}`;
+      return `${dept} — ${floorPhraseAr}${optionalRoomSuffix}`;
     }
     const fac = resolvedFacility || 'المرفق الفني';
-    return `${fac} — ${floorPhraseAr}`;
+    return `${fac} — ${floorPhraseAr}${optionalRoomSuffix}`;
   }, [
     isFirstAidComprehensiveLocationMode,
     selectedFirstAidLocationsLabel,
@@ -1403,14 +1418,19 @@ export function FieldReportsView({
         'المكاتب الإدارية'
       );
     }
-    if (locationType === 'floor_corridor') return 'الممرات';
+    const rm = roomNumber.trim();
+    if (locationType === 'floor_corridor') {
+      return rm ? `الممرات — غرفة رقم ${rm}` : 'الممرات';
+    }
     if (locationType === 'guest_room') {
-      return roomNumber.trim() ? `غرفة رقم ${roomNumber.trim()}` : 'غرف النزلاء';
+      return rm ? `غرفة رقم ${rm}` : 'غرف النزلاء';
     }
     if (locationType === 'admin_department') {
-      return resolvedDepartment || 'الأقسام الإدارية';
+      const dept = resolvedDepartment || 'الأقسام الإدارية';
+      return rm ? `${dept} — غرفة رقم ${rm}` : dept;
     }
-    return resolvedFacility || 'المستودعات والمرافق الفنية';
+    const fac = resolvedFacility || 'المستودعات والمرافق الفنية';
+    return rm ? `${fac} — غرفة رقم ${rm}` : fac;
   }, [
     isFirstAidComprehensiveLocationMode,
     selectedFirstAidLocationsLabel,
@@ -1725,10 +1745,6 @@ export function FieldReportsView({
     } else {
       if (normalizedSelectedFloors.length === 0) {
         setFormError('يرجى اختيار دور واحد على الأقل لتحديد الموقع.');
-        return;
-      }
-      if (locationType === 'guest_room' && !roomNumber.trim()) {
-        setFormError('يرجى إدخال رقم الغرفة لتحديد الموقع بدقة.');
         return;
       }
       if (locationType === 'admin_department' && !resolvedDepartment) {
@@ -3495,6 +3511,27 @@ export function FieldReportsView({
               )}
             </div>
 
+            {/* Official Floor Directory Selector (P11–P13, M1–M2, 01–33 — no room numbers listed) */}
+            <div>
+              <select
+                aria-label="دليل الأدوار الرسمي"
+                value={normalizedSelectedFloors[0] || 'P11'}
+                onChange={(e) => {
+                  const picked = e.target.value;
+                  if (!picked) return;
+                  setFormError(null);
+                  setSelectedFloors([picked]);
+                }}
+                className="w-full h-10 px-3 rounded-xl border border-[#CBD5CC] bg-white text-xs sm:text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+              >
+                {orderedDirectoryFloors.map((fl) => (
+                  <option key={`dir-opt-${fl}`} value={fl}>
+                    {formatOfficialFieldFloorOption(fl)}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             {/* Podium & Mezzanine Row (P11–P13, M1–M2) */}
             <div className="flex flex-wrap items-center gap-1.5">
               {locationType === 'admin_department' && (
@@ -3516,6 +3553,7 @@ export function FieldReportsView({
                   <button
                     key={`special-fl-${fl}`}
                     type="button"
+                    title={formatOfficialFieldFloorOption(fl)}
                     onClick={() => handleToggleFloor(fl)}
                     className={`min-w-[46px] px-2.5 py-1.5 rounded-lg border font-mono-tabular text-xs font-extrabold transition cursor-pointer ${
                       active
@@ -3537,6 +3575,7 @@ export function FieldReportsView({
                   <button
                     key={`num-fl-${fl}`}
                     type="button"
+                    title={formatOfficialFieldFloorOption(fl)}
                     onClick={() => handleToggleFloor(fl)}
                     className={`py-1.5 rounded-lg border font-mono-tabular text-xs font-extrabold transition text-center cursor-pointer ${
                       active
@@ -3549,12 +3588,31 @@ export function FieldReportsView({
                 );
               })}
             </div>
+
+            {/* Official Service Label Readout for Selected Floor(s) */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#DCE3DC]/70">
+              {normalizedSelectedFloors.map((fl) => {
+                const label = getOfficialFieldFloorLabel(fl);
+                if (!label) return null;
+                return (
+                  <span
+                    key={`fl-desc-${fl}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#DCE3DC] text-[11px] font-bold text-[#3B443B]"
+                  >
+                    <span className="font-mono-tabular font-extrabold text-[#16A34A]">
+                      {fl}
+                    </span>
+                    <span>— {label}</span>
+                  </span>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
             {locationType === 'floor_corridor' && (
               <>
-                <div className="md:col-span-4">
+                <div className="md:col-span-3">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
                     النطاق / الجهة
                   </label>
@@ -3570,7 +3628,23 @@ export function FieldReportsView({
                     ))}
                   </select>
                 </div>
-                <div className="md:col-span-8">
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    رقم الغرفة (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={roomNumber}
+                    onChange={(e) => {
+                      setRoomNumber(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="مثال: 1504"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  />
+                </div>
+                <div className="md:col-span-6">
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
                     الموقع المعتمد (تلقائي)
                   </label>
@@ -3586,7 +3660,7 @@ export function FieldReportsView({
               <>
                 <div className="md:col-span-4">
                   <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    رقم الغرفة *
+                    رقم الغرفة (اختياري)
                   </label>
                   <input
                     type="text"
@@ -3661,11 +3735,28 @@ export function FieldReportsView({
                   </div>
                 )}
 
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    رقم الغرفة (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={roomNumber}
+                    onChange={(e) => {
+                      setRoomNumber(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="مثال: 1504"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  />
+                </div>
+
                 <div
                   className={
                     selectedDepartment === CUSTOM_OPTION_VALUE
-                      ? 'md:col-span-5'
-                      : 'md:col-span-7'
+                      ? 'md:col-span-12'
+                      : 'md:col-span-4'
                   }
                 >
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
@@ -3728,11 +3819,28 @@ export function FieldReportsView({
                   </div>
                 )}
 
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+                    رقم الغرفة (اختياري)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={roomNumber}
+                    onChange={(e) => {
+                      setRoomNumber(e.target.value);
+                      setFormError(null);
+                    }}
+                    placeholder="مثال: 1504"
+                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  />
+                </div>
+
                 <div
                   className={
                     selectedFacility === CUSTOM_OPTION_VALUE
-                      ? 'md:col-span-5'
-                      : 'md:col-span-7'
+                      ? 'md:col-span-12'
+                      : 'md:col-span-4'
                   }
                 >
                   <label className="block text-xs font-bold text-[#5A655A] mb-1.5">

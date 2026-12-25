@@ -41,7 +41,9 @@ import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
 import { getLocalizedUserName, getShiftLabel } from '../i18n';
 import type {
   EquipmentCustodyStatus,
+  FloorRoomMapDoc,
   HseReport,
+  HseTask,
   Language,
   MedicalCase,
   ShiftAttendanceRecord,
@@ -49,6 +51,7 @@ import type {
   ShiftType,
   UserAccount,
 } from '../types';
+import { loadAllRoomMapChecksFromFirestore } from '../services/firestoreSync';
 import {
   buildShiftTeamKey,
   canAccessHandoverRecord,
@@ -92,6 +95,7 @@ interface ShiftHandoverViewProps {
   shiftAttendances: ShiftAttendanceRecord[];
   medicalCases: MedicalCase[];
   reports: HseReport[];
+  tasks?: HseTask[];
   onCreateHandover: (record: ShiftHandoverRecord) => void;
   onConfirmHandover: (handoverId: string, receiverSignature?: string) => void;
   onPrintHandover?: (record: ShiftHandoverRecord) => void;
@@ -236,6 +240,7 @@ export function ShiftHandoverView({
   shiftAttendances,
   medicalCases,
   reports,
+  tasks = [],
   onCreateHandover,
   onConfirmHandover,
   onPrintHandover,
@@ -310,8 +315,29 @@ export function ShiftHandoverView({
   const [medicalCasesSummary, setMedicalCasesSummary] = useState('');
   const [handledEvents, setHandledEvents] = useState('');
   const [generalNotes, setGeneralNotes] = useState('');
+  const [roomMapChecks, setRoomMapChecks] = useState<
+    Record<string, FloorRoomMapDoc>
+  >({});
 
-  // Auto-computed Shift Handover Statistics (Attendance + Medical Cases + Field Inspections)
+  // Lazy-load evacuation map checks only when Shift Handover view opens (uses 60s TTL cache — zero startup reads)
+  useEffect(() => {
+    let active = true;
+    loadAllRoomMapChecksFromFirestore()
+      .then((res) => {
+        if (active && res?.docs) {
+          setRoomMapChecks(res.docs);
+        }
+      })
+      .catch(() => {
+        // Fallback silently to cached/empty map checks
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Auto-computed Shift Handover Statistics strictly by (operationalDate, shiftType) shift window:
+  // Attendance + Medical Cases + Field Rounds/Reports + Tasks + Evacuation Map Checks + Hotel-Wide Ongoing Work
   const autoStats = useMemo(
     () =>
       computeShiftHandoverStatsFromAppState({
@@ -320,14 +346,25 @@ export function ShiftHandoverView({
         shiftAttendances,
         medicalCases,
         reports,
+        tasks,
+        roomMapChecks,
         users,
       }),
-    [date, shift, shiftAttendances, medicalCases, reports, users]
+    [
+      date,
+      shift,
+      shiftAttendances,
+      medicalCases,
+      reports,
+      tasks,
+      roomMapChecks,
+      users,
+    ]
   );
 
   const lastAutoSummaryRef = useRef<string>('');
   const lastAutoFollowUpNotesRef = useRef<string>('');
-  const autoStatsSignature = `${date}|${shift}|${autoStats.presentStaffCount}|${autoStats.autoPresentStaffCount}|${autoStats.manualPresentStaffCount}|${autoStats.medicalCasesCount}|${autoStats.medicalCasesSummaryText}|${autoStats.completedInspectionsCount}|${autoStats.shiftComplianceRate}|${autoStats.followUpNotesText}`;
+  const autoStatsSignature = `${date}|${shift}|${autoStats.presentStaffCount}|${autoStats.autoPresentStaffCount}|${autoStats.manualPresentStaffCount}|${autoStats.medicalCasesCount}|${autoStats.medicalCasesSummaryText}|${autoStats.completedInspectionsCount}|${autoStats.completedReportsCount}|${autoStats.completedTasksCount}|${autoStats.completedMapChecksCount}|${autoStats.netShiftTasksCount}|${autoStats.shiftComplianceRate}|${autoStats.ongoingWorkCount}|${autoStats.followUpNotesText}`;
 
   const applyAutoStatsToForm = useCallback(
     (forceReplaceHandledEvents = false) => {
@@ -459,6 +496,8 @@ export function ShiftHandoverView({
       shiftAttendances,
       medicalCases,
       reports,
+      tasks,
+      roomMapChecks,
       users,
     });
     setShift(nextShift);
@@ -561,7 +600,11 @@ export function ShiftHandoverView({
       autoPresentStaffCount: autoStats.autoPresentStaffCount,
       manualPresentStaffCount: autoStats.manualPresentStaffCount,
       completedInspectionsCount: autoStats.completedInspectionsCount,
+      completedTasksCount: autoStats.completedTasksCount,
+      completedMapChecksCount: autoStats.completedMapChecksCount,
+      netShiftTasksCount: autoStats.netShiftTasksCount,
       shiftComplianceRate: autoStats.shiftComplianceRate,
+      hotelOngoingWorkSummary: autoStats.ongoingWorkSummaryText || undefined,
       senderSignedAt: nowIso,
       status: 'pending_receiver',
       createdAt: nowIso,
@@ -1001,10 +1044,17 @@ export function ShiftHandoverView({
                 <div className="p-2.5 rounded-lg bg-white border border-[#D5DDD6]">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#525E54]">
                     <ClipboardCheck className="w-3.5 h-3.5 text-[#2D6A42]" />
-                    <span>{isAr ? 'الجولات التفتيشية' : 'Inspections'}</span>
+                    <span>
+                      {isAr ? 'صافي مهام الشفت' : 'Net Shift Tasks'}
+                    </span>
                   </div>
                   <p className="text-lg font-extrabold text-[#242B25] font-mono-tabular mt-0.5">
-                    {autoStats.completedInspectionsCount}
+                    {autoStats.netShiftTasksCount}
+                  </p>
+                  <p className="text-[10px] font-bold text-[#4B5563] font-mono-tabular mt-0.5">
+                    {isAr
+                      ? `جولات ${autoStats.completedInspectionsCount} · بلاغات ${autoStats.completedReportsCount} · مهام ${autoStats.completedTasksCount} · خرائط ${autoStats.completedMapChecksCount}`
+                      : `Rnds ${autoStats.completedInspectionsCount} · Rpts ${autoStats.completedReportsCount} · Tsk ${autoStats.completedTasksCount} · Maps ${autoStats.completedMapChecksCount}`}
                   </p>
                 </div>
 
@@ -1019,10 +1069,37 @@ export function ShiftHandoverView({
                 </div>
               </div>
 
+              {!autoStats.isFutureShift && autoStats.ongoingWorkCount > 0 && (
+                <div className="p-3 rounded-lg bg-white border border-[#3B443B]/25 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-[#1B241D]">
+                    <span>
+                      {isAr
+                        ? `ملخص الأعمال الجارية وأعمال الصيانة المفتوحة بالفندق (${autoStats.ongoingWorkCount})`
+                        : `Hotel-Wide Ongoing Work & Open Maintenance (${autoStats.ongoingWorkCount})`}
+                    </span>
+                    <span className="text-[10px] font-bold text-[#2D6A42]">
+                      {isAr ? 'مُدرج تلقائياً للتسليم' : 'Auto-included in handover'}
+                    </span>
+                  </div>
+                  <ul className="space-y-1 text-[11px] font-semibold text-[#3B443B] leading-relaxed">
+                    {autoStats.ongoingWorkLines.slice(0, 5).map((line, idx) => (
+                      <li key={idx}>{line}</li>
+                    ))}
+                    {autoStats.ongoingWorkLines.length > 5 && (
+                      <li className="text-[#2D6A42] font-bold">
+                        {isAr
+                          ? `+ ${autoStats.ongoingWorkLines.length - 5} بنود إضافية مدرجة في الملاحظات أدناه`
+                          : `+ ${autoStats.ongoingWorkLines.length - 5} more items included in notes below`}
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
               <p className="text-[11px] font-semibold text-[#2D6A42]">
                 {autoStats.isFutureShift
                   ? 'لم تبدأ هذه الوردية بعد بتوقيت مكة المكرمة — جميع الإحصائيات مضبوطة تلقائياً على (0) حتى بدء الوردية.'
-                  : 'تمت تعبئة الحقول أدناه تلقائياً من تحضير الشفت والحالات الإسعافية وجولات التفتيش الخاصة بهذه الوردية فقط — يمكنك تعديل أي حقل بحرية قبل الإرسال.'}
+                  : 'تمت تعبئة الحقول أدناه تلقائياً وفق النطاق الزمني للوردية (التحضير، الحالات الإسعافية، الجولات، البلاغات، المهام، وفحوصات خرائط الهروب، بالإضافة لملخص الأعمال الجارية والصيانة المفتوحة بكامل الفندق) — يمكنك تعديل أي حقل بحرية قبل الإرسال.'}
               </p>
             </div>
 

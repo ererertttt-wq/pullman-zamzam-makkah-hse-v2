@@ -1,6 +1,7 @@
 import { getLocalizedUserName } from '../i18n';
 import { isTaskAssignedToUser } from '../storage';
 import type {
+  FloorRoomMapDoc,
   HseReport,
   HseTask,
   Language,
@@ -17,7 +18,14 @@ import {
   isOffOrLeaveEntry,
   isOnDutyAttendanceEntry,
 } from './attendanceHelpers';
-import { getMakkahDateParts, getOperationalShiftDate } from './makkahTime';
+import {
+  detectActiveShift,
+  getMakkahDateParts,
+} from './makkahTime';
+import {
+  extractEvacuationMapCheckTasks,
+  type EvacuationMapCheckTaskEntry,
+} from './shiftHandoverAutoStats';
 
 export type KpiScopeFilter = 'all' | '7d' | '30d' | 'high_risk';
 
@@ -47,6 +55,7 @@ export interface ShiftKpiSummary {
   closedReportsCount: number;
   tasksCount: number;
   completedTasksCount: number;
+  mapChecksCount: number;
   dailyReportsCount: number;
   totalItems: number;
   compliancePct: number;
@@ -84,6 +93,7 @@ export interface KpiSummary {
   pendingSupervisorReports: number;
   openReports: number;
   completedTasks: number;
+  completedMapChecks: number;
   pendingSupervisorTasks: number;
   openTasks: number;
   highRiskTotal: number;
@@ -286,14 +296,23 @@ function isClosedWorkflowStatus(status: WorkflowStatus): boolean {
   return status === 'approved_by_supervisor' || status === 'approved';
 }
 
+function isCompletedTaskForKpi(tk: HseTask): boolean {
+  if (isClosedWorkflowStatus(tk.status)) return true;
+  // Completed floor evacuation map check tasks count directly as completed task entries once submitted
+  if (
+    tk.roomMapCheckTask &&
+    (tk.status === 'pending_supervisor' || tk.status === 'completed_by_staff')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function inferShiftFromTimestamp(iso?: string): ShiftType {
   if (!iso) return 'morning';
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return 'morning';
-  const { hour } = getMakkahDateParts(parsed);
-  if (hour >= 7 && hour < 15) return 'morning';
-  if (hour >= 15 && hour < 23) return 'evening';
-  return 'night';
+  return detectActiveShift(parsed);
 }
 
 function getTaskFloors(task: HseTask, validFloors: Set<string>): string[] {
@@ -481,7 +500,8 @@ export function collectAvailableMonths(
   reports: HseReport[],
   tasks: HseTask[],
   medicalCases: MedicalCase[] = [],
-  supervisorDailyReports: SupervisorDailyReport[] = []
+  supervisorDailyReports: SupervisorDailyReport[] = [],
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null
 ): Array<{ monthKey: string; count: number }> {
   const counts = new Map<string, number>();
 
@@ -515,6 +535,10 @@ export function collectAvailableMonths(
   }
   for (const dr of supervisorDailyReports) {
     const key = extractMonthKey(dr.date || dr.submittedAt);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const mapCheck of extractEvacuationMapCheckTasks(roomMapChecks, tasks)) {
+    const key = extractMonthKey(mapCheck.operationalDate || mapCheck.checkedAt);
     if (key) counts.set(key, (counts.get(key) || 0) + 1);
   }
 
@@ -562,6 +586,7 @@ export function computeKpiSummary(params: {
   medicalCases?: MedicalCase[];
   supervisorDailyReports?: SupervisorDailyReport[];
   shiftAttendances?: ShiftAttendanceRecord[];
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null;
   floors: string[];
   users: UserAccount[];
   lang: Language;
@@ -574,6 +599,7 @@ export function computeKpiSummary(params: {
     medicalCases = [],
     supervisorDailyReports = [],
     shiftAttendances = [],
+    roomMapChecks,
     floors,
     users,
     lang,
@@ -654,6 +680,23 @@ export function computeKpiSummary(params: {
     return true;
   });
 
+  // Completed standalone floor evacuation map checks treated as valid completed task entries
+  // (deduplicated against existing HseTasks via entry.taskId so no task-linked check is double-counted)
+  const filteredMapCheckTasks: EvacuationMapCheckTaskEntry[] =
+    extractEvacuationMapCheckTasks(roomMapChecks, tasks).filter((mc) => {
+      if (scope === 'high_risk' && mc.issueRoomsCount === 0) return false;
+      if (isMonthFiltered) {
+        return (
+          extractMonthKey(mc.operationalDate || mc.checkedAt) === selectedMonth
+        );
+      }
+      if (cutoffMs !== null) {
+        const ts = Date.parse(mc.checkedAt);
+        if (Number.isFinite(ts) && ts < cutoffMs) return false;
+      }
+      return true;
+    });
+
   const filteredMedical = medicalCases.filter((mc) => {
     if (
       isMonthFiltered &&
@@ -723,8 +766,9 @@ export function computeKpiSummary(params: {
   const medicalSignOffRate =
     medicalTotal > 0 ? Math.round((medicalSignedCount / medicalTotal) * 100) : 0;
 
+  const completedMapChecks = filteredMapCheckTasks.length;
   const totalReports = filteredReports.length;
-  const totalTasks = filteredTasks.length;
+  const totalTasks = filteredTasks.length + completedMapChecks;
   const totalOperations = totalReports + totalTasks;
 
   const approvedReports = filteredReports.filter((r) =>
@@ -742,11 +786,11 @@ export function computeKpiSummary(params: {
     (r) => r.status === 'open' || r.status === 'returned'
   ).length;
 
-  const completedTasks = filteredTasks.filter((tk) =>
-    isClosedWorkflowStatus(tk.status)
-  ).length;
+  const completedTasks =
+    filteredTasks.filter((tk) => isCompletedTaskForKpi(tk)).length +
+    completedMapChecks;
   const pendingSupervisorTasks = filteredTasks.filter(
-    (tk) => tk.status === 'pending_supervisor'
+    (tk) => tk.status === 'pending_supervisor' && !isCompletedTaskForKpi(tk)
   ).length;
   const openTasks = filteredTasks.filter(
     (tk) => tk.status === 'open' || tk.status === 'returned'
@@ -761,7 +805,7 @@ export function computeKpiSummary(params: {
   const highRiskTotal = highRiskReports.length + highRiskTasks.length;
   const highRiskClosed =
     highRiskReports.filter((r) => isClosedWorkflowStatus(r.status)).length +
-    highRiskTasks.filter((tk) => isClosedWorkflowStatus(tk.status)).length;
+    highRiskTasks.filter((tk) => isCompletedTaskForKpi(tk)).length;
   const highRiskOpen = highRiskTotal - highRiskClosed;
   const highRiskResolutionRate =
     highRiskTotal > 0
@@ -795,6 +839,11 @@ export function computeKpiSummary(params: {
   for (const tk of filteredTasks) {
     for (const fl of getTaskFloors(tk, validFloorSet)) {
       coveredFloorSet.add(fl);
+    }
+  }
+  for (const mc of filteredMapCheckTasks) {
+    if (validFloorSet.has(mc.floor)) {
+      coveredFloorSet.add(mc.floor);
     }
   }
 
@@ -849,17 +898,22 @@ export function computeKpiSummary(params: {
     const zoneTasks = filteredTasks.filter((tk) =>
       getTaskFloors(tk, zoneFloorSet).length > 0
     );
+    const zoneMapChecks = filteredMapCheckTasks.filter((mc) =>
+      zoneFloorSet.has(mc.floor)
+    );
 
-    const totalItems = zoneReports.length + zoneTasks.length;
+    const totalItems =
+      zoneReports.length + zoneTasks.length + zoneMapChecks.length;
     const closedItems =
       zoneReports.filter((r) => isClosedWorkflowStatus(r.status)).length +
-      zoneTasks.filter((tk) => isClosedWorkflowStatus(tk.status)).length;
+      zoneTasks.filter((tk) => isCompletedTaskForKpi(tk)).length +
+      zoneMapChecks.length;
     const openHigh =
       zoneReports.filter(
         (r) => r.severity === 'high' && !isClosedWorkflowStatus(r.status)
       ).length +
       zoneTasks.filter(
-        (tk) => tk.priority === 'high' && !isClosedWorkflowStatus(tk.status)
+        (tk) => tk.priority === 'high' && !isCompletedTaskForKpi(tk)
       ).length;
 
     const coveragePct =
@@ -894,93 +948,17 @@ export function computeKpiSummary(params: {
     };
   });
 
-  // Build a shared shift-roster lookup (`date__employeeToken` -> ShiftType) from deduplicated
-  // attendance records so shift KPIs are linked to the active shift team rather than relying solely
-  // on timestamp heuristics or the single creator of an attendance sheet (full legacy fallback intact).
-  const userCrossTokensForKpi = new Map<string, string[]>();
-  for (const u of users) {
-    const toks = Array.from(
-      new Set(
-        [u.id, u.loginId, u.username]
-          .map((v) => String(v || '').trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-    for (const tok of toks) {
-      userCrossTokensForKpi.set(tok, toks);
-    }
-  }
-  const rosterShiftByDateAndMember = new Map<string, ShiftType>();
-  const seenAttendanceShiftKeys = new Set<string>();
-  for (const rec of filteredShiftAttendances) {
-    const cleanDate = String(rec?.date || '').trim().slice(0, 10);
-    if (!cleanDate || !rec?.shift) continue;
-    const shiftKey = `${cleanDate}__${rec.shift}`;
-    if (seenAttendanceShiftKeys.has(shiftKey)) continue;
-    seenAttendanceShiftKeys.add(shiftKey);
-    const dedupedEntries = getDeduplicatedShiftEntries(
-      filteredShiftAttendances,
-      cleanDate,
-      rec.shift
-    );
-    for (const ent of dedupedEntries) {
-      if (!isOnDutyAttendanceEntry(ent)) continue;
-      const baseToks = [ent.userId, ent.loginId]
-        .map((v) => String(v || '').trim().toLowerCase())
-        .filter(Boolean);
-      const expanded = new Set<string>(baseToks);
-      for (const tok of baseToks) {
-        const cross = userCrossTokensForKpi.get(tok);
-        if (cross) {
-          for (const c of cross) expanded.add(c);
-        }
-      }
-      for (const tok of expanded) {
-        rosterShiftByDateAndMember.set(`${cleanDate}__${tok}`, rec.shift);
-      }
-    }
-  }
-
-  const resolveReportShift = (r: HseReport): ShiftType => {
-    const parsed = r.createdAt ? new Date(r.createdAt) : null;
-    const opDate =
-      parsed && !Number.isNaN(parsed.getTime())
-        ? getOperationalShiftDate(parsed)
-        : '';
-    const calDate =
-      parsed && !Number.isNaN(parsed.getTime())
-        ? getMakkahDateParts(parsed).isoDate
-        : '';
-    const actorTokens = [r.createdById, r.createdByLoginId]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .filter(Boolean);
-    for (const d of [opDate, calDate]) {
-      if (!d) continue;
-      for (const tok of actorTokens) {
-        const sh = rosterShiftByDateAndMember.get(`${d}__${tok}`);
-        if (sh) return sh;
-      }
-    }
-    return inferShiftFromTimestamp(r.createdAt);
-  };
+  // Strict Shift-Window Attribution `(operationalDate, shiftType)` — NEVER tied to individual officers.
+  // Any round, report, task, or evacuation map/phone check submitted during a shift window
+  // automatically increments that shift's net task KPI counts and compliance.
+  const resolveReportShift = (r: HseReport): ShiftType =>
+    inferShiftFromTimestamp(r.createdAt);
 
   const resolveTaskShift = (tk: HseTask): ShiftType => {
     if (tk.shift) return tk.shift;
-    const targetDate =
-      String(tk.dueDate || '').trim().slice(0, 10) ||
-      (tk.createdAt && !Number.isNaN(Date.parse(tk.createdAt))
-        ? getOperationalShiftDate(new Date(tk.createdAt))
-        : '');
-    const assigneeTokens = [tk.assignedToId, ...(tk.assignedToIds || [])]
-      .map((v) => String(v || '').trim().toLowerCase())
-      .filter(Boolean);
-    if (targetDate) {
-      for (const tok of assigneeTokens) {
-        const sh = rosterShiftByDateAndMember.get(`${targetDate}__${tok}`);
-        if (sh) return sh;
-      }
-    }
-    return inferShiftFromTimestamp(tk.createdAt);
+    return inferShiftFromTimestamp(
+      tk.approvedAt || tk.reviewedAt || tk.createdAt
+    );
   };
 
   // Three-Shift Operational Summary (Morning 08:00-17:00, Evening 15:00-00:00, Night 23:00-08:00)
@@ -991,13 +969,20 @@ export function computeKpiSummary(params: {
     const closedShiftReports = shiftReports.filter((r) =>
       isClosedWorkflowStatus(r.status)
     ).length;
+    const submittedShiftReports = shiftReports.filter(
+      (r) => r.status !== 'returned' && r.status !== 'cancelled'
+    ).length;
 
     const shiftTasks = filteredTasks.filter(
       (tk) => resolveTaskShift(tk) === def.shift
     );
     const completedShiftTasks = shiftTasks.filter((tk) =>
-      isClosedWorkflowStatus(tk.status)
+      isCompletedTaskForKpi(tk)
     ).length;
+
+    const shiftMapChecks = filteredMapCheckTasks.filter(
+      (mc) => mc.shiftType === def.shift
+    );
 
     let dailyReportsCount = 0;
     let dailyAxesTotal = 0;
@@ -1028,17 +1013,22 @@ export function computeKpiSummary(params: {
       }
     }
 
-    const opsTotal = shiftReports.length + shiftTasks.length;
-    const opsClosed = closedShiftReports + completedShiftTasks;
-    const totalItems = opsTotal + dailyReportsCount;
+    // Net shift task KPI counts include every round, report, task, and evacuation map/phone check in the shift window
+    const netShiftTasksTotal =
+      shiftTasks.length + shiftMapChecks.length + shiftReports.length;
+    const netShiftTasksCompleted =
+      completedShiftTasks + shiftMapChecks.length + submittedShiftReports;
+    const totalItems = netShiftTasksTotal + dailyReportsCount;
 
     let compliancePct = 0;
-    if (opsTotal > 0 && dailyAxesTotal > 0) {
-      const opsRate = opsClosed / opsTotal;
+    if (netShiftTasksTotal > 0 && dailyAxesTotal > 0) {
+      const opsRate = netShiftTasksCompleted / netShiftTasksTotal;
       const dailyRate = dailyAxesCompliant / dailyAxesTotal;
       compliancePct = Math.round((opsRate * 0.65 + dailyRate * 0.35) * 100);
-    } else if (opsTotal > 0) {
-      compliancePct = Math.round((opsClosed / opsTotal) * 100);
+    } else if (netShiftTasksTotal > 0) {
+      compliancePct = Math.round(
+        (netShiftTasksCompleted / netShiftTasksTotal) * 100
+      );
     } else if (dailyAxesTotal > 0) {
       compliancePct = Math.round((dailyAxesCompliant / dailyAxesTotal) * 100);
     }
@@ -1050,8 +1040,9 @@ export function computeKpiSummary(params: {
       hoursLtr: def.hoursLtr,
       reportsCount: shiftReports.length + dailyReportsCount,
       closedReportsCount: closedShiftReports,
-      tasksCount: shiftTasks.length,
-      completedTasksCount: completedShiftTasks,
+      tasksCount: netShiftTasksTotal,
+      completedTasksCount: netShiftTasksCompleted,
+      mapChecksCount: shiftMapChecks.length,
       dailyReportsCount,
       totalItems,
       compliancePct,
@@ -1085,14 +1076,30 @@ export function computeKpiSummary(params: {
       const memberTasks = filteredTasks.filter((tk) =>
         isTaskAssignedToUser(tk, member)
       );
-      const memberCompletedTasks = memberTasks.filter((tk) =>
-        approvedByDateTaskIdSet.has(tk.id)
-      ).length;
+      const memberIdTokens = new Set(
+        [member.id, member.loginId, member.username]
+          .map((v) => String(v || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const memberMapChecksCount = filteredMapCheckTasks.filter((mc) => {
+        const cid = String(mc.checkedById || '').trim().toLowerCase();
+        const cname = String(mc.checkedByName || '').trim().toLowerCase();
+        return (
+          (cid && memberIdTokens.has(cid)) ||
+          (cname && nameAliases.has(cname))
+        );
+      }).length;
+      const memberCompletedTasks =
+        memberTasks.filter(
+          (tk) => approvedByDateTaskIdSet.has(tk.id) || isCompletedTaskForKpi(tk)
+        ).length + memberMapChecksCount;
+      const memberAssignedTasksCount =
+        memberTasks.length + memberMapChecksCount;
       const memberPendingReviewTasks = memberTasks.filter(
         (tk) =>
           (tk.status === 'pending_supervisor' ||
             tk.status === 'completed_by_staff') &&
-          !isClosedWorkflowStatus(tk.status)
+          !isCompletedTaskForKpi(tk)
       ).length;
 
       const reportReviews = filteredReports.filter(
@@ -1121,7 +1128,9 @@ export function computeKpiSummary(params: {
       const reviewsCompletedCount = reportReviews + taskReviews;
 
       const totalHandled =
-        memberReports.length + memberTasks.length + reviewsCompletedCount;
+        memberReports.length +
+        memberAssignedTasksCount +
+        reviewsCompletedCount;
 
       let completionPct = 0;
       if (member.role === 'supervisor' || member.role === 'lead_supervisor') {
@@ -1129,13 +1138,15 @@ export function computeKpiSummary(params: {
         completionPct =
           denom > 0
             ? Math.round((reviewsCompletedCount / denom) * 100)
-            : memberTasks.length > 0
-              ? Math.round((memberCompletedTasks / memberTasks.length) * 100)
+            : memberAssignedTasksCount > 0
+              ? Math.round(
+                  (memberCompletedTasks / memberAssignedTasksCount) * 100
+                )
               : memberReports.length > 0
                 ? Math.round((approvedMemberReports / memberReports.length) * 100)
                 : 0;
       } else {
-        const ownTotal = memberReports.length + memberTasks.length;
+        const ownTotal = memberReports.length + memberAssignedTasksCount;
         const ownClosed = approvedMemberReports + memberCompletedTasks;
         completionPct =
           ownTotal > 0 ? Math.round((ownClosed / ownTotal) * 100) : 0;
@@ -1159,7 +1170,7 @@ export function computeKpiSummary(params: {
         loginId: member.loginId,
         reportsCount: memberReports.length,
         approvedReportsCount: approvedMemberReports,
-        tasksAssignedCount: memberTasks.length,
+        tasksAssignedCount: memberAssignedTasksCount,
         tasksCompletedCount: memberCompletedTasks,
         tasksPendingReviewCount: memberPendingReviewTasks,
         reviewsCompletedCount,
@@ -1192,6 +1203,7 @@ export function computeKpiSummary(params: {
     pendingSupervisorReports,
     openReports,
     completedTasks,
+    completedMapChecks,
     pendingSupervisorTasks,
     openTasks,
     highRiskTotal,

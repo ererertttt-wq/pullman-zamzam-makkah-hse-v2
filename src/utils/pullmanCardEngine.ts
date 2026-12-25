@@ -2274,6 +2274,20 @@ export async function generateShiftHandoverCardBlob(
     },
   ];
 
+  const ongoingWorkText = (
+    rec.hotelOngoingWorkSummary ||
+    rec.p11OngoingSummary ||
+    ''
+  ).trim();
+  if (ongoingWorkText && !(rec.generalNotes || '').includes(ongoingWorkText)) {
+    rows.push({
+      labelAr: 'ملخص الأعمال الجارية وأعمال الصيانة المفتوحة بالفندق',
+      labelEn: 'Hotel Ongoing Work & Open Maintenance',
+      valueAr: cleanMessageBody(ongoingWorkText),
+      ar: `ملخص الأعمال الجارية والصيانة المفتوحة بالفندق: ${cleanMessageBody(ongoingWorkText)}`,
+    });
+  }
+
   if (rec.otherEquipmentNotes?.trim()) {
     rows.push({
       labelAr: 'عهدة وأجهزة إضافية',
@@ -2329,11 +2343,23 @@ export async function generateShiftHandoverCardBlob(
           en: 'Present Staff',
         },
         {
-          labelAr: 'الجولات التفتيشية',
-          labelEn: 'Inspections',
-          value: `${rec.completedInspectionsCount ?? 0} جولة`,
-          ar: `${rec.completedInspectionsCount ?? 0}`,
-          en: 'Inspections',
+          labelAr:
+            typeof rec.netShiftTasksCount === 'number'
+              ? 'صافي مهام الشفت'
+              : 'الجولات التفتيشية',
+          labelEn:
+            typeof rec.netShiftTasksCount === 'number'
+              ? 'Net Shift Tasks'
+              : 'Inspections',
+          value:
+            typeof rec.netShiftTasksCount === 'number'
+              ? `${rec.netShiftTasksCount} مهمة / جولة`
+              : `${rec.completedInspectionsCount ?? 0} جولة`,
+          ar: `${typeof rec.netShiftTasksCount === 'number' ? rec.netShiftTasksCount : (rec.completedInspectionsCount ?? 0)}`,
+          en:
+            typeof rec.netShiftTasksCount === 'number'
+              ? 'Net Shift Tasks'
+              : 'Inspections',
         },
         {
           labelAr: 'الحالات الإسعافية',

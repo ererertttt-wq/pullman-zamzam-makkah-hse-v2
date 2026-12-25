@@ -434,6 +434,39 @@ export interface TaskAssigneeConfirmation {
 
 export type InspectionFrequencyKey = 'daily' | 'weekly' | 'monthly';
 
+export type EscapeMapStatus = 'OK' | 'battery' | 'X';
+export type RoomPhoneStatus = 'OK' | 'X';
+
+export interface RoomMapEntry {
+  map: EscapeMapStatus;
+  phone: RoomPhoneStatus;
+  checkedAt?: string;
+  checkedAtRiyadh?: string;
+  checkedById?: string;
+  checkedByName?: string;
+  taskId?: string;
+  note?: string;
+  source?: 'vacant_quick_check' | 'task' | 'supervisor';
+  supervisorConfirmStatus?: 'pending_supervisor' | 'confirmed';
+}
+
+export interface FloorRoomMapDoc {
+  floor: string;
+  rooms: Record<string, RoomMapEntry>;
+  updatedAt: string;
+  updatedById?: string;
+  updatedByName?: string;
+}
+
+export interface RoomMapCheckTaskMeta {
+  floor: string;
+  roomNumbers: string[];
+  completedResults?: Record<
+    string,
+    { map: EscapeMapStatus; phone: RoomPhoneStatus }
+  >;
+}
+
 export interface HseTask {
   id: string;
   title: string;
@@ -458,6 +491,7 @@ export interface HseTask {
   isAutoDistributed?: boolean;
   autoDistributionKey?: string;
   autoTaskTemplateId?: string;
+  roomMapCheckTask?: RoomMapCheckTaskMeta;
   completionNotes: string;
   photos: string[];
   supervisorNotes: string;
@@ -607,7 +641,12 @@ export interface ShiftHandoverRecord {
   autoPresentStaffCount?: number;
   manualPresentStaffCount?: number;
   completedInspectionsCount?: number;
+  completedTasksCount?: number;
+  completedMapChecksCount?: number;
+  netShiftTasksCount?: number;
   shiftComplianceRate?: number;
+  hotelOngoingWorkSummary?: string;
+  p11OngoingSummary?: string;
   senderSignature?: string;
   senderSignedAt: string;
   receiverSignature?: string;

@@ -324,6 +324,19 @@
         "createdById",
         "createdAt"
       ]
+    },
+    "room_map_check": {
+      "title": "FloorRoomMapCheck",
+      "description": "Compact per-floor document tracking room Escape Map (OK/battery/X) and Room Phone (OK/X) inspection checks",
+      "type": "object",
+      "properties": {
+        "floor": { "type": "string", "maxLength": 16, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "rooms": { "type": "object", "description": "Map of room number to { map, phone, checkedAt, checkedById, checkedByName, taskId }" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedById": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["floor", "rooms", "updatedAt"]
     }
   },
   "firestore": {
@@ -373,6 +386,10 @@
     "/form_templates/{templateId}": {
       "schema": "form_template",
       "description": "Global dynamic form templates, sub-categories, checklist items, and dropdown options with order and trackId across INC-, RPT-, DLY-, and INSP- tracks"
+    },
+    "/room_map_checks/{floorId}": {
+      "schema": "room_map_check",
+      "description": "1 compact document per hotel floor storing Escape Map and Room Phone check statuses per room"
     }
   }
 }

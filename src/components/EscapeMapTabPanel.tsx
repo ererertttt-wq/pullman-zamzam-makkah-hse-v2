@@ -1,0 +1,1179 @@
+import {
+  AlertTriangle,
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  CheckSquare,
+  Clock,
+  Loader2,
+  Map as MapIcon,
+  RefreshCw,
+  Save,
+  Search,
+  Send,
+  Square,
+} from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  loadAllRoomMapChecksFromFirestore,
+  patchFloorRoomMapChecksInFirestore,
+} from '../services/firestoreSync';
+import type {
+  EscapeMapStatus,
+  FloorRoomMapDoc,
+  Language,
+  RoomPhoneStatus,
+  UserAccount,
+} from '../types';
+import { detectActiveShift, getMakkahTodayDateStr } from '../utils/makkahTime';
+import { getOperationalStaffUsers } from '../utils/permissions';
+import {
+  buildFloorRoomMapTaskCopy,
+  computeFloorRoomMapStats,
+  ESCAPE_MAP_FLOOR_SPEC_BY_ID,
+  ESCAPE_MAP_FLOOR_SPECS,
+  getRoomOrFacilityDisplayLabel,
+  isRoomEntryCompleted,
+  isRoomEntryIssue,
+  SERVICE_ESCAPE_MAP_FLOOR_SPECS,
+  SERVICE_PODIUM_MEZZANINE_FLOORS,
+} from '../utils/roomMapConfig';
+import type { TaskUpsertPayload } from '../views/TasksView';
+
+interface EscapeMapTabPanelProps {
+  lang: Language;
+  currentUser?: UserAccount | null;
+  users: UserAccount[];
+  onCreateTask?: (payload: TaskUpsertPayload) => void | Promise<void>;
+  onToast?: (msg: string, variant: 'success' | 'info' | 'warning') => void;
+}
+
+type FloorOverviewFilter = 'all' | 'remaining' | 'completed' | 'issues';
+type RoomListFilter = 'remaining' | 'completed' | 'all' | 'issues';
+
+export function EscapeMapTabPanel({
+  lang,
+  currentUser,
+  users,
+  onCreateTask,
+  onToast,
+}: EscapeMapTabPanelProps) {
+  const [floorDocs, setFloorDocs] = useState<Record<string, FloorRoomMapDoc>>(
+    {}
+  );
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [overviewFilter, setOverviewFilter] =
+    useState<FloorOverviewFilter>('all');
+  const [floorSearch, setFloorSearch] = useState('');
+
+  const [selectedFloorId, setSelectedFloorId] = useState<string | null>(null);
+  const [roomFilter, setRoomFilter] = useState<RoomListFilter>('remaining');
+  const [roomSearch, setRoomSearch] = useState('');
+  const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
+  const [assignedEmployeeId, setAssignedEmployeeId] = useState<string>('');
+  const [quickDispatchFloor, setQuickDispatchFloor] = useState<string>('01');
+  const [dispatchingTask, setDispatchingTask] = useState(false);
+
+  // Pending direct edits made by supervisor/manager before saving
+  const [draftEdits, setDraftEdits] = useState<
+    Record<string, { map: EscapeMapStatus; phone: RoomPhoneStatus }>
+  >({});
+  const [savingEdits, setSavingEdits] = useState(false);
+
+  // Lazy-load ONLY when this tab mounts (60s TTL cache inside firestoreSync)
+  const fetchRoomMapChecks = async (forceRefresh = false) => {
+    if (forceRefresh) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const res = await loadAllRoomMapChecksFromFirestore({ forceRefresh });
+      setFloorDocs(res.docs);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchRoomMapChecks(false);
+  }, []);
+
+  const assignableStaff = useMemo(() => {
+    return getOperationalStaffUsers(users);
+  }, [users]);
+
+  const panelTopRef = useRef<HTMLDivElement | null>(null);
+
+  const floorStatsMap = useMemo(() => {
+    const out: Record<string, ReturnType<typeof computeFloorRoomMapStats>> = {};
+    for (const spec of [
+      ...ESCAPE_MAP_FLOOR_SPECS,
+      ...SERVICE_ESCAPE_MAP_FLOOR_SPECS,
+    ]) {
+      out[spec.floor] = computeFloorRoomMapStats(spec, floorDocs[spec.floor]);
+    }
+    return out;
+  }, [floorDocs]);
+
+  const overallStats = useMemo(() => {
+    let totalRooms = 0;
+    let completed = 0;
+    let remaining = 0;
+    let issues = 0;
+    for (const spec of ESCAPE_MAP_FLOOR_SPECS) {
+      const st = floorStatsMap[spec.floor];
+      if (!st) continue;
+      totalRooms += st.total;
+      completed += st.completed;
+      remaining += st.remaining;
+      issues += st.issues;
+    }
+    const pct = totalRooms > 0 ? Math.round((completed / totalRooms) * 100) : 0;
+    return { totalRooms, completed, remaining, issues, pct };
+  }, [floorStatsMap]);
+
+  const filteredOverviewFloors = useMemo(() => {
+    const q = floorSearch.trim().toLowerCase();
+    return ESCAPE_MAP_FLOOR_SPECS.filter((spec) => {
+      const st = floorStatsMap[spec.floor];
+      if (q) {
+        const matchFloor = spec.floor.toLowerCase().includes(q);
+        const matchLabel = (spec.serviceLabelAr || '').toLowerCase().includes(q);
+        if (!matchFloor && !matchLabel) return false;
+      }
+      if (overviewFilter === 'remaining') return st.remaining > 0;
+      if (overviewFilter === 'completed') return st.remaining === 0 && st.total > 0;
+      if (overviewFilter === 'issues') return st.issues > 0;
+      return true;
+    });
+  }, [floorSearch, overviewFilter, floorStatsMap]);
+
+  const activeSpec = selectedFloorId
+    ? ESCAPE_MAP_FLOOR_SPEC_BY_ID[selectedFloorId] || null
+    : null;
+  const activeFloorDoc = selectedFloorId ? floorDocs[selectedFloorId] : undefined;
+  const activeFloorStats = selectedFloorId
+    ? floorStatsMap[selectedFloorId]
+    : undefined;
+
+  const openFloorDetails = (floorId: string) => {
+    const cleanId = floorId.trim().toUpperCase();
+    if (!ESCAPE_MAP_FLOOR_SPEC_BY_ID[cleanId]) return;
+    setSelectedFloorId(cleanId);
+    const st = floorStatsMap[cleanId];
+    setRoomFilter(st && st.remaining > 0 ? 'remaining' : 'all');
+    setRoomSearch('');
+    setSelectedRooms([]);
+    setDraftEdits({});
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        panelTopRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'start',
+        });
+      });
+    }
+  };
+
+  const getEffectiveRoomEntry = (roomNo: string) => {
+    const draft = draftEdits[roomNo];
+    const saved = activeFloorDoc?.rooms?.[roomNo];
+    if (draft) {
+      return {
+        map: draft.map,
+        phone: draft.phone,
+        checkedAt: saved?.checkedAt,
+        checkedByName: saved?.checkedByName,
+        isDraft: true,
+      };
+    }
+    if (saved) {
+      return {
+        ...saved,
+        isDraft: false,
+      };
+    }
+    return null;
+  };
+
+  const remainingRoomNumbersOnFloor = useMemo(() => {
+    if (!activeSpec) return [];
+    const roomsMap = activeFloorDoc?.rooms || {};
+    return activeSpec.rooms.filter((rm) => !isRoomEntryCompleted(roomsMap[rm]));
+  }, [activeSpec, activeFloorDoc]);
+
+  const filteredRooms = useMemo(() => {
+    if (!activeSpec) return [];
+    const roomsMap = activeFloorDoc?.rooms || {};
+    const q = roomSearch.trim().toLowerCase();
+    return activeSpec.rooms.filter((rm) => {
+      const displayLabel = getRoomOrFacilityDisplayLabel(
+        activeSpec.floor,
+        rm
+      ).toLowerCase();
+      if (q && !rm.toLowerCase().includes(q) && !displayLabel.includes(q)) {
+        return false;
+      }
+      const saved = roomsMap[rm];
+      const completed = isRoomEntryCompleted(saved);
+      const issue = isRoomEntryIssue(saved);
+      if (roomFilter === 'remaining') return !completed;
+      if (roomFilter === 'completed') return completed;
+      if (roomFilter === 'issues') return issue;
+      return true;
+    });
+  }, [activeSpec, activeFloorDoc, roomFilter, roomSearch]);
+
+  const toggleRoomSelection = (roomNo: string) => {
+    setSelectedRooms((prev) =>
+      prev.includes(roomNo)
+        ? prev.filter((r) => r !== roomNo)
+        : [...prev, roomNo]
+    );
+  };
+
+  const allRemainingSelected =
+    remainingRoomNumbersOnFloor.length > 0 &&
+    remainingRoomNumbersOnFloor.every((rm) => selectedRooms.includes(rm));
+
+  const handleToggleSelectAllRemaining = () => {
+    if (allRemainingSelected) {
+      setSelectedRooms((prev) =>
+        prev.filter((rm) => !remainingRoomNumbersOnFloor.includes(rm))
+      );
+    } else {
+      setSelectedRooms((prev) =>
+        Array.from(new Set([...prev, ...remainingRoomNumbersOnFloor]))
+      );
+    }
+  };
+
+  const handleDirectRoomEdit = (
+    roomNo: string,
+    field: 'map' | 'phone',
+    value: EscapeMapStatus | RoomPhoneStatus
+  ) => {
+    const existing = draftEdits[roomNo] || activeFloorDoc?.rooms?.[roomNo];
+    const nextMap: EscapeMapStatus =
+      field === 'map'
+        ? (value as EscapeMapStatus)
+        : existing?.map || 'OK';
+    const nextPhone: RoomPhoneStatus =
+      field === 'phone'
+        ? (value as RoomPhoneStatus)
+        : existing?.phone || 'OK';
+    setDraftEdits((prev) => ({
+      ...prev,
+      [roomNo]: { map: nextMap, phone: nextPhone },
+    }));
+  };
+
+  const draftEditCount = Object.keys(draftEdits).length;
+
+  const handleSaveDirectEdits = async () => {
+    if (!selectedFloorId || draftEditCount === 0 || !currentUser) return;
+    setSavingEdits(true);
+    try {
+      const res = await patchFloorRoomMapChecksInFirestore({
+        floor: selectedFloorId,
+        roomUpdates: draftEdits,
+        actorId: currentUser.loginId || currentUser.id,
+        actorName: currentUser.name,
+      });
+      const reloaded = await loadAllRoomMapChecksFromFirestore({
+        forceRefresh: true,
+      });
+      setFloorDocs(reloaded.docs);
+      setDraftEdits({});
+      if (res.ok) {
+        const isP12Floor = selectedFloorId === 'P12';
+        onToast?.(
+          lang === 'ar'
+            ? `تم حفظ حالة ${draftEditCount} ${isP12Floor ? 'نقطة' : 'غرفة'} في الطابق ${selectedFloorId} بنجاح.`
+            : `Saved ${draftEditCount} ${isP12Floor ? 'point' : 'room'} checks on Floor ${selectedFloorId}.`,
+          'success'
+        );
+      } else {
+        onToast?.(
+          lang === 'ar'
+            ? `تم حفظ التحديث محلياً للطابق ${selectedFloorId} (يتطلب تفعيل صلاحية مجموعة room_map_checks في قواعد Firestore للمزامنة السحابية).`
+            : `Saved locally for Floor ${selectedFloorId} (Firestore rule required for room_map_checks cloud sync).`,
+          'warning'
+        );
+      }
+    } finally {
+      setSavingEdits(false);
+    }
+  };
+
+  const dispatchFloorTask = async (
+    floorId: string,
+    optionalRoomIds?: string[]
+  ) => {
+    if (!onCreateTask) return;
+    if (!assignedEmployeeId) {
+      onToast?.(
+        lang === 'ar'
+          ? 'يرجى اختيار الموظف المكلّف أولاً.'
+          : 'Please select an assigned employee first.',
+        'warning'
+      );
+      return;
+    }
+
+    const taskCopy = buildFloorRoomMapTaskCopy({
+      floor: floorId,
+      selectedRooms: optionalRoomIds,
+    });
+
+    const payload: TaskUpsertPayload = {
+      title: taskCopy.title,
+      floors: [floorId],
+      locationZone: 'Zone 1 & Zone 2',
+      area: taskCopy.area,
+      priority: 'medium',
+      shift: detectActiveShift(),
+      assignedToIds: [assignedEmployeeId],
+      dueDate: getMakkahTodayDateStr(),
+      instructions: taskCopy.instructions,
+      roomMapCheckTask: {
+        floor: floorId,
+        roomNumbers: taskCopy.roomNumbers,
+      },
+    };
+
+    setDispatchingTask(true);
+    try {
+      await onCreateTask(payload);
+      setSelectedRooms([]);
+    } finally {
+      setDispatchingTask(false);
+    }
+  };
+
+  const handleDispatchRoomTask = async () => {
+    if (!activeSpec) return;
+    await dispatchFloorTask(
+      activeSpec.floor,
+      selectedRooms.length > 0 ? selectedRooms : undefined
+    );
+  };
+
+  if (loading) {
+    return (
+      <div className="bg-white rounded-2xl p-10 border border-[#D8DFD8] flex items-center justify-center gap-3 text-sm font-bold text-[#3B443B]">
+        <Loader2 className="w-5 h-5 animate-spin text-[#16A34A]" />
+        <span>
+          {lang === 'ar'
+            ? 'جاري تحميل سجل خريطة الهروب والهواتف...'
+            : 'Loading escape map & room phone checks...'}
+        </span>
+      </div>
+    );
+  }
+
+  /* ========================================================================
+   * DETAIL VIEW: SELECTED FLOOR ROOM LIST
+   * ======================================================================== */
+  if (activeSpec && activeFloorStats) {
+    const isP12 = activeSpec.floor === 'P12';
+    const roomCounts = {
+      remaining: activeFloorStats.remaining,
+      completed: activeFloorStats.completed,
+      all: activeFloorStats.total,
+      issues: activeFloorStats.issues,
+    };
+
+    return (
+      <div ref={panelTopRef} className="space-y-5">
+        {/* Floor Header + Back Button */}
+        <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#D8DFD8] space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedFloorId(null);
+                  setSelectedRooms([]);
+                  setDraftEdits({});
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#EEF2EE] text-xs font-extrabold text-[#3B443B] cursor-pointer shrink-0"
+              >
+                <ArrowRight className="w-4 h-4" />
+                <span>{lang === 'ar' ? 'جميع الطوابق' : 'All Floors'}</span>
+              </button>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-extrabold text-[#3B443B]">
+                    {lang === 'ar'
+                      ? `خريطة الهروب والهاتف — الطابق ${activeSpec.floor}`
+                      : `Escape Map & Phone — Floor ${activeSpec.floor}`}
+                  </h3>
+                  {activeSpec.serviceLabelAr && !activeSpec.isServiceFloor && (
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-[#EEF2EE] border border-[#D8DFD8] text-[11px] font-bold text-[#3B443B]">
+                      {activeSpec.serviceLabelAr}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#4B5563] font-semibold mt-0.5 font-mono-tabular">
+                  {activeSpec.isServiceFloor
+                    ? lang === 'ar'
+                      ? `${activeSpec.rooms.length} مرفق / موقع إداري وخدمي`
+                      : `${activeSpec.rooms.length} service outlets / facilities`
+                    : isP12
+                      ? `${activeSpec.rooms[0]} – ${activeSpec.rooms[activeSpec.rooms.length - 1]} (${activeSpec.rooms.length} ${lang === 'ar' ? 'نقطة' : 'points'})`
+                      : `${activeSpec.rooms[0]} – ${activeSpec.rooms[activeSpec.rooms.length - 1]} (${activeSpec.rooms.length} ${lang === 'ar' ? 'غرفة' : 'rooms'})`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 self-start sm:self-auto">
+              {draftEditCount > 0 && (
+                <button
+                  type="button"
+                  disabled={savingEdits}
+                  onClick={() => void handleSaveDirectEdits()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-60"
+                >
+                  {savingEdits ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {lang === 'ar'
+                      ? `حفظ التعديلات (${draftEditCount})`
+                      : `Save Edits (${draftEditCount})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void fetchRoomMapChecks(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#F4F6F4] text-xs font-bold text-[#3B443B] cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                />
+                <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Floor Stats Strip */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="p-3 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4]">
+              <p className="text-[11px] font-bold text-[#4B5563]">
+                {isP12
+                  ? lang === 'ar'
+                    ? 'إجمالي النقاط'
+                    : 'Total Points'
+                  : lang === 'ar'
+                    ? 'إجمالي الغرف'
+                    : 'Total Rooms'}
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {activeFloorStats.total}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/60">
+              <p className="text-[11px] font-bold text-emerald-800">
+                {lang === 'ar' ? 'منجز' : 'Completed'}
+              </p>
+              <p className="text-lg font-extrabold text-emerald-900 font-mono-tabular mt-0.5">
+                {activeFloorStats.completed}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl border border-[#D8DFD8] bg-[#EEF2EE]">
+              <p className="text-[11px] font-bold text-[#3B443B]">
+                {lang === 'ar' ? 'متبقي' : 'Remaining'}
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {activeFloorStats.remaining}
+              </p>
+            </div>
+            <div className="p-3 rounded-xl border border-rose-200 bg-rose-50/60">
+              <p className="text-[11px] font-bold text-rose-800">
+                {lang === 'ar' ? 'النواقص (بطارية / X)' : 'Issues (Battery / X)'}
+              </p>
+              <p className="text-lg font-extrabold text-rose-900 font-mono-tabular mt-0.5">
+                {activeFloorStats.issues}
+              </p>
+            </div>
+          </div>
+
+          {/* Room Filter Bar + Search */}
+          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 pt-3 border-t border-[#D8DFD8]/60">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: 'remaining',
+                    ar: `المتبقية فقط (${roomCounts.remaining})`,
+                    en: `Remaining (${roomCounts.remaining})`,
+                  },
+                  {
+                    id: 'completed',
+                    ar: `المنجزة (${roomCounts.completed})`,
+                    en: `Completed (${roomCounts.completed})`,
+                  },
+                  {
+                    id: 'all',
+                    ar: `الكل (${roomCounts.all})`,
+                    en: `All (${roomCounts.all})`,
+                  },
+                  {
+                    id: 'issues',
+                    ar: `النواقص (X / بطارية) (${roomCounts.issues})`,
+                    en: `Issues (${roomCounts.issues})`,
+                  },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setRoomFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                    roomFilter === tab.id
+                      ? 'bg-[#3B443B] text-white border-[#3B443B]'
+                      : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:bg-[#F4F6F4]'
+                  }`}
+                >
+                  {lang === 'ar' ? tab.ar : tab.en}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={roomSearch}
+                onChange={(e) => setRoomSearch(e.target.value)}
+                placeholder={
+                  isP12
+                    ? lang === 'ar'
+                      ? 'بحث برقم النقطة...'
+                      : 'Search point...'
+                    : lang === 'ar'
+                      ? 'بحث برقم الغرفة...'
+                      : 'Search room...'
+                }
+                className="w-full sm:w-40 ps-8 pe-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+              />
+            </div>
+          </div>
+
+          {/* Multi-Select & Task Dispatch Bar */}
+          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={remainingRoomNumbersOnFloor.length === 0}
+                onClick={handleToggleSelectAllRemaining}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#3B443B] bg-white hover:bg-[#EEF2EE] text-xs font-extrabold text-[#3B443B] cursor-pointer disabled:opacity-50"
+              >
+                {allRemainingSelected ? (
+                  <CheckSquare className="w-3.5 h-3.5 text-[#16A34A]" />
+                ) : (
+                  <Square className="w-3.5 h-3.5 text-[#3B443B]" />
+                )}
+                <span>
+                  {allRemainingSelected
+                    ? lang === 'ar'
+                      ? 'إلغاء تحديد المتبقية'
+                      : 'Unselect Remaining'
+                    : lang === 'ar'
+                      ? `تحديد كل المتبقية (${remainingRoomNumbersOnFloor.length})`
+                      : `Select All Remaining (${remainingRoomNumbersOnFloor.length})`}
+                </span>
+              </button>
+
+              {selectedRooms.length > 0 && (
+                <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] text-xs font-extrabold font-mono-tabular">
+                  {lang === 'ar'
+                    ? `المحدد: ${selectedRooms.length} ${isP12 ? 'نقطة' : 'غرفة'}`
+                    : `Selected: ${selectedRooms.length}`}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <select
+                aria-label={lang === 'ar' ? 'اختر الموظف المكلّف' : 'Select employee'}
+                value={assignedEmployeeId}
+                onChange={(e) => setAssignedEmployeeId(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
+              >
+                <option value="">
+                  {lang === 'ar'
+                    ? 'اختر الموظف المكلّف...'
+                    : 'Select assigned employee...'}
+                </option>
+                {assignableStaff.map((staff) => (
+                  <option key={staff.id} value={staff.id}>
+                    {staff.name.split('|')[0].trim()} ({staff.loginId})
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={
+                  dispatchingTask ||
+                  !assignedEmployeeId ||
+                  !onCreateTask
+                }
+                onClick={() => void handleDispatchRoomTask()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {dispatchingTask ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {lang === 'ar'
+                    ? 'إرسال كمهمة للموظف'
+                    : 'Send as Task to Employee'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Rooms Table */}
+        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-[#D8DFD8]">
+          {filteredRooms.length === 0 ? (
+            <div className="p-8 text-center rounded-xl border border-dashed border-[#D8DFD8] bg-[#F4F6F4]">
+              <p className="text-sm font-extrabold text-[#3B443B]">
+                {isP12
+                  ? lang === 'ar'
+                    ? 'لا توجد نقاط مطابقة لهذا الفلتر حالياً.'
+                    : 'No points match this filter right now.'
+                  : lang === 'ar'
+                    ? 'لا توجد غرف مطابقة لهذا الفلتر حالياً.'
+                    : 'No rooms match this filter right now.'}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-start text-sm">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-xs font-extrabold text-slate-600">
+                    <th className="py-3 px-3 text-start w-10">
+                      {lang === 'ar' ? 'تحديد' : 'Sel'}
+                    </th>
+                    <th className="py-3 px-3 text-start">
+                      {activeSpec.isServiceFloor
+                        ? lang === 'ar'
+                          ? 'المرفق / الموقع'
+                          : 'Facility / Outlet'
+                        : isP12
+                          ? lang === 'ar'
+                            ? 'نقطة خريطة'
+                            : 'Map Point'
+                          : lang === 'ar'
+                            ? 'الغرفة'
+                            : 'Room'}
+                    </th>
+                    <th className="py-3 px-3 text-start">
+                      {lang === 'ar' ? 'خريطة' : 'Map'}
+                    </th>
+                    <th className="py-3 px-3 text-start">
+                      {lang === 'ar' ? 'تلفون' : 'Phone'}
+                    </th>
+                    <th className="py-3 px-3 text-start">
+                      {lang === 'ar' ? 'الحالة / الفاحص' : 'Status / Inspector'}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredRooms.map((roomNo) => {
+                    const eff = getEffectiveRoomEntry(roomNo);
+                    const isSelected = selectedRooms.includes(roomNo);
+                    const isDone = Boolean(eff && eff.map && eff.phone);
+                    const displayLabel = getRoomOrFacilityDisplayLabel(
+                      activeSpec.floor,
+                      roomNo
+                    );
+
+                    return (
+                      <tr
+                        key={roomNo}
+                        className={`border-b border-slate-100 transition ${
+                          isSelected
+                            ? 'bg-[#EEF2EE]/70'
+                            : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3">
+                          <button
+                            type="button"
+                            onClick={() => toggleRoomSelection(roomNo)}
+                            aria-label={`Select ${displayLabel}`}
+                            className="p-1 rounded-lg hover:bg-slate-200/70 cursor-pointer"
+                          >
+                            {isSelected ? (
+                              <CheckSquare className="w-4 h-4 text-[#16A34A]" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-400" />
+                            )}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono-tabular font-extrabold text-sm text-slate-900">
+                          {displayLabel}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="inline-flex items-center gap-1">
+                            {(
+                              [
+                                { id: 'OK', label: 'OK' },
+                                { id: 'battery', label: 'بطارية' },
+                                { id: 'X', label: 'X' },
+                              ] as const
+                            ).map((opt) => {
+                              const active = eff?.map === opt.id;
+                              const activeCls =
+                                opt.id === 'OK'
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : opt.id === 'battery'
+                                    ? 'bg-amber-500 text-white border-amber-500'
+                                    : 'bg-rose-600 text-white border-rose-600';
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleDirectRoomEdit(roomNo, 'map', opt.id)
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                                    active
+                                      ? activeCls
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="inline-flex items-center gap-1">
+                            {(
+                              [
+                                { id: 'OK', label: 'OK' },
+                                { id: 'X', label: 'X' },
+                              ] as const
+                            ).map((opt) => {
+                              const active = eff?.phone === opt.id;
+                              const activeCls =
+                                opt.id === 'OK'
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-rose-600 text-white border-rose-600';
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleDirectRoomEdit(roomNo, 'phone', opt.id)
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition cursor-pointer ${
+                                    active
+                                      ? activeCls
+                                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3 text-xs">
+                          {eff?.isDraft ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
+                              {lang === 'ar'
+                                ? 'تعديل غير محفوظ'
+                                : 'Unsaved edit'}
+                            </span>
+                          ) : isDone ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold text-[11px]">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{lang === 'ar' ? 'منجز' : 'Done'}</span>
+                              </span>
+                              {eff?.checkedByName && (
+                                <span className="text-[11px] font-semibold text-slate-600 truncate max-w-[140px]">
+                                  {eff.checkedByName.split('|')[0].trim()}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEF2EE] border border-[#D8DFD8] text-[#3B443B] font-bold text-[11px]">
+                              <Clock className="w-3 h-3" />
+                              <span>{lang === 'ar' ? 'متبقي' : 'Remaining'}</span>
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ========================================================================
+   * OVERVIEW: ALL FLOORS (P12 + 01–33) + SERVICE FLOORS REFERENCE
+   * ======================================================================== */
+  return (
+    <div ref={panelTopRef} className="space-y-6">
+      {/* KPI Strip & Filter Controls */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#D8DFD8] space-y-5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4]">
+            <div className="flex items-center justify-between text-[#4B5563] text-[11px] font-bold">
+              <span>{lang === 'ar' ? 'إجمالي الغرف' : 'Total Rooms'}</span>
+              <MapIcon className="w-3.5 h-3.5 text-[#3B443B]" />
+            </div>
+            <p className="text-xl font-extrabold text-[#3B443B] font-mono-tabular mt-1">
+              {overallStats.totalRooms}
+            </p>
+            <p className="text-[10px] text-[#4B5563] mt-0.5">
+              P12 · 01–33 ({ESCAPE_MAP_FLOOR_SPECS.length}{' '}
+              {lang === 'ar' ? 'طابق' : 'floors'})
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60">
+            <div className="flex items-center justify-between text-emerald-800 text-[11px] font-bold">
+              <span>{lang === 'ar' ? 'منجز' : 'Completed'}</span>
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            </div>
+            <p className="text-xl font-extrabold text-emerald-900 font-mono-tabular mt-1">
+              {overallStats.completed}{' '}
+              <span className="text-xs font-semibold text-emerald-700">
+                ({overallStats.pct}%)
+              </span>
+            </p>
+            <div className="w-full bg-emerald-200/80 rounded-full h-1.5 mt-2 overflow-hidden">
+              <div
+                className="bg-emerald-600 h-1.5 rounded-full transition-all duration-300"
+                style={{ width: `${overallStats.pct}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#EEF2EE]">
+            <div className="flex items-center justify-between text-[#3B443B] text-[11px] font-bold">
+              <span>{lang === 'ar' ? 'متبقي' : 'Remaining'}</span>
+              <Clock className="w-3.5 h-3.5 text-[#3B443B]" />
+            </div>
+            <p className="text-xl font-extrabold text-[#3B443B] font-mono-tabular mt-1">
+              {overallStats.remaining}
+            </p>
+            <p className="text-[10px] text-[#4B5563] mt-0.5 font-bold">
+              {lang === 'ar'
+                ? 'غرف بانتظار فحص الخريطة والهاتف'
+                : 'Rooms awaiting check'}
+            </p>
+          </div>
+
+          <div className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/60">
+            <div className="flex items-center justify-between text-rose-800 text-[11px] font-bold">
+              <span>{lang === 'ar' ? 'نواقص (بطارية / X)' : 'Issues'}</span>
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600" />
+            </div>
+            <p className="text-xl font-extrabold text-rose-900 font-mono-tabular mt-1">
+              {overallStats.issues}
+            </p>
+            <p className="text-[10px] text-rose-700 mt-0.5 font-semibold">
+              {lang === 'ar'
+                ? 'تتطلب متابعة وصيانة'
+                : 'Require maintenance follow-up'}
+            </p>
+          </div>
+        </div>
+
+        {/* Filter Controls */}
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 pt-3 border-t border-[#D8DFD8]/60">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', ar: 'جميع الطوابق', en: 'All Floors' },
+                { id: 'remaining', ar: 'بها غرف متبقية', en: 'Has Remaining' },
+                { id: 'completed', ar: 'مكتملة 100%', en: 'Completed' },
+                { id: 'issues', ar: 'بها نواقص (بطارية / X)', en: 'Has Issues' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setOverviewFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer whitespace-nowrap ${
+                  overviewFilter === tab.id
+                    ? 'bg-[#3B443B] text-white border-[#3B443B]'
+                    : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:bg-[#F4F6F4]'
+                }`}
+              >
+                {lang === 'ar' ? tab.ar : tab.en}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 sm:flex-initial">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute start-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={floorSearch}
+                onChange={(e) => setFloorSearch(e.target.value)}
+                placeholder={
+                  lang === 'ar' ? 'بحث بالطابق أو الخدمة...' : 'Search floor...'
+                }
+                className="w-full sm:w-44 ps-8 pe-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={() => void fetchRoomMapChecks(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#F4F6F4] text-xs font-bold text-[#3B443B] cursor-pointer shrink-0"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`}
+              />
+              <span>{lang === 'ar' ? 'تحديث' : 'Refresh'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Fast Floor-Only Task Dispatch Strip (Floor + Employee — no room pre-selection required) */}
+        {onCreateTask && (
+          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold text-[#3B443B]">
+                {lang === 'ar'
+                  ? 'إرسال مهمة فحص بالطابق فقط (يحدد الموظف الغرف المفحوصة عند الإنجاز)'
+                  : 'Dispatch by Floor Only (employee selects checked rooms on completion)'}
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+              <select
+                aria-label={lang === 'ar' ? 'اختر الطابق' : 'Select floor'}
+                value={quickDispatchFloor}
+                onChange={(e) => setQuickDispatchFloor(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
+              >
+                {ESCAPE_MAP_FLOOR_SPECS.map((spec) => (
+                  <option key={`qdf-${spec.floor}`} value={spec.floor}>
+                    {lang === 'ar'
+                      ? spec.floor === 'P12'
+                        ? `الطابق P12 — ${spec.serviceLabelAr || 'مطعم العنبر'} (${spec.rooms.length} نقطة)`
+                        : `الطابق ${spec.floor}${spec.serviceLabelAr ? ` — ${spec.serviceLabelAr}` : ''}`
+                      : `Floor ${spec.floor}`}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label={lang === 'ar' ? 'اختر الموظف المكلّف' : 'Select employee'}
+                value={assignedEmployeeId}
+                onChange={(e) => setAssignedEmployeeId(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
+              >
+                <option value="">
+                  {lang === 'ar'
+                    ? 'اختر الموظف المكلّف...'
+                    : 'Select assigned employee...'}
+                </option>
+                {assignableStaff.map((staff) => (
+                  <option key={staff.id} value={staff.id}>
+                    {staff.name.split('|')[0].trim()} ({staff.loginId})
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={dispatchingTask || !assignedEmployeeId}
+                onClick={() => void dispatchFloorTask(quickDispatchFloor)}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {dispatchingTask ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {lang === 'ar'
+                    ? 'إرسال كمهمة للموظف'
+                    : 'Send as Task to Employee'}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Floors Grid (P12 + 01–33) */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold text-slate-700">
+            {lang === 'ar'
+              ? `طوابق فحص خريطة الهروب والهاتف (${filteredOverviewFloors.length} طابق) — اضغط على أي طابق لعرض الغرف وتكليف موظف`
+              : `Escape Map & Phone Floors (${filteredOverviewFloors.length})`}
+          </h3>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+          {filteredOverviewFloors.map((spec) => {
+            const st = floorStatsMap[spec.floor];
+            const isComplete = st.remaining === 0 && st.total > 0;
+            const hasIssues = st.issues > 0;
+
+            return (
+              <button
+                key={spec.floor}
+                type="button"
+                onClick={() => openFloorDetails(spec.floor)}
+                className={`text-start rounded-xl border p-3.5 flex flex-col justify-between transition-all hover:shadow-md cursor-pointer ${
+                  hasIssues
+                    ? 'border-rose-300 bg-rose-50/40 hover:border-rose-500'
+                    : isComplete
+                      ? 'border-emerald-200 bg-emerald-50/40 hover:border-emerald-400'
+                      : 'border-[#D8DFD8] bg-white hover:border-[#3B443B]'
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xl font-extrabold font-mono-tabular text-slate-900">
+                      {spec.floor}
+                    </span>
+                    <span className="text-[11px] font-bold font-mono-tabular px-2 py-0.5 rounded-md bg-[#F4F6F4] border border-[#D8DFD8] text-[#3B443B]">
+                      {st.total}{' '}
+                      {spec.floor === 'P12'
+                        ? lang === 'ar'
+                          ? 'نقطة'
+                          : 'pts'
+                        : lang === 'ar'
+                          ? 'غرفة'
+                          : 'rm'}
+                    </span>
+                  </div>
+
+                  {spec.serviceLabelAr && (
+                    <p className="text-[11px] font-bold text-[#3B443B] bg-[#EEF2EE] px-2 py-0.5 rounded-md truncate">
+                      {spec.serviceLabelAr}
+                    </p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5 mt-3 pt-2.5 border-t border-slate-200/70 text-center">
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200/80 py-1 px-1">
+                    <p className="text-[10px] font-bold text-emerald-700">
+                      {lang === 'ar' ? 'منجز' : 'Done'}
+                    </p>
+                    <p className="text-xs font-extrabold font-mono-tabular text-emerald-900">
+                      {st.completed}
+                    </p>
+                  </div>
+                  <div className="rounded-lg bg-[#EEF2EE] border border-[#D8DFD8] py-1 px-1">
+                    <p className="text-[10px] font-bold text-[#3B443B]">
+                      {lang === 'ar' ? 'متبقي' : 'Left'}
+                    </p>
+                    <p className="text-xs font-extrabold font-mono-tabular text-[#3B443B]">
+                      {st.remaining}
+                    </p>
+                  </div>
+                  <div
+                    className={`rounded-lg py-1 px-1 border ${
+                      hasIssues
+                        ? 'bg-rose-100 border-rose-300'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <p
+                      className={`text-[10px] font-bold ${
+                        hasIssues ? 'text-rose-800' : 'text-slate-500'
+                      }`}
+                    >
+                      {lang === 'ar' ? 'بطارية/X' : 'Issues'}
+                    </p>
+                    <p
+                      className={`text-xs font-extrabold font-mono-tabular ${
+                        hasIssues ? 'text-rose-900' : 'text-slate-700'
+                      }`}
+                    >
+                      {st.issues}
+                    </p>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Official Service Floors Guide (M2, M1, P13, P12, P11) */}
+      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#D8DFD8] space-y-3">
+        <div className="flex items-center gap-2 text-sm font-extrabold text-[#3B443B]">
+          <Building2 className="w-4 h-4 text-[#16A34A]" />
+          <span>
+            {lang === 'ar'
+              ? 'دليل الطوابق الإدارية والخدمية (M2 · M1 · P13 · P12 · P11)'
+              : 'Service & Mezzanine Floors Guide (M2 · M1 · P13 · P12 · P11)'}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+          {SERVICE_PODIUM_MEZZANINE_FLOORS.map((item) => {
+            const st = floorStatsMap[item.floor];
+            return (
+              <button
+                key={item.floor}
+                type="button"
+                onClick={() => openFloorDetails(item.floor)}
+                className="w-full text-start p-3 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:border-[#3B443B] hover:bg-[#EEF2EE] transition cursor-pointer flex items-start justify-between gap-2.5"
+              >
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <span className="px-2.5 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold shrink-0">
+                    {item.floor}
+                  </span>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-xs font-bold text-[#3B443B] leading-relaxed">
+                      {item.labelAr}
+                    </p>
+                    {st && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold font-mono-tabular">
+                        <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800">
+                          {lang === 'ar' ? `منجز ${st.completed}` : `Done ${st.completed}`}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-white border border-[#D8DFD8] text-[#3B443B]">
+                          {lang === 'ar' ? `متبقي ${st.remaining}` : `Left ${st.remaining}`}
+                        </span>
+                        {st.issues > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-rose-100 border border-rose-300 text-rose-900">
+                            {lang === 'ar' ? `نواقص ${st.issues}` : `Issues ${st.issues}`}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}

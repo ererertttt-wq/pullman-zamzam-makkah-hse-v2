@@ -17,6 +17,7 @@ import {
 import {
   getMakkahDateParts,
   getMakkahTodayDateStr,
+  getOperationalDateForShift,
 } from './makkahTime';
 import {
   isQaTestAccount,
@@ -422,63 +423,295 @@ function getPresentShiftRosterOfficers(params: {
   return { officers: presentOfficers, hasAttendanceSheet: true };
 }
 
+function shiftIsoDateByDays(isoDate: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((isoDate || '').trim());
+  if (!match) return isoDate;
+  const shifted = new Date(
+    Date.UTC(
+      Number(match[1]),
+      Number(match[2]) - 1,
+      Number(match[3]) + deltaDays,
+      12,
+      0,
+      0
+    )
+  );
+  const y = String(shifted.getUTCFullYear());
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /**
- * Selects the least-recently-inspected floor from the hotel floor pool
- * (`P11`–`P13`, `M1`–`M2`, `01`–`33`) for a given officer, strictly avoiding duplicates
- * already assigned in the same shift or chosen in the same distribution batch.
+ * Returns the immediately preceding operational shift window before `(date, shift)`:
+ * - Morning (`date`) -> Night (`date - 1`)
+ * - Evening (`date`) -> Morning (`date`)
+ * - Night (`date`)   -> Evening (`date`)
  */
-function pickLeastRecentlyInspectedFloor(params: {
-  officer: UserAccount;
-  floorPool: string[];
+function getImmediatelyPrecedingShift(
+  date: string,
+  shift: ShiftType
+): { date: string; shift: ShiftType } {
+  if (shift === 'morning') {
+    return { date: shiftIsoDateByDays(date, -1), shift: 'night' };
+  }
+  if (shift === 'evening') {
+    return { date, shift: 'morning' };
+  }
+  return { date, shift: 'evening' };
+}
+
+/**
+ * Resolves the canonical Makkah operational date (`YYYY-MM-DD`) of a task for cycle/shift matching.
+ */
+function resolveTaskOperationalDate(tk: HseTask): string {
+  const dueKey = String(tk.dueDate || '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dueKey)) {
+    return dueKey;
+  }
+  if (tk.createdAt) {
+    const parsed = new Date(tk.createdAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      return tk.shift
+        ? getOperationalDateForShift(tk.shift, parsed)
+        : getMakkahDateParts(parsed).isoDate;
+    }
+    const raw = String(tk.createdAt).trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  }
+  return '';
+}
+
+/**
+ * Returns the normalized set of floors auto-assigned in a specific `(date, shift)`.
+ */
+function getAutoAssignedFloorsInShift(
+  tasks: HseTask[] | undefined,
+  date: string,
+  shift: ShiftType
+): Set<string> {
+  const assigned = new Set<string>();
+  const cleanDate = String(date || '').trim().slice(0, 10);
+  if (!cleanDate || !Array.isArray(tasks) || tasks.length === 0) {
+    return assigned;
+  }
+  for (const tk of tasks) {
+    if (!tk || tk.status === 'cancelled' || !tk.isAutoDistributed) continue;
+    if (tk.shift && tk.shift !== shift) continue;
+    const tkDate = resolveTaskOperationalDate(tk);
+    if (tkDate !== cleanDate) continue;
+    for (const fl of extractTaskFloorsList(tk)) {
+      const tok = normalizeFloorToken(fl);
+      if (tok) assigned.add(tok);
+    }
+  }
+  return assigned;
+}
+
+/**
+ * Builds a canonical deduplicated 38-floor rotation order across all hotel floors
+ * (`P11–P13`, `M1–M2`, `01–33`, plus any extra configured floors).
+ */
+function buildFairFloorRotationCycle(floorPool: string[]): string[] {
+  const source = (floorPool.length > 0 ? floorPool : HOTEL_FLOORS)
+    .map((f) => String(f || '').trim())
+    .filter(Boolean);
+  const uniqueByNorm = new Map<string, string>();
+  for (const fl of source) {
+    const norm = normalizeFloorToken(fl);
+    if (norm && !uniqueByNorm.has(norm)) {
+      uniqueByNorm.set(norm, fl);
+    }
+  }
+  const unique = Array.from(uniqueByNorm.values());
+
+  const podiumFloors = unique
+    .filter((f) => /^P\d+$/i.test(f))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  const mezzanineFloors = unique
+    .filter((f) => /^M\d+$/i.test(f))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  const guestFloors = unique
+    .filter((f) => /^\d+$/.test(f))
+    .sort((a, b) => Number(a) - Number(b));
+
+  const known = new Set([...podiumFloors, ...mezzanineFloors, ...guestFloors]);
+  const otherFloors = unique.filter((f) => !known.has(f));
+  return [...podiumFloors, ...mezzanineFloors, ...guestFloors, ...otherFloors];
+}
+
+/**
+ * Finds the most recently auto-assigned floor (or most recently assigned/inspected floor)
+ * so round-robin tie-breaking always continues AFTER that floor rather than restarting at index 0.
+ */
+function resolveLastAutoAssignedFloor(params: {
   tasks: HseTask[];
   reports: HseReport[];
-  alreadyChosenInBatch: Set<string>;
-  officerIndex: number;
-}): { floor: string; lastInspectedAtMs: number } | null {
-  const {
-    officer,
-    floorPool,
-    tasks,
-    reports,
-    alreadyChosenInBatch,
-    officerIndex,
-  } = params;
-
-  const normalizedPool = floorPool.length > 0 ? floorPool : HOTEL_FLOORS;
-  const lastSeenMap = new Map<string, number>();
-  for (const f of normalizedPool) {
-    lastSeenMap.set(f, 0);
+  cyclePool: string[];
+  config?: AutoTaskConfig;
+}): string | null {
+  const poolLookup = new Map<string, string>();
+  for (const f of params.cyclePool) {
+    poolLookup.set(normalizeFloorToken(f), f);
   }
 
-  // Record last inspection timestamp from officer's past floor inspection reports
-  for (const rep of reports) {
-    if (rep.category !== 'inspection') continue;
-    if (!matchesEmployeeIdentifier([rep.createdById], officer)) continue;
-    const f = String(rep.floor || '').trim();
-    if (!lastSeenMap.has(f)) continue;
-    const ts = Date.parse(rep.createdAt || '') || 0;
-    if (ts > (lastSeenMap.get(f) || 0)) {
-      lastSeenMap.set(f, ts);
+  let bestAutoFloor: string | null = null;
+  let bestAutoTs = -1;
+  let bestAutoId = '';
+
+  let bestAnyFloor: string | null = null;
+  let bestAnyTs = -1;
+
+  for (const tk of params.tasks || []) {
+    if (!tk || tk.status === 'cancelled') continue;
+    const tkFloors = extractTaskFloorsList(tk)
+      .map((f) => poolLookup.get(normalizeFloorToken(f)))
+      .filter((f): f is string => Boolean(f));
+    if (tkFloors.length === 0) continue;
+    const lastFl = tkFloors[tkFloors.length - 1];
+    const ts = Date.parse(tk.createdAt || tk.updatedAt || tk.dueDate || '') || 0;
+
+    if (tk.isAutoDistributed) {
+      if (
+        ts > bestAutoTs ||
+        (ts === bestAutoTs && String(tk.id || '').localeCompare(bestAutoId) > 0)
+      ) {
+        bestAutoTs = ts;
+        bestAutoId = String(tk.id || '');
+        bestAutoFloor = lastFl;
+      }
+    }
+    if (ts > bestAnyTs) {
+      bestAnyTs = ts;
+      bestAnyFloor = lastFl;
     }
   }
 
-  // Record last assigned task timestamp from officer's past tasks
+  if (bestAutoFloor) return bestAutoFloor;
+
+  const cfgLast = params.config?.lastDistributedFloor
+    ? poolLookup.get(normalizeFloorToken(params.config.lastDistributedFloor))
+    : undefined;
+  if (cfgLast) return cfgLast;
+
+  for (const rep of params.reports || []) {
+    if (rep.category !== 'inspection') continue;
+    const matchedFloor = poolLookup.get(normalizeFloorToken(rep.floor || ''));
+    if (!matchedFloor) continue;
+    const ts = Date.parse(rep.createdAt || '') || 0;
+    if (ts > bestAnyTs) {
+      bestAnyTs = ts;
+      bestAnyFloor = matchedFloor;
+    }
+  }
+
+  return bestAnyFloor;
+}
+
+/**
+ * Selects the fairest next floor across ALL 38 hotel floors (`P11–P13`, `M1–M2`, `01–33`):
+ * 1. Primary sort: lowest hotel-wide inspection/task count in the active cycle (`monthKey`).
+ * 2. Tie-breaker 1: oldest hotel-wide `lastAssignedAt` / `lastInspectedAt` timestamp.
+ * 3. Tie-breaker 2: oldest officer-specific inspection/assignment timestamp.
+ * 4. Tie-breaker 3: round-robin order starting strictly AFTER `lastAssignedFloor` (never fixed array index 0).
+ * Also skips floors auto-assigned in the immediately preceding shift unless all other floors are already covered.
+ */
+function pickLeastRecentlyInspectedFloor(params: {
+  officer: UserAccount;
+  cyclePool: string[];
+  monthKey: string;
+  tasks: HseTask[];
+  reports: HseReport[];
+  alreadyChosenInBatch: Set<string>;
+  prevShiftAutoFloors: Set<string>;
+  lastAssignedFloor: string | null;
+}): { floor: string; lastInspectedAtMs: number } | null {
+  const {
+    officer,
+    cyclePool,
+    monthKey,
+    tasks,
+    reports,
+    alreadyChosenInBatch,
+    prevShiftAutoFloors,
+    lastAssignedFloor,
+  } = params;
+
+  const normalizedPool =
+    cyclePool.length > 0 ? cyclePool : buildFairFloorRotationCycle(HOTEL_FLOORS);
+
+  const cycleCountMap = new Map<string, number>();
+  const globalLastTouchMap = new Map<string, number>();
+  const officerLastTouchMap = new Map<string, number>();
+
+  for (const f of normalizedPool) {
+    const norm = normalizeFloorToken(f);
+    cycleCountMap.set(norm, 0);
+    globalLastTouchMap.set(norm, 0);
+    officerLastTouchMap.set(norm, 0);
+  }
+
+  // Aggregate hotel-wide + officer-specific inspection reports
+  for (const rep of reports) {
+    if (rep.category !== 'inspection') continue;
+    const norm = normalizeFloorToken(rep.floor || '');
+    if (!cycleCountMap.has(norm)) continue;
+    const parsedTs = Date.parse(rep.createdAt || '') || 0;
+    if (parsedTs > (globalLastTouchMap.get(norm) || 0)) {
+      globalLastTouchMap.set(norm, parsedTs);
+    }
+    if (
+      matchesEmployeeIdentifier([rep.createdById], officer) &&
+      parsedTs > (officerLastTouchMap.get(norm) || 0)
+    ) {
+      officerLastTouchMap.set(norm, parsedTs);
+    }
+    const repMonth =
+      parsedTs > 0
+        ? getMakkahDateParts(new Date(parsedTs)).isoDate.slice(0, 7)
+        : String(rep.createdAt || '').trim().slice(0, 7);
+    if (repMonth === monthKey) {
+      cycleCountMap.set(norm, (cycleCountMap.get(norm) || 0) + 1);
+    }
+  }
+
+  // Aggregate hotel-wide + officer-specific non-cancelled tasks
   for (const tk of tasks) {
-    if (!isTaskAssignedToUser(tk, officer)) continue;
-    const ts = Date.parse(tk.createdAt || tk.dueDate || '') || 0;
-    for (const f of extractTaskFloorsList(tk)) {
-      if (!lastSeenMap.has(f)) continue;
-      if (ts > (lastSeenMap.get(f) || 0)) {
-        lastSeenMap.set(f, ts);
+    if (!tk || tk.status === 'cancelled') continue;
+    const ts = Date.parse(tk.createdAt || tk.updatedAt || tk.dueDate || '') || 0;
+    const tkMonth = resolveTaskOperationalDate(tk).slice(0, 7);
+    const isForOfficer = isTaskAssignedToUser(tk, officer);
+
+    for (const fl of extractTaskFloorsList(tk)) {
+      const norm = normalizeFloorToken(fl);
+      if (!cycleCountMap.has(norm)) continue;
+      if (ts > (globalLastTouchMap.get(norm) || 0)) {
+        globalLastTouchMap.set(norm, ts);
+      }
+      if (isForOfficer && ts > (officerLastTouchMap.get(norm) || 0)) {
+        officerLastTouchMap.set(norm, ts);
+      }
+      if (tkMonth === monthKey) {
+        cycleCountMap.set(norm, (cycleCountMap.get(norm) || 0) + 1);
       }
     }
   }
 
-  // Rotate starting offset by officerIndex so uninspected floors spread cleanly across the hotel
-  const offset = officerIndex % normalizedPool.length;
+  // Round-robin rotation starting strictly AFTER the last assigned floor
+  let startIdx = 0;
+  if (lastAssignedFloor) {
+    const lastNorm = normalizeFloorToken(lastAssignedFloor);
+    const foundIdx = normalizedPool.findIndex(
+      (f) => normalizeFloorToken(f) === lastNorm
+    );
+    if (foundIdx >= 0) {
+      startIdx = (foundIdx + 1) % normalizedPool.length;
+    }
+  }
+
   const rotatedPool = [
-    ...normalizedPool.slice(offset),
-    ...normalizedPool.slice(0, offset),
+    ...normalizedPool.slice(startIdx),
+    ...normalizedPool.slice(0, startIdx),
   ];
 
   const availablePool = rotatedPool.filter(
@@ -488,23 +721,41 @@ function pickLeastRecentlyInspectedFloor(params: {
     return null;
   }
 
-  const sortedCandidates = availablePool
-    .map((floor, orderIdx) => ({
-      floor,
-      lastInspectedAtMs: lastSeenMap.get(floor) || 0,
-      orderIdx,
-    }))
+  // Skip floors auto-assigned in the immediately preceding shift unless all other floors are already covered
+  const nonPrevShiftPool = availablePool.filter(
+    (floor) => !prevShiftAutoFloors.has(normalizeFloorToken(floor))
+  );
+  const eligiblePool =
+    nonPrevShiftPool.length > 0 ? nonPrevShiftPool : availablePool;
+
+  const sortedCandidates = eligiblePool
+    .map((floor, roundRobinIdx) => {
+      const norm = normalizeFloorToken(floor);
+      return {
+        floor,
+        cycleCount: cycleCountMap.get(norm) || 0,
+        globalLastTouchMs: globalLastTouchMap.get(norm) || 0,
+        officerLastTouchMs: officerLastTouchMap.get(norm) || 0,
+        roundRobinIdx,
+      };
+    })
     .sort((a, b) => {
-      if (a.lastInspectedAtMs !== b.lastInspectedAtMs) {
-        return a.lastInspectedAtMs - b.lastInspectedAtMs;
+      if (a.cycleCount !== b.cycleCount) {
+        return a.cycleCount - b.cycleCount;
       }
-      return a.orderIdx - b.orderIdx;
+      if (a.globalLastTouchMs !== b.globalLastTouchMs) {
+        return a.globalLastTouchMs - b.globalLastTouchMs;
+      }
+      if (a.officerLastTouchMs !== b.officerLastTouchMs) {
+        return a.officerLastTouchMs - b.officerLastTouchMs;
+      }
+      return a.roundRobinIdx - b.roundRobinIdx;
     });
 
   const best = sortedCandidates[0];
   return {
     floor: best.floor,
-    lastInspectedAtMs: best.lastInspectedAtMs,
+    lastInspectedAtMs: best.globalLastTouchMs,
   };
 }
 
@@ -663,6 +914,20 @@ export function buildShiftAutoDistributionPreview(params: {
     eligibleOfficers.push(officer);
   }
 
+  const cyclePool = buildFairFloorRotationCycle(floorPool);
+  const precedingShift = getImmediatelyPrecedingShift(date, params.shift);
+  const prevShiftAutoFloors = getAutoAssignedFloorsInShift(
+    params.tasks,
+    precedingShift.date,
+    precedingShift.shift
+  );
+  let runningLastAssignedFloor = resolveLastAutoAssignedFloor({
+    tasks: params.tasks,
+    reports: params.reports,
+    cyclePool,
+    config,
+  });
+
   // Distribute remaining unassigned floors evenly across present officers (1 per present officer per round)
   for (let round = 0; round < tasksPerOfficerTarget; round += 1) {
     eligibleOfficers.forEach((officer, idx) => {
@@ -677,16 +942,19 @@ export function buildShiftAutoDistributionPreview(params: {
 
       const pickedFloor = pickLeastRecentlyInspectedFloor({
         officer,
-        floorPool,
+        cyclePool,
+        monthKey,
         tasks: params.tasks,
         reports: params.reports,
         alreadyChosenInBatch: chosenFloorsInBatch,
-        officerIndex: idx + round,
+        prevShiftAutoFloors,
+        lastAssignedFloor: runningLastAssignedFloor,
       });
       if (!pickedFloor) {
         return;
       }
       chosenFloorsInBatch.add(normalizeFloorToken(pickedFloor.floor));
+      runningLastAssignedFloor = pickedFloor.floor;
 
       const template = pickLeastRecentlyAssignedTemplate(
         officer,

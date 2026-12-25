@@ -79,6 +79,17 @@ export function WhatsAppShareModal({
     };
   }, [report, lang]);
 
+  useEffect(() => {
+    if (!report) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [report, onClose]);
+
   if (!report) return null;
 
   const waUrl = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
@@ -183,15 +194,22 @@ export function WhatsAppShareModal({
   };
 
   return (
-    <div className="no-print fixed inset-0 z-50 bg-[#1B241D]/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl border border-[#D5DDD6] shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b-2 border-[#4ADE80] bg-[#3B443B] text-white">
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="no-print fixed inset-0 z-[100] bg-[#1B241D]/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+    >
+      <div className="bg-white rounded-2xl border border-[#D5DDD6] shadow-2xl flex flex-col w-full max-w-3xl max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b-2 border-[#4ADE80] bg-[#3B443B] text-white">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#4ADE80] flex items-center justify-center shrink-0">
               <MessageCircle className="w-5 h-5 text-[#1B241D]" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-base font-extrabold text-white truncate">
+              <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
                 {lang === 'ar'
                   ? `مشاركة التقرير عبر واتساب (${report.id})`
                   : `Professional WhatsApp Share (${report.id})`}
@@ -206,14 +224,14 @@ export function WhatsAppShareModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close modal"
-            className="p-2 rounded-xl text-[#DCE5DD] hover:text-white hover:bg-white/10 transition cursor-pointer shrink-0"
+            aria-label={lang === 'ar' ? 'إغلاق' : 'Close modal'}
+            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-[#DCE5DD] hover:text-white hover:bg-white/15 active:bg-white/20 transition cursor-pointer shrink-0 touch-manipulation"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-6 overflow-y-auto grid grid-cols-1 lg:grid-cols-2 gap-5 bg-[#F4F6F4]">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain [-webkit-overflow-scrolling:touch] p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5 bg-[#F4F6F4]">
           {/* Left/First column: Visual Report Card */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -409,6 +427,16 @@ export function WhatsAppShareModal({
               </a>
             </div>
           </div>
+        </div>
+
+        <div className="shrink-0 flex items-center justify-end px-4 sm:px-6 py-3 border-t border-[#D5DDD6] bg-white">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[40px] px-5 py-2 rounded-xl border border-[#CBD5CC] bg-[#F4F6F4] hover:bg-[#E6ECE7] text-[#242B25] text-xs sm:text-sm font-extrabold transition cursor-pointer touch-manipulation"
+          >
+            {lang === 'ar' ? 'إغلاق' : 'Close'}
+          </button>
         </div>
       </div>
     </div>

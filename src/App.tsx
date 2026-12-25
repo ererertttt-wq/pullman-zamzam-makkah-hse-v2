@@ -25,6 +25,7 @@ import { PrintMedicalCaseSheet } from './components/PrintMedicalCaseSheet';
 import { PrintReportSheet } from './components/PrintReportSheet';
 import { PrintShiftAttendanceSheet } from './components/PrintShiftAttendanceSheet';
 import { PrintShiftHandoverSheet } from './components/PrintShiftHandoverSheet';
+import type { QuickVacantRoomCheckPayload } from './components/QuickVacantRoomCheckModal';
 import { type NavRouteItem, Sidebar } from './components/Sidebar';
 import type { SuperAdminRecordTarget } from './components/SuperAdminRecordModals';
 import { TopBar } from './components/TopBar';
@@ -209,6 +210,7 @@ import {
   updateShiftHandoverInFirestore,
   updateSupervisorDailyReportInFirestore,
   updateTaskInFirestore,
+  patchFloorRoomMapChecksInFirestore,
   voidAdminMinuteInFirestore,
   voidReportInFirestore,
   voidSupervisorDailyReportInFirestore,
@@ -294,6 +296,10 @@ import {
   resolveSafetyManagerRecipientTokens,
 } from './utils/motivationalMessages';
 import { downloadReportAsHtml } from './utils/reportExport';
+import {
+  buildRoomMapSummaryNote,
+  getRoomNumbersForFloor,
+} from './utils/roomMapConfig';
 import {
   buildAutoArabicShiftSummary,
   computeWholeHourCheckout,
@@ -3969,6 +3975,9 @@ export default function App() {
       ...(payload.inspectionFrequency
         ? { inspectionFrequency: payload.inspectionFrequency }
         : {}),
+      ...(payload.roomMapCheckTask
+        ? { roomMapCheckTask: payload.roomMapCheckTask }
+        : {}),
       floor: floorDisplay,
       floors: payload.floors,
       locationZone: payload.locationZone,
@@ -4728,7 +4737,11 @@ export default function App() {
   const handleCompleteTask = async (
     taskId: string,
     completionNotes: string,
-    photos: string[]
+    photos: string[],
+    roomMapResults?: Record<
+      string,
+      { map: 'OK' | 'battery' | 'X'; phone: 'OK' | 'X' }
+    >
   ) => {
     if (!activeUser) return;
     const nowIso = new Date().toISOString();
@@ -4864,12 +4877,40 @@ export default function App() {
         ? Array.from(new Set([...(targetTask.photos || []), ...photos])).slice(0, 4)
         : targetTask.photos || [];
 
+    const allowedRoomKeysForTask = targetTask.roomMapCheckTask
+      ? targetTask.roomMapCheckTask.roomNumbers.length > 0
+        ? targetTask.roomMapCheckTask.roomNumbers
+        : getRoomNumbersForFloor(targetTask.roomMapCheckTask.floor)
+      : [];
+
+    const scopedRoomMapResults =
+      targetTask.roomMapCheckTask &&
+      roomMapResults &&
+      Object.keys(roomMapResults).length > 0
+        ? Object.fromEntries(
+            allowedRoomKeysForTask
+              .filter((rm) => Boolean(roomMapResults[rm]))
+              .map((rm) => [rm, roomMapResults[rm]])
+          )
+        : undefined;
+
     const updatedTask: HseTask = {
       ...targetTask,
       status: nextStatus,
       assigneeConfirmations: updatedConfirmations,
       completionNotes: aggregatedNotes,
       photos: mergedPhotos,
+      ...(targetTask.roomMapCheckTask && scopedRoomMapResults
+        ? {
+            roomMapCheckTask: {
+              ...targetTask.roomMapCheckTask,
+              completedResults: {
+                ...(targetTask.roomMapCheckTask.completedResults || {}),
+                ...scopedRoomMapResults,
+              },
+            },
+          }
+        : {}),
       ...(progress.allConfirmed && isSupervisorDirectClosure
         ? {
             supervisorNotes: `تم تنفيذ واعتماد وإغلاق المهمة مباشرة من المشرف: ${issuerNameAr} (رقم ${actorBadge}) — ${makkahNowLabel}.`,
@@ -4912,6 +4953,25 @@ export default function App() {
         : {}),
       updatedAt: nowIso,
     };
+
+    if (
+      targetTask.roomMapCheckTask &&
+      scopedRoomMapResults &&
+      Object.keys(scopedRoomMapResults).length > 0
+    ) {
+      void patchFloorRoomMapChecksInFirestore({
+        floor: targetTask.roomMapCheckTask.floor,
+        roomUpdates: scopedRoomMapResults,
+        actorId: actorBadge,
+        actorName: issuerNameAr,
+        taskId: targetTask.id,
+        checkedAtRiyadh: makkahNowLabel,
+        source: 'task',
+        supervisorConfirmStatus: isDirectApproved
+          ? 'confirmed'
+          : 'pending_supervisor',
+      });
+    }
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -4968,6 +5028,110 @@ export default function App() {
         'success'
       );
     }
+  };
+
+  const handleQuickVacantRoomCheck = async (
+    payload: QuickVacantRoomCheckPayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!activeUser) {
+      return { ok: false, error: 'يرجى تسجيل الدخول أولاً.' };
+    }
+    const cleanFloor = String(payload.floor || '').trim().toUpperCase();
+    const roomKeys = Object.keys(payload.roomUpdates || {}).filter(Boolean);
+    if (!cleanFloor || roomKeys.length === 0) {
+      return { ok: false, error: 'يرجى اختيار غرفة واحدة على الأقل.' };
+    }
+
+    const nowIso = new Date().toISOString();
+    const checkedAtRiyadh = formatMakkahTimestamp(nowIso, true);
+    const actorBadge = activeUser.loginId || activeUser.id;
+    const actorNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const cleanNote =
+      normalizeInput(payload.note || '') || 'غرفة شاغرة — تم الفحص';
+    const summaryLine = buildRoomMapSummaryNote(
+      cleanFloor,
+      roomKeys,
+      payload.roomUpdates
+    );
+
+    const writeRes = await trackCloudWrite(
+      patchFloorRoomMapChecksInFirestore({
+        floor: cleanFloor,
+        roomUpdates: payload.roomUpdates,
+        actorId: actorBadge,
+        actorName: actorNameAr,
+        note: cleanNote,
+        checkedAtRiyadh,
+        source: 'vacant_quick_check',
+        supervisorConfirmStatus: 'pending_supervisor',
+      })
+    );
+
+    if (!writeRes.ok && !writeRes.queuedOffline) {
+      const errMsg = (writeRes as { permissionDenied?: boolean }).permissionDenied
+        ? 'تعذر الحفظ: لا توجد صلاحية للكتابة في سجل فحص الغرف.'
+        : 'تعذر حفظ الفحص حالياً. يرجى المحاولة مرة أخرى.';
+      pushToast(errMsg, 'warning');
+      return { ok: false, error: errMsg };
+    }
+
+    // Routine notification to active shift Supervisor(s) ONLY — NO escalation to Safety Manager
+    const activeShift = detectActiveShift();
+    const supervisorRecipients = buildTargetedRecipientIds(
+      stateRef.current.users,
+      [
+        activeUser,
+        ...resolveActiveShiftSupervisors(
+          stateRef.current.users,
+          stateRef.current.shiftAttendances,
+          activeShift
+        ),
+      ]
+    );
+
+    const isP12Floor = cleanFloor === 'P12';
+    const roomsJoinedAr = isP12Floor
+      ? roomKeys.map((k) => `نقطة خريطة ${k}`).join('، ')
+      : roomKeys.join('، ');
+    const quickNotif: HseNotification = {
+      id: `NTF-${Date.now()}-VRM-${Math.random().toString(36).slice(2, 5)}`,
+      targetRole: 'supervisor',
+      recipientIds: supervisorRecipients,
+      isGlobalEmergency: false,
+      targetRoute: 'floors',
+      titleAr: isP12Floor
+        ? `فحص سريع لنقاط خريطة الهروب — طابق ${cleanFloor} (${roomKeys.length} نقطة)`
+        : `فحص غرفة شاغرة سريع — طابق ${cleanFloor} (${roomKeys.length})`,
+      titleEn: isP12Floor
+        ? `Quick Escape Map Point Check — Floor ${cleanFloor} (${roomKeys.length})`
+        : `Quick Vacant Room Check — Floor ${cleanFloor} (${roomKeys.length})`,
+      bodyAr: `أكمل ${actorNameAr} (رقم ${actorBadge}) ${isP12Floor ? 'فحص سريع لنقاط خريطة الهروب' : 'فحص غرفة شاغرة'} في طابق ${cleanFloor} (${roomsJoinedAr}) — ${summaryLine}${cleanNote ? ` · ملاحظة: ${cleanNote}` : ''} · التوقيت: ${checkedAtRiyadh}.`,
+      bodyEn: `${actorNameAr} (#${actorBadge}) submitted a quick ${isP12Floor ? 'map point' : 'vacant room'} check on Floor ${cleanFloor} (${roomKeys.join(', ')}) at ${checkedAtRiyadh}.`,
+      read: false,
+      createdAt: nowIso,
+    };
+
+    const nextState = updateLocalState((prev) => ({
+      ...prev,
+      notifications: [quickNotif, ...prev.notifications],
+    }));
+
+    if (writeRes.ok && !writeRes.queuedOffline) {
+      void trackCloudWrite(
+        saveNotificationsToFirestore([quickNotif], nextState, activeUser.id),
+        false
+      );
+    }
+
+    pushToast(
+      state.lang === 'ar'
+        ? `تم تسجيل ${isP12Floor ? 'فحص نقاط خريطة الهروب' : 'فحص الغرفة الشاغرة'} بنجاح وإشعار المشرف — طابق ${cleanFloor} (${roomsJoinedAr}).`
+        : `${isP12Floor ? 'Map point' : 'Vacant room'} check saved & Supervisor notified — Floor ${cleanFloor} (${roomKeys.join(', ')}).`,
+      'success'
+    );
+
+    return { ok: true };
   };
 
   const handleConfirmReport = (
@@ -11549,6 +11713,7 @@ export default function App() {
                   onCompleteTask={handleCompleteTask}
                   onApproveTask={handleConfirmTask}
                   onReturnTask={handleReturnTask}
+                  onQuickVacantRoomCheck={handleQuickVacantRoomCheck}
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
                   onToast={(msg, variant) => pushToast(msg, variant)}
                   canManageRecords={canManageAllRecords}
@@ -11682,6 +11847,7 @@ export default function App() {
                   shiftAttendances={state.shiftAttendances || []}
                   medicalCases={state.medicalCases || []}
                   reports={state.reports}
+                  tasks={state.tasks}
                   onCreateHandover={handleCreateShiftHandover}
                   onConfirmHandover={handleConfirmShiftHandover}
                   onPrintHandover={handlePrintShiftHandover}
@@ -11883,6 +12049,8 @@ export default function App() {
                     setActiveRoute('tasks');
                   }}
                   onInspectReport={(id) => setInspectedReportId(id)}
+                  onCreateTask={handleCreateTask}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
                 />
               )}
 

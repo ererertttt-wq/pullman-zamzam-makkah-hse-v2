@@ -7,6 +7,7 @@ import {
   Layers,
   LayoutGrid,
   ListPlus,
+  Map as MapIcon,
   MapPin,
   Search,
   ShieldAlert,
@@ -16,7 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { EscapeMapTabPanel } from '../components/EscapeMapTabPanel';
 import { StatusIndicator } from '../components/StatusIndicator';
+import type { TaskUpsertPayload } from './TasksView';
 import { INSPECTION_TEMPLATES } from '../constants';
 import { localizeZoneLabel } from '../i18n';
 import { isTaskAssignedToUser } from '../storage';
@@ -41,6 +44,8 @@ interface FloorsDirectoryViewProps {
   onStartInspectionOnFloor: (floor: string, zone?: string) => void;
   onAssignDirectiveOnFloor: (floor: string) => void;
   onInspectReport: (reportId: string) => void;
+  onCreateTask?: (payload: TaskUpsertPayload) => void | Promise<void>;
+  onToast?: (msg: string, variant: 'success' | 'info' | 'warning') => void;
 }
 
 type FloorFilterCategory =
@@ -52,7 +57,7 @@ type FloorFilterCategory =
   | 'guest'
   | 'active';
 
-type ViewMode = 'grid' | 'roster';
+type ViewMode = 'grid' | 'roster' | 'escape_map';
 
 export function FloorsDirectoryView({
   lang,
@@ -65,6 +70,8 @@ export function FloorsDirectoryView({
   onStartInspectionOnFloor,
   onAssignDirectiveOnFloor,
   onInspectReport,
+  onCreateTask,
+  onToast,
 }: FloorsDirectoryViewProps) {
   const [filterCategory, setFilterCategory] =
     useState<FloorFilterCategory>('all');
@@ -78,6 +85,8 @@ export function FloorsDirectoryView({
     hasSupervisorRole(currentUser) ||
     isSupervisorTier(userRole);
   const canAssignFromFloor = isManagementOrSupervisor;
+  const effectiveViewMode: ViewMode =
+    viewMode === 'escape_map' && !isManagementOrSupervisor ? 'grid' : viewMode;
 
   const taskMatchesFloor = (task: HseTask, fl: string) => {
     if (task.floors && task.floors.length > 0) {
@@ -420,12 +429,38 @@ export function FloorsDirectoryView({
                 <TableIcon className="w-3.5 h-3.5" />
                 <span>{lang === 'ar' ? 'جدول المهام' : 'Roster Table'}</span>
               </button>
+              {isManagementOrSupervisor && (
+                <button
+                  type="button"
+                  onClick={() => setViewMode('escape_map')}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                    viewMode === 'escape_map'
+                      ? 'bg-[#4ADE80] text-[#1A241A]'
+                      : 'text-[#DCE5DD] hover:text-white hover:bg-white/10'
+                  }`}
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'خريطة الهروب' : 'Escape Map'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
       </div>
 
+      {/* VIEW 3: ESCAPE MAP & ROOM PHONE CHECKS (Supervisors & Safety Manager ONLY) */}
+      {isManagementOrSupervisor && viewMode === 'escape_map' && (
+        <EscapeMapTabPanel
+          lang={lang}
+          currentUser={currentUser}
+          users={users}
+          onCreateTask={onCreateTask}
+          onToast={onToast}
+        />
+      )}
+
       {/* Coverage KPI Strip & Filters Card */}
+      {!(isManagementOrSupervisor && viewMode === 'escape_map') && (
       <div className="bg-white rounded-2xl p-5 sm:p-6 border border-[#D8DFD8] space-y-5">
         {/* Coverage Progress Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -580,9 +615,10 @@ export function FloorsDirectoryView({
           </div>
         </div>
       </div>
+      )}
 
       {/* VIEW 1: INTERACTIVE FLOOR GRID */}
-      {viewMode === 'grid' && (
+      {effectiveViewMode === 'grid' && (
         <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-extrabold text-slate-700">
@@ -732,7 +768,7 @@ export function FloorsDirectoryView({
       )}
 
       {/* VIEW 2: OPERATIONAL SCHEDULE & ROSTER TABLE */}
-      {viewMode === 'roster' && (
+      {effectiveViewMode === 'roster' && (
         <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-4 shadow-xs">
           <div className="flex items-center justify-between">
             <div>

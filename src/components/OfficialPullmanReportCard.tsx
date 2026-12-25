@@ -632,6 +632,19 @@ export function buildShiftHandoverOfficialCard(
     },
   ];
 
+  const ongoingWorkText = (
+    rec.hotelOngoingWorkSummary ||
+    rec.p11OngoingSummary ||
+    ''
+  ).trim();
+  if (ongoingWorkText && !(rec.generalNotes || '').includes(ongoingWorkText)) {
+    summaryRows.push({
+      labelAr: 'ملخص الأعمال الجارية وأعمال الصيانة المفتوحة بالفندق',
+      labelEn: 'Hotel Ongoing Work & Open Maintenance',
+      value: cleanMessageBody(ongoingWorkText),
+    });
+  }
+
   if (rec.otherEquipmentNotes?.trim()) {
     summaryRows.push({
       labelAr: 'عهدة وأجهزة إضافية',
@@ -677,9 +690,18 @@ export function buildShiftHandoverOfficialCard(
         value: `${rec.presentStaffCount ?? 0} موظف`,
       },
       {
-        labelAr: 'الجولات التفتيشية',
-        labelEn: 'Inspections',
-        value: `${rec.completedInspectionsCount ?? 0} جولة`,
+        labelAr:
+          typeof rec.netShiftTasksCount === 'number'
+            ? 'صافي مهام الشفت'
+            : 'الجولات التفتيشية',
+        labelEn:
+          typeof rec.netShiftTasksCount === 'number'
+            ? 'Net Shift Tasks'
+            : 'Inspections',
+        value:
+          typeof rec.netShiftTasksCount === 'number'
+            ? `${rec.netShiftTasksCount} مهمة / جولة`
+            : `${rec.completedInspectionsCount ?? 0} جولة`,
       },
       {
         labelAr: 'الحالات الإسعافية',

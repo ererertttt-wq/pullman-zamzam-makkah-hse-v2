@@ -1,6 +1,9 @@
 import type {
+  FloorRoomMapDoc,
   HseReport,
+  HseTask,
   MedicalCase,
+  RoomMapEntry,
   ShiftAttendanceRecord as AppShiftAttendanceRecord,
   ShiftType,
   UserAccount,
@@ -11,7 +14,11 @@ import {
   isOnDutyAttendanceEntry,
   resolveCanonicalAttendanceStatus,
 } from './attendanceHelpers';
-import { getMakkahDateParts } from './makkahTime';
+import {
+  detectActiveShift,
+  getMakkahDateParts,
+  getOperationalShiftDate,
+} from './makkahTime';
 import {
   getHospitalLabel,
   getMedicalActionLabel,
@@ -71,6 +78,20 @@ export interface InspectionRecord {
   createdByName: string;
 }
 
+export interface EvacuationMapCheckTaskEntry {
+  id: string;
+  floor: string;
+  operationalDate: string;
+  shiftType: ShiftType;
+  checkedAt: string;
+  checkedRoomsCount: number;
+  compliantRoomsCount: number;
+  issueRoomsCount: number;
+  roomNumbers: string[];
+  checkedById?: string;
+  checkedByName?: string;
+}
+
 export interface ShiftHandoverStats {
   presentStaffCount: number;
   autoPresentStaffCount: number;
@@ -79,6 +100,11 @@ export interface ShiftHandoverStats {
   medicalCasesCount: number;
   medicalCasesSummaryText: string;
   completedInspectionsCount: number;
+  completedReportsCount: number;
+  completedTasksCount: number;
+  completedMapChecksCount: number;
+  completedMapRoomsCount: number;
+  netShiftTasksCount: number;
   compliantChecklistItemsCount: number;
   totalInspectedChecklistItemsCount: number;
   shiftComplianceRate: number; // نسبة إنجاز الشفت للامتثال %
@@ -87,6 +113,9 @@ export interface ShiftHandoverStats {
   followUpNotesCount: number;
   followUpNotesLines: string[];
   followUpNotesText: string;
+  ongoingWorkCount: number;
+  ongoingWorkLines: string[];
+  ongoingWorkSummaryText: string;
 }
 
 interface ShiftWindowBounds {
@@ -189,6 +218,202 @@ function isIsoTimestampInShiftWindow(
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return false;
   return ms >= bounds.startUtcMs && ms < bounds.endUtcMs;
+}
+
+/**
+ * Resolves the canonical `(operationalDate, shiftType)` strictly from an ISO timestamp
+ * in Makkah (`Asia/Riyadh`) time — never tied to individual officers.
+ */
+export function resolveShiftWindowFromTimestamp(
+  iso?: string | null
+): { operationalDate: string; shiftType: ShiftType } | null {
+  if (!iso) return null;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return {
+    operationalDate: getOperationalShiftDate(parsed),
+    shiftType: detectActiveShift(parsed),
+  };
+}
+
+function resolveRoomMapEntryTimestampIso(
+  entry: RoomMapEntry,
+  fallbackIso?: string
+): string | null {
+  if (entry.checkedAt && Number.isFinite(Date.parse(entry.checkedAt))) {
+    return entry.checkedAt;
+  }
+  if (entry.checkedAtRiyadh) {
+    const match = /^(\d{4}-\d{2}-\d{2})\s+(\d{1,2}):(\d{2})/.exec(
+      entry.checkedAtRiyadh.trim()
+    );
+    if (match) {
+      const utcMs = makkahDateTimeToUtcMs(
+        match[1],
+        Number.parseInt(match[2], 10),
+        Number.parseInt(match[3], 10)
+      );
+      if (utcMs !== null) {
+        return new Date(utcMs).toISOString();
+      }
+    }
+  }
+  if (fallbackIso && Number.isFinite(Date.parse(fallbackIso))) {
+    return fallbackIso;
+  }
+  return null;
+}
+
+/**
+ * Extracts standalone completed floor evacuation map checks (`room_map_checks`)
+ * as valid completed task entries grouped by `(floor, operationalDate, shiftType)`.
+ * Room entries already tied to an existing `HseTask` (`entry.taskId`) are skipped
+ * so task-linked checks are never double-counted.
+ */
+export function extractEvacuationMapCheckTasks(
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null,
+  existingTasks: HseTask[] = []
+): EvacuationMapCheckTaskEntry[] {
+  if (!roomMapChecks) return [];
+  const existingTaskIds = new Set(
+    existingTasks
+      .filter((tk) => tk.status !== 'cancelled')
+      .map((tk) => String(tk.id || '').trim())
+      .filter(Boolean)
+  );
+
+  const grouped = new Map<string, EvacuationMapCheckTaskEntry>();
+
+  for (const [docKey, docVal] of Object.entries(roomMapChecks)) {
+    if (!docVal || !docVal.rooms) continue;
+    const floor = String(docVal.floor || docKey || '').trim().toUpperCase();
+    if (!floor) continue;
+
+    for (const [roomNo, entry] of Object.entries(docVal.rooms)) {
+      if (!entry || !entry.map || !entry.phone) continue;
+      if (entry.taskId && existingTaskIds.has(entry.taskId.trim())) {
+        continue;
+      }
+      const tsIso = resolveRoomMapEntryTimestampIso(entry, docVal.updatedAt);
+      if (!tsIso) continue;
+      const win = resolveShiftWindowFromTimestamp(tsIso);
+      if (!win) continue;
+
+      const batchKey = `${floor}__${win.operationalDate}__${win.shiftType}`;
+      const isRoomCompliant = entry.map === 'OK' && entry.phone === 'OK';
+      const existing = grouped.get(batchKey);
+      if (!existing) {
+        grouped.set(batchKey, {
+          id: `MAP-${floor}-${win.operationalDate}-${win.shiftType}`,
+          floor,
+          operationalDate: win.operationalDate,
+          shiftType: win.shiftType,
+          checkedAt: tsIso,
+          checkedRoomsCount: 1,
+          compliantRoomsCount: isRoomCompliant ? 1 : 0,
+          issueRoomsCount: isRoomCompliant ? 0 : 1,
+          roomNumbers: [roomNo],
+          checkedById: entry.checkedById || docVal.updatedById,
+          checkedByName: entry.checkedByName || docVal.updatedByName,
+        });
+      } else {
+        existing.checkedRoomsCount += 1;
+        if (isRoomCompliant) {
+          existing.compliantRoomsCount += 1;
+        } else {
+          existing.issueRoomsCount += 1;
+        }
+        if (!existing.roomNumbers.includes(roomNo)) {
+          existing.roomNumbers.push(roomNo);
+        }
+        if (tsIso > existing.checkedAt) {
+          existing.checkedAt = tsIso;
+          if (entry.checkedById) existing.checkedById = entry.checkedById;
+          if (entry.checkedByName) existing.checkedByName = entry.checkedByName;
+        }
+      }
+    }
+  }
+
+  return Array.from(grouped.values()).sort((a, b) =>
+    a.checkedAt.localeCompare(b.checkedAt)
+  );
+}
+
+/**
+ * Extracts standalone completed floor evacuation map checks strictly inside
+ * a specific shift window `(dateIso, shiftType)` for Shift Handover stats.
+ */
+export function extractEvacuationMapCheckTasksForShiftWindow(
+  roomMapChecks: Record<string, FloorRoomMapDoc> | null | undefined,
+  dateIso: string,
+  shiftType: ShiftType,
+  existingTasks: HseTask[] = []
+): EvacuationMapCheckTaskEntry[] {
+  if (!roomMapChecks) return [];
+  const bounds = getMakkahShiftWindowBounds(dateIso, shiftType);
+  if (!bounds) return [];
+
+  const existingTaskIds = new Set(
+    existingTasks
+      .filter((tk) => tk.status !== 'cancelled')
+      .map((tk) => String(tk.id || '').trim())
+      .filter(Boolean)
+  );
+
+  const groupedByFloor = new Map<string, EvacuationMapCheckTaskEntry>();
+
+  for (const [docKey, docVal] of Object.entries(roomMapChecks)) {
+    if (!docVal || !docVal.rooms) continue;
+    const floor = String(docVal.floor || docKey || '').trim().toUpperCase();
+    if (!floor) continue;
+
+    for (const [roomNo, entry] of Object.entries(docVal.rooms)) {
+      if (!entry || !entry.map || !entry.phone) continue;
+      if (entry.taskId && existingTaskIds.has(entry.taskId.trim())) {
+        continue;
+      }
+      const tsIso = resolveRoomMapEntryTimestampIso(entry, docVal.updatedAt);
+      if (!tsIso || !isIsoTimestampInShiftWindow(tsIso, bounds)) continue;
+
+      const isRoomCompliant = entry.map === 'OK' && entry.phone === 'OK';
+      const existing = groupedByFloor.get(floor);
+      if (!existing) {
+        groupedByFloor.set(floor, {
+          id: `MAP-${floor}-${bounds.operationalDate}-${shiftType}`,
+          floor,
+          operationalDate: bounds.operationalDate,
+          shiftType,
+          checkedAt: tsIso,
+          checkedRoomsCount: 1,
+          compliantRoomsCount: isRoomCompliant ? 1 : 0,
+          issueRoomsCount: isRoomCompliant ? 0 : 1,
+          roomNumbers: [roomNo],
+          checkedById: entry.checkedById || docVal.updatedById,
+          checkedByName: entry.checkedByName || docVal.updatedByName,
+        });
+      } else {
+        existing.checkedRoomsCount += 1;
+        if (isRoomCompliant) {
+          existing.compliantRoomsCount += 1;
+        } else {
+          existing.issueRoomsCount += 1;
+        }
+        if (!existing.roomNumbers.includes(roomNo)) {
+          existing.roomNumbers.push(roomNo);
+        }
+        if (tsIso > existing.checkedAt) {
+          existing.checkedAt = tsIso;
+          if (entry.checkedById) existing.checkedById = entry.checkedById;
+          if (entry.checkedByName) existing.checkedByName = entry.checkedByName;
+        }
+      }
+    }
+  }
+
+  return Array.from(groupedByFloor.values()).sort((a, b) =>
+    a.floor.localeCompare(b.floor, undefined, { numeric: true })
+  );
 }
 
 /**
@@ -300,6 +525,7 @@ export function extractInspectionChecklistCounts(
 }
 
 // الدالة الرئيسية لحساب إحصائيات الشفت تلقائياً أثناء إعداد تقرير تسليم العهدة
+// تُحتسب الإحصائيات ونسبة الامتثال بدقة وفق النطاق الزمني للوردية (operationalDate, shiftType) فقط — دون ربطها بأفراد محددين.
 export function calculateShiftHandoverStats(params: {
   date: string;
   shiftType: 'morning' | 'evening' | 'night';
@@ -307,6 +533,10 @@ export function calculateShiftHandoverStats(params: {
   medicalCases: MedicalCaseRecord[];
   inspections: InspectionRecord[];
   assignedShiftByEmployeeId?: Record<string, ShiftType>;
+  additionalReportsCount?: number;
+  shiftTasksTotalCount?: number;
+  shiftTasksCompletedCount?: number;
+  completedMapChecks?: EvacuationMapCheckTaskEntry[];
   now?: Date;
 }): ShiftHandoverStats {
   const {
@@ -315,7 +545,10 @@ export function calculateShiftHandoverStats(params: {
     attendanceRecords,
     medicalCases,
     inspections,
-    assignedShiftByEmployeeId = {},
+    additionalReportsCount = 0,
+    shiftTasksTotalCount = 0,
+    shiftTasksCompletedCount = 0,
+    completedMapChecks = [],
     now = new Date(),
   } = params;
 
@@ -333,15 +566,23 @@ export function calculateShiftHandoverStats(params: {
       medicalCasesCount: 0,
       medicalCasesSummaryText: 'لا توجد حالات إسعافية مسجلة خلال هذه الوردية.',
       completedInspectionsCount: 0,
+      completedReportsCount: 0,
+      completedTasksCount: 0,
+      completedMapChecksCount: 0,
+      completedMapRoomsCount: 0,
+      netShiftTasksCount: 0,
       compliantChecklistItemsCount: 0,
       totalInspectedChecklistItemsCount: 0,
       shiftComplianceRate: 0,
       isFutureShift: true,
       handledEventsSummaryText:
-        'إحصائية الشفت التلقائية (0 موظف حاضر): لم تبدأ الوردية بعد — تم إنجاز (0) جولة تفتيشية ميدانية بنسبة إنجاز وامتثال للشفت (0%).',
+        'إحصائية الشفت التلقائية (0 موظف حاضر): لم تبدأ الوردية بعد — صافي مهام الوردية (0) بنسبة إنجاز وامتثال للشفت (0%).',
       followUpNotesCount: 0,
       followUpNotesLines: [],
       followUpNotesText: '',
+      ongoingWorkCount: 0,
+      ongoingWorkLines: [],
+      ongoingWorkSummaryText: '',
     };
   }
 
@@ -401,66 +642,11 @@ export function calculateShiftHandoverStats(params: {
     })
   ).length;
   const presentStaffIds = presentEntries.map((e) => e.employeeId);
-  const presentStaffSet = new Set<string>();
-  for (const entry of presentEntries) {
-    const rawId = normStaffToken(entry.employeeId);
-    if (rawId) presentStaffSet.add(rawId);
-    if (entry.employeeId) presentStaffSet.add(entry.employeeId);
-  }
 
-  // Collect staff strictly belonging to OTHER shifts (either on-duty in another shift today
-  // or assigned to another primary shift and NOT marked on-duty in this shift)
-  const otherShiftOnlyStaff = new Set<string>();
-  for (const rec of attendanceRecords) {
-    if (rec.date !== date || rec.shiftType === shiftType) continue;
-    for (const ent of rec.entries || []) {
-      const tok = normStaffToken(ent.employeeId);
-      if (
-        isOnDutyAttendanceEntry({
-          status: ent.status,
-          verificationMethod: ent.verificationMethod,
-        }) &&
-        tok &&
-        !presentStaffSet.has(tok)
-      ) {
-        otherShiftOnlyStaff.add(tok);
-        otherShiftOnlyStaff.add(ent.employeeId);
-      }
-    }
-  }
-  for (const [empId, assignedShift] of Object.entries(assignedShiftByEmployeeId)) {
-    const tok = normStaffToken(empId);
-    if (
-      assignedShift &&
-      assignedShift !== shiftType &&
-      tok &&
-      !presentStaffSet.has(tok)
-    ) {
-      otherShiftOnlyStaff.add(tok);
-      otherShiftOnlyStaff.add(empId);
-    }
-  }
-
-  // Extended window (±90 min) for present shift staff working 10-hour / 22:00-07:00 shifts crossing midnight
-  const extendedBounds: ShiftWindowBounds = {
-    ...bounds,
-    startUtcMs: bounds.startUtcMs - 90 * 60 * 1000,
-    endUtcMs: bounds.endUtcMs + 90 * 60 * 1000,
-  };
-
-  // 2. حصر الحالات الإسعافية وفق كشف الموظفين المتواجدين في الوردية + النطاق الزمني الدقيق للوردية (Asia/Riyadh)
-  const shiftMedicalCases = medicalCases.filter((mc) => {
-    const inExactWindow = isMedicalCaseInShiftWindow(mc, shiftType, bounds);
-    const handlerTok = normStaffToken(mc.handledById);
-    if (handlerTok && presentStaffSet.has(handlerTok)) {
-      if (inExactWindow) return true;
-      return isIsoTimestampInShiftWindow(mc.createdAt, extendedBounds);
-    }
-    if (handlerTok && otherShiftOnlyStaff.has(handlerTok)) {
-      return false;
-    }
-    return inExactWindow;
-  });
+  // 2. حصر الحالات الإسعافية وفق النطاق الزمني الدقيق للوردية (operationalDate, shiftType) فقط — دون ربطها بأفراد محددين
+  const shiftMedicalCases = medicalCases.filter((mc) =>
+    isMedicalCaseInShiftWindow(mc, shiftType, bounds)
+  );
 
   const medicalCasesCount = shiftMedicalCases.length;
   const medicalCasesSummaryText =
@@ -473,24 +659,29 @@ export function calculateShiftHandoverStats(params: {
           )
           .join(' | ');
 
-  // 3. حصر الجولات التفتيشية المنفذة وفق كشف الموظفين المتواجدين في الوردية + النطاق الزمني للوردية (Asia/Riyadh)
-  const shiftInspections = inspections.filter((insp) => {
-    const inExactWindow = isInspectionInShiftWindow(insp, bounds);
-    const creatorTok = normStaffToken(insp.createdById);
-    if (creatorTok && presentStaffSet.has(creatorTok)) {
-      if (inExactWindow) return true;
-      return isInspectionInShiftWindow(insp, extendedBounds);
-    }
-    if (creatorTok && otherShiftOnlyStaff.has(creatorTok)) {
-      return false;
-    }
-    return inExactWindow;
-  });
+  // 3. حصر الجولات التفتيشية المنفذة وفق النطاق الزمني الدقيق للوردية (operationalDate, shiftType) فقط
+  const shiftInspections = inspections.filter((insp) =>
+    isInspectionInShiftWindow(insp, bounds)
+  );
 
   const completedInspectionsCount = shiftInspections.length;
+  const completedReportsCount = Math.max(0, additionalReportsCount);
+  const completedTasksCount = Math.max(0, shiftTasksCompletedCount);
+  const completedMapChecksCount = completedMapChecks.length;
+  const completedMapRoomsCount = completedMapChecks.reduce(
+    (acc, item) => acc + item.checkedRoomsCount,
+    0
+  );
 
-  // 4. حساب نسبة امتثال وإنجاز الشفت الفعلية = (إجمالي البنود المطابقة ÷ إجمالي البنود المفحوصة في هذه الوردية)
-  // ولا يُفترض أبداً 95% أو 100% عند عدم وجود جولات في الشفت
+  // صافي مهام وإنجازات الشفت = كل جولة تفتيشية + بلاغ ميداني + مهمة ميدانية + فحص خريطة هروب/تلفون خلال نافذة الوردية
+  const netShiftTasksCount =
+    completedInspectionsCount +
+    completedReportsCount +
+    completedTasksCount +
+    completedMapChecksCount;
+
+  // 4. حساب نسبة امتثال وإنجاز الشفت الفعلية عبر كافة أنشطة نافذة الوردية (جولات، بلاغات، مهام، وفحوصات خرائط الهروب)
+  // ولا يُفترض أبداً 95% أو 100% عند عدم وجود أنشطة في الشفت
   let compliantChecklistItemsCount = 0;
   let totalInspectedChecklistItemsCount = 0;
 
@@ -513,8 +704,33 @@ export function calculateShiftHandoverStats(params: {
     }
   }
 
+  // إضافة البلاغات الميدانية المنفذة خلال الشفت
+  if (completedReportsCount > 0) {
+    compliantChecklistItemsCount += completedReportsCount;
+    totalInspectedChecklistItemsCount += completedReportsCount;
+  }
+
+  // إضافة المهام الميدانية الخاصة بالوردية
+  const safeTasksTotal = Math.max(shiftTasksTotalCount, completedTasksCount);
+  if (safeTasksTotal > 0) {
+    compliantChecklistItemsCount += completedTasksCount;
+    totalInspectedChecklistItemsCount += safeTasksTotal;
+  }
+
+  // إضافة فحوصات خرائط الهروب والهواتف المنفذة خلال الوردية
+  for (const mapCheck of completedMapChecks) {
+    if (mapCheck.checkedRoomsCount > 0) {
+      compliantChecklistItemsCount += mapCheck.compliantRoomsCount;
+      totalInspectedChecklistItemsCount += mapCheck.checkedRoomsCount;
+    } else {
+      compliantChecklistItemsCount += 1;
+      totalInspectedChecklistItemsCount += 1;
+    }
+  }
+
   const shiftComplianceRate =
-    completedInspectionsCount === 0 || totalInspectedChecklistItemsCount === 0
+    (netShiftTasksCount === 0 && safeTasksTotal === 0) ||
+    totalInspectedChecklistItemsCount === 0
       ? 0
       : Math.round(
           (compliantChecklistItemsCount / totalInspectedChecklistItemsCount) *
@@ -525,9 +741,24 @@ export function calculateShiftHandoverStats(params: {
     presentEntries.length > 0
       ? ` — آلي: ${autoPresentStaffCount} | يدوي: ${manualPresentStaffCount}`
       : '';
+  const activityParts: string[] = [
+    `جولات تفتيشية (${completedInspectionsCount})`,
+  ];
+  if (completedReportsCount > 0) {
+    activityParts.push(`بلاغات ميدانية (${completedReportsCount})`);
+  }
+  if (completedTasksCount > 0) {
+    activityParts.push(`مهام ميدانية (${completedTasksCount})`);
+  }
+  if (completedMapChecksCount > 0) {
+    activityParts.push(
+      `فحص خرائط الهروب (${completedMapChecksCount} طابق / ${completedMapRoomsCount} غرفة)`
+    );
+  }
+
   const handledEventsSummaryText =
     `إحصائية الشفت التلقائية (${presentEntries.length} موظف حاضر${breakdownNote}): ` +
-    `تم إنجاز (${completedInspectionsCount}) جولة تفتيشية ميدانية بنسبة إنجاز وامتثال للشفت (${shiftComplianceRate}%).`;
+    `صافي مهام الوردية المنجزة (${netShiftTasksCount}) — ${activityParts.join('، ')} — بنسبة إنجاز وامتثال للشفت (${shiftComplianceRate}%).`;
 
   return {
     presentStaffCount: presentEntries.length,
@@ -537,6 +768,11 @@ export function calculateShiftHandoverStats(params: {
     medicalCasesCount,
     medicalCasesSummaryText,
     completedInspectionsCount,
+    completedReportsCount,
+    completedTasksCount,
+    completedMapChecksCount,
+    completedMapRoomsCount,
+    netShiftTasksCount,
     compliantChecklistItemsCount,
     totalInspectedChecklistItemsCount,
     shiftComplianceRate,
@@ -545,8 +781,17 @@ export function calculateShiftHandoverStats(params: {
     followUpNotesCount: 0,
     followUpNotesLines: [],
     followUpNotesText: '',
+    ongoingWorkCount: 0,
+    ongoingWorkLines: [],
+    ongoingWorkSummaryText: '',
   };
 }
+
+export const AUTO_HOTEL_ONGOING_HEADER =
+  'ملخص الأعمال الجارية وأعمال الصيانة المفتوحة بالفندق (لاستمرارية الوردية):';
+
+const LEGACY_P11_ONGOING_HEADER =
+  'ملخص الأعمال الجارية في منطقة P11 (لاستمرارية الوردية):';
 
 export const AUTO_FOLLOWUP_NOTES_HEADER =
   'متابعات الصيانة والملاحظات المفتوحة خلال الوردية:';
@@ -743,15 +988,178 @@ function isMaintenanceOrOpenFollowUpReport(report: HseReport): boolean {
   return actionStatusStr !== 'resolved';
 }
 
+function isOngoingHotelWorkReport(report: HseReport): boolean {
+  if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
+  const statusStr = String(report.status || '').trim().toLowerCase();
+  const actionStatusStr = String(report.actionStatus || '').trim().toLowerCase();
+  if (statusStr === 'closed' || actionStatusStr === 'resolved') return false;
+
+  if (
+    actionStatusStr === 'open' ||
+    actionStatusStr === 'in_progress' ||
+    actionStatusStr === 'repair' ||
+    actionStatusStr === 'follow_up'
+  ) {
+    return true;
+  }
+
+  if (isMaintenanceOrOpenFollowUpReport(report)) {
+    return true;
+  }
+
+  if (
+    statusStr === 'open' ||
+    statusStr === 'returned' ||
+    statusStr === 'pending_supervisor' ||
+    statusStr === 'pending_manager'
+  ) {
+    return true;
+  }
+
+  // Approved routine inspections count as ongoing ONLY if they contain non-compliant checklist items
+  if (report.category === 'inspection') {
+    const counts = extractInspectionChecklistCounts(report);
+    return counts.total > counts.compliant;
+  }
+
+  return false;
+}
+
+function resolveArabicTaskStatusForHandover(status: HseTask['status']): string {
+  switch (status) {
+    case 'open':
+      return 'جارية / مفتوحة';
+    case 'returned':
+      return 'معادة للاستكمال';
+    case 'pending_supervisor':
+    case 'completed_by_staff':
+      return 'بانتظار اعتماد المشرف';
+    case 'approved_by_supervisor':
+    case 'approved':
+      return 'منجزة ومعتمدة';
+    default:
+      return 'قيد المتابعة';
+  }
+}
+
+function formatShortFloorTag(floor?: string, floors?: string[]): string {
+  if (floor && floor.trim()) return floor.trim().toUpperCase();
+  if (Array.isArray(floors) && floors.length > 0) {
+    const clean = floors
+      .map((f) => String(f || '').trim().toUpperCase())
+      .filter(Boolean);
+    if (clean.length > 0) return clean.slice(0, 3).join('، ');
+  }
+  return 'الفندق';
+}
+
+/**
+ * Builds a concise Arabic continuity summary of all ongoing work and open maintenance
+ * across the ENTIRE hotel (open/in-progress maintenance & reports, open tasks, and
+ * unresolved evacuation map/phone defects across all floors).
+ */
+export function buildHotelOngoingWorkSummary(params: {
+  reports: HseReport[];
+  tasks?: HseTask[];
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null;
+  isFutureShift: boolean;
+}): {
+  count: number;
+  lines: string[];
+  text: string;
+  includedReportIds: Set<string>;
+} {
+  const { reports, tasks = [], roomMapChecks, isFutureShift } = params;
+  if (isFutureShift) {
+    return { count: 0, lines: [], text: '', includedReportIds: new Set() };
+  }
+
+  const lines: string[] = [];
+  const includedReportIds = new Set<string>();
+
+  const ongoingReports = (reports || [])
+    .filter((r) => isOngoingHotelWorkReport(r))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  for (const r of ongoingReports) {
+    includedReportIds.add(r.id);
+    const obsSummary = resolveArabicObservationSummary(r);
+    const location = resolveArabicLocation(r)
+      .replace(/^الموقع\s*[:：]\s*/, '')
+      .trim();
+    const party = resolveArabicResponsibleParty(r);
+    const action = resolveArabicActionTaken(r);
+    lines.push(
+      `• ${obsSummary} — الموقع: ${location} — الجهة: ${party} (${action})`
+    );
+  }
+
+  const ongoingTasks = (tasks || [])
+    .filter(
+      (tk) =>
+        tk.status !== 'cancelled' &&
+        tk.status !== 'approved' &&
+        tk.status !== 'approved_by_supervisor'
+    )
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  for (const tk of ongoingTasks) {
+    const floorTag = formatShortFloorTag(tk.floor, tk.floors);
+    const areaNote = tk.area ? ` — ${tk.area}` : '';
+    const statusLabel = resolveArabicTaskStatusForHandover(tk.status);
+    lines.push(
+      `• [مهمة - ${floorTag}] ${tk.title}${areaNote} — الحالة: ${statusLabel}`
+    );
+  }
+
+  // Brief hotel-wide summary of any unresolved evacuation map / phone defects across all floors
+  if (roomMapChecks) {
+    const floorIssueSummaries: string[] = [];
+    let totalIssueUnits = 0;
+    const sortedFloors = Object.entries(roomMapChecks).sort(([a], [b]) =>
+      a.localeCompare(b, undefined, { numeric: true })
+    );
+    for (const [docKey, docVal] of sortedFloors) {
+      if (!docVal?.rooms) continue;
+      const floorCode = String(docVal.floor || docKey || '').trim().toUpperCase();
+      const issueCount = Object.values(docVal.rooms).filter(
+        (ent) => ent && (ent.map !== 'OK' || ent.phone !== 'OK')
+      ).length;
+      if (issueCount > 0 && floorCode) {
+        totalIssueUnits += issueCount;
+        floorIssueSummaries.push(`${floorCode} (${issueCount})`);
+      }
+    }
+    if (totalIssueUnits > 0) {
+      const shownFloors = floorIssueSummaries.slice(0, 8).join('، ');
+      const extraFloors =
+        floorIssueSummaries.length > 8
+          ? ` +${floorIssueSummaries.length - 8} طوابق أخرى`
+          : '';
+      lines.push(
+        `• [خرائط الهروب والهواتف] ملاحظات قائمة (${totalIssueUnits}) في الطوابق: ${shownFloors}${extraFloors}`
+      );
+    }
+  }
+
+  if (lines.length === 0) {
+    return { count: 0, lines: [], text: '', includedReportIds };
+  }
+
+  return {
+    count: lines.length,
+    lines,
+    text: `${AUTO_HOTEL_ONGOING_HEADER}\n${lines.join('\n')}`,
+    includedReportIds,
+  };
+}
+
 export function buildShiftFollowUpNotesFromReports(
   reports: HseReport[],
   dateIso: string,
   shiftType: ShiftType,
   isFutureShift: boolean,
-  teamFilter?: {
-    presentStaffTokens?: Set<string>;
-    otherShiftOnlyTokens?: Set<string>;
-  }
+  excludeReportIds?: Set<string>
 ): { count: number; lines: string[]; text: string } {
   if (isFutureShift) {
     return { count: 0, lines: [], text: '' };
@@ -760,36 +1168,14 @@ export function buildShiftFollowUpNotesFromReports(
   if (!bounds) {
     return { count: 0, lines: [], text: '' };
   }
-  const extendedBounds: ShiftWindowBounds = {
-    ...bounds,
-    startUtcMs: bounds.startUtcMs - 90 * 60 * 1000,
-    endUtcMs: bounds.endUtcMs + 90 * 60 * 1000,
-  };
-  const presentTokens = teamFilter?.presentStaffTokens;
-  const otherShiftTokens = teamFilter?.otherShiftOnlyTokens;
 
+  // Strictly scoped by the shift window (operationalDate, shiftType) — not tied to individual officers
   const matching = (reports || [])
     .filter((r) => {
+      if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
+      if (excludeReportIds?.has(r.id)) return false;
       if (!isMaintenanceOrOpenFollowUpReport(r)) return false;
-      const inExactWindow = isReportInShiftWindow(r, bounds);
-      const creatorTokens = [r.createdById, r.createdByLoginId]
-        .map((v) => String(v || '').trim().toLowerCase())
-        .filter(Boolean);
-      if (
-        presentTokens &&
-        presentTokens.size > 0 &&
-        creatorTokens.some((tok) => presentTokens.has(tok))
-      ) {
-        return inExactWindow || isReportInShiftWindow(r, extendedBounds);
-      }
-      if (
-        otherShiftTokens &&
-        otherShiftTokens.size > 0 &&
-        creatorTokens.some((tok) => otherShiftTokens.has(tok))
-      ) {
-        return false;
-      }
-      return inExactWindow;
+      return isReportInShiftWindow(r, bounds);
     })
     .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
 
@@ -828,10 +1214,55 @@ function extractMakkahDateKey(raw?: string): string {
   return trimmed.slice(0, 10);
 }
 
+function isTaskExecutedStatus(status: HseTask['status']): boolean {
+  return (
+    status === 'approved' ||
+    status === 'approved_by_supervisor' ||
+    status === 'pending_supervisor' ||
+    status === 'completed_by_staff'
+  );
+}
+
+function isTaskInShiftWindow(
+  tk: HseTask,
+  dateIso: string,
+  shiftType: ShiftType,
+  bounds: ShiftWindowBounds
+): boolean {
+  if (tk.status === 'cancelled') return false;
+
+  // 1. Any task submitted/completed/approved during this exact shift window belongs to this shift
+  if (isTaskExecutedStatus(tk.status)) {
+    const completionTimestamps = [
+      tk.approvedAt,
+      tk.reviewedAt,
+      tk.updatedAt,
+      tk.createdAt,
+    ];
+    if (completionTimestamps.some((iso) => isIsoTimestampInShiftWindow(iso, bounds))) {
+      return true;
+    }
+  }
+
+  // 2. Tasks explicitly assigned to this shift window `(operationalDate, shiftType)`
+  if (tk.shift) {
+    if (tk.shift !== shiftType) return false;
+    const taskOpDate =
+      extractMakkahDateKey(tk.dueDate) ||
+      (tk.createdAt && Number.isFinite(Date.parse(tk.createdAt))
+        ? getOperationalShiftDate(new Date(tk.createdAt))
+        : '');
+    return taskOpDate === dateIso;
+  }
+
+  // 3. Fallback strictly to creation timestamp inside shift window
+  return isIsoTimestampInShiftWindow(tk.createdAt, bounds);
+}
+
 /**
  * Maps Pullman Zamzam Makkah HSE app state (Shift Attendance, Medical Cases,
- * Field Inspections) into `calculateShiftHandoverStats` while excluding Support `0000`
- * and Safety Manager `3569`, and isolating records strictly by `Asia/Riyadh` shift window.
+ * Field Reports & Inspections, Field Tasks, and Floor Evacuation Map Checks) into
+ * `calculateShiftHandoverStats` strictly anchored to the shift window `(operationalDate, shiftType)`.
  */
 export function computeShiftHandoverStatsFromAppState(params: {
   date: string;
@@ -839,6 +1270,8 @@ export function computeShiftHandoverStatsFromAppState(params: {
   shiftAttendances: AppShiftAttendanceRecord[];
   medicalCases: MedicalCase[];
   reports: HseReport[];
+  tasks?: HseTask[];
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null;
   users?: UserAccount[];
   now?: Date;
 }): ShiftHandoverStats {
@@ -848,6 +1281,8 @@ export function computeShiftHandoverStatsFromAppState(params: {
     shiftAttendances,
     medicalCases,
     reports,
+    tasks = [],
+    roomMapChecks,
     users = [],
     now,
   } = params;
@@ -877,23 +1312,13 @@ export function computeShiftHandoverStatsFromAppState(params: {
     }
   }
 
-  // Canonicalize employee IDs across userId / loginId / username so team reports and cases
-  // always resolve to their shift roster regardless of which ID format was saved or who created the sheet.
   const canonicalUserIdByToken = new Map<string, string>();
-  const allTokensByCanonicalId = new Map<string, string[]>();
   for (const u of users) {
     const canonical = String(u.id || u.loginId || '').trim();
     if (!canonical) continue;
-    const tokens = Array.from(
-      new Set(
-        [u.id, u.loginId, u.username]
-          .map((v) => String(v || '').trim().toLowerCase())
-          .filter(Boolean)
-      )
-    );
-    allTokensByCanonicalId.set(canonical.toLowerCase(), tokens);
-    for (const tok of tokens) {
-      canonicalUserIdByToken.set(tok, canonical);
+    for (const rawTok of [u.id, u.loginId, u.username]) {
+      const tok = String(rawTok || '').trim().toLowerCase();
+      if (tok) canonicalUserIdByToken.set(tok, canonical);
     }
   }
   const resolveCanonicalEmpId = (rawId?: string, altId?: string): string => {
@@ -909,6 +1334,8 @@ export function computeShiftHandoverStatsFromAppState(params: {
   };
 
   const normalizedDateKey = extractMakkahDateKey(date);
+  const bounds = getMakkahShiftWindowBounds(normalizedDateKey, shiftType);
+
   const attendanceRecords: ShiftAttendanceRecord[] = [...shiftAttendances]
     .sort((a, b) => {
       const tsA = Date.parse(a.updatedAt || a.submittedAt || '') || 0;
@@ -970,7 +1397,11 @@ export function computeShiftHandoverStatsFromAppState(params: {
     };
   });
 
-  const mappedInspections: InspectionRecord[] = reports
+  const activeReports = reports.filter(
+    (r) => r.status !== 'cancelled' && !r.cancelledAt
+  );
+
+  const mappedInspections: InspectionRecord[] = activeReports
     .filter((r) => r.category === 'inspection')
     .map((r) => {
       const counts = extractInspectionChecklistCounts(r);
@@ -998,15 +1429,31 @@ export function computeShiftHandoverStatsFromAppState(params: {
       };
     });
 
-  const assignedShiftByEmployeeId: Record<string, ShiftType> = {};
-  for (const u of users) {
-    if (u.assignedShift) {
-      assignedShiftByEmployeeId[u.id] = u.assignedShift;
-      if (u.loginId) {
-        assignedShiftByEmployeeId[u.loginId] = u.assignedShift;
-      }
-    }
-  }
+  // Non-inspection field reports & incidents submitted strictly within this shift window
+  const additionalReportsCount = bounds
+    ? activeReports.filter(
+        (r) => r.category !== 'inspection' && isReportInShiftWindow(r, bounds)
+      ).length
+    : 0;
+
+  // Tasks belonging strictly to this shift window `(operationalDate, shiftType)`
+  const shiftTasks = bounds
+    ? tasks.filter((tk) =>
+        isTaskInShiftWindow(tk, normalizedDateKey, shiftType, bounds)
+      )
+    : [];
+  const shiftTasksCompletedCount = shiftTasks.filter((tk) =>
+    isTaskExecutedStatus(tk.status)
+  ).length;
+
+  // Standalone completed floor evacuation map/phone checks strictly within this shift window
+  // (deduplicated against `tasks` so task-linked checks are never double-counted)
+  const completedMapChecks = extractEvacuationMapCheckTasksForShiftWindow(
+    roomMapChecks,
+    normalizedDateKey,
+    shiftType,
+    tasks
+  );
 
   const baseStats = calculateShiftHandoverStats({
     date: normalizedDateKey,
@@ -1014,72 +1461,48 @@ export function computeShiftHandoverStatsFromAppState(params: {
     attendanceRecords,
     medicalCases: mappedMedicalCases,
     inspections: mappedInspections,
-    assignedShiftByEmployeeId,
+    additionalReportsCount,
+    shiftTasksTotalCount: shiftTasks.length,
+    shiftTasksCompletedCount,
+    completedMapChecks,
     now,
   });
 
-  // Build normalized roster token sets so follow-up notes in overlapping shift hours
-  // stay cleanly linked to the active shift's roster team.
-  const presentStaffTokens = new Set<string>();
-  for (const empId of baseStats.presentStaffIds) {
-    const low = String(empId || '').trim().toLowerCase();
-    if (!low) continue;
-    presentStaffTokens.add(low);
-    const expanded = allTokensByCanonicalId.get(low);
-    if (expanded) {
-      for (const tok of expanded) presentStaffTokens.add(tok);
-    }
-  }
-  const otherShiftOnlyTokens = new Set<string>();
-  for (const rec of attendanceRecords) {
-    if (rec.date !== normalizedDateKey || rec.shiftType === shiftType) continue;
-    for (const ent of rec.entries || []) {
-      if (
-        !isOnDutyAttendanceEntry({
-          status: ent.status,
-          verificationMethod: ent.verificationMethod,
-        })
-      ) {
-        continue;
-      }
-      const low = String(ent.employeeId || '').trim().toLowerCase();
-      if (!low || presentStaffTokens.has(low)) continue;
-      otherShiftOnlyTokens.add(low);
-      const expanded = allTokensByCanonicalId.get(low);
-      if (expanded) {
-        for (const tok of expanded) {
-          if (!presentStaffTokens.has(tok)) otherShiftOnlyTokens.add(tok);
-        }
-      }
-    }
-  }
-  for (const u of users) {
-    if (!u.assignedShift || u.assignedShift === shiftType) continue;
-    const lowId = String(u.id || '').trim().toLowerCase();
-    const lowLogin = String(u.loginId || '').trim().toLowerCase();
-    if (presentStaffTokens.has(lowId) || (lowLogin && presentStaffTokens.has(lowLogin))) {
-      continue;
-    }
-    if (lowId) otherShiftOnlyTokens.add(lowId);
-    if (lowLogin) otherShiftOnlyTokens.add(lowLogin);
-  }
+  // Comprehensive hotel-wide ongoing work & open maintenance summary (across all floors/zones)
+  const hotelOngoing = buildHotelOngoingWorkSummary({
+    reports: activeReports,
+    tasks,
+    roomMapChecks,
+    isFutureShift: baseStats.isFutureShift,
+  });
 
+  // Shift window follow-up notes (deduplicated against items already listed in the hotel-wide summary)
   const followUps = buildShiftFollowUpNotesFromReports(
-    reports,
+    activeReports,
     normalizedDateKey,
     shiftType,
     baseStats.isFutureShift,
-    {
-      presentStaffTokens,
-      otherShiftOnlyTokens,
-    }
+    hotelOngoing.includedReportIds
   );
+
+  const combinedNotesBlocks = [hotelOngoing.text, followUps.text].filter(Boolean);
+  const combinedFollowUpText = combinedNotesBlocks.join('\n\n');
+  const combinedFollowUpLines = [...hotelOngoing.lines, ...followUps.lines];
+
+  const handledEventsSummaryText =
+    !baseStats.isFutureShift && hotelOngoing.count > 0
+      ? `${baseStats.handledEventsSummaryText} · الأعمال الجارية والصيانة المفتوحة بالفندق: (${hotelOngoing.count}) بند قيد المتابعة.`
+      : baseStats.handledEventsSummaryText;
 
   return {
     ...baseStats,
-    followUpNotesCount: followUps.count,
-    followUpNotesLines: followUps.lines,
-    followUpNotesText: followUps.text,
+    handledEventsSummaryText,
+    followUpNotesCount: combinedFollowUpLines.length,
+    followUpNotesLines: combinedFollowUpLines,
+    followUpNotesText: combinedFollowUpText,
+    ongoingWorkCount: hotelOngoing.count,
+    ongoingWorkLines: hotelOngoing.lines,
+    ongoingWorkSummaryText: hotelOngoing.text,
   };
 }
 
@@ -1112,7 +1535,7 @@ export function mergeHandledEventsWithAutoSummary(
 }
 
 /**
- * Merges auto-populated maintenance follow-ups & open observations into the editable
+ * Merges auto-populated hotel-wide ongoing work & open maintenance notes into the editable
  * `generalNotes` ("ملاحظات عامة للوردية القادمة") textarea while strictly preserving
  * any manual additions or edits typed by the officer.
  */
@@ -1141,8 +1564,13 @@ export function mergeGeneralNotesWithAutoFollowUps(
     return manualParts ? `${trimmedNew}\n\n${manualParts}` : trimmedNew;
   }
 
+  const hasAutoHeader =
+    trimmedCurrent.includes(AUTO_FOLLOWUP_NOTES_HEADER) ||
+    trimmedCurrent.includes(AUTO_HOTEL_ONGOING_HEADER) ||
+    trimmedCurrent.includes(LEGACY_P11_ONGOING_HEADER);
+
   // Case 2: User already has an auto header section and edited inside it
-  if (trimmedCurrent.includes(AUTO_FOLLOWUP_NOTES_HEADER)) {
+  if (hasAutoHeader) {
     if (!forceRefresh) {
       // Passive live update: preserve the officer's manual edits and only append brand-new bullets
       if (!trimmedNew) return trimmedCurrent;
@@ -1177,6 +1605,8 @@ export function mergeGeneralNotesWithAutoFollowUps(
         (l) =>
           l.length > 0 &&
           l !== AUTO_FOLLOWUP_NOTES_HEADER &&
+          l !== AUTO_HOTEL_ONGOING_HEADER &&
+          l !== LEGACY_P11_ONGOING_HEADER &&
           !prevAutoLines.has(l) &&
           !newAutoLines.has(l)
       );

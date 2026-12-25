@@ -18,7 +18,10 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type CollectionReference,
   type DocumentData,
+  type QueryConstraint,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import {
   OfflineQueueService,
@@ -104,12 +107,16 @@ import type {
   AdminViolationMinute,
   DailyInspectionAxis,
   DropdownOptionsConfig,
+  EscapeMapStatus,
+  FloorRoomMapDoc,
   HotelAreaOption,
   HseNotification,
   HseReport,
   HseState,
   HseTask,
   InspectionTemplatesConfig,
+  RoomMapEntry,
+  RoomPhoneStatus,
   MedicalCase,
   MedicalCaseTypesConfig,
   PerformanceAlert,
@@ -216,23 +223,91 @@ const SUPERVISOR_DAILY_REPORTS_COLLECTION = 'supervisor_daily_reports';
 const MEDICAL_CASES_COLLECTION = 'medical_cases';
 const PERFORMANCE_ALERTS_COLLECTION = 'performance_alerts';
 const ADMIN_MINUTES_COLLECTION = 'admin_minutes';
+const ROOM_MAP_CHECKS_COLLECTION = 'room_map_checks';
+const LOCAL_ROOM_MAP_CHECKS_KEY = 'pullman_hse_room_map_checks_v1';
 
 const MAX_BATCH_OPS = 400;
-const MAX_COLLECTION_DOCS = 60;
-const MAX_REPORTS_DOCS = 25;
-const MAX_TASKS_DOCS = 20;
-const MAX_MEDICAL_CASES_DOCS = 15;
-const MAX_SHIFT_ATTENDANCES_DOCS = 15;
-const MAX_SHIFT_HANDOVERS_DOCS = 15;
-const MAX_DAILY_REPORTS_DOCS = 15;
-const MAX_PERFORMANCE_ALERTS_DOCS = 15;
-const MAX_ADMIN_MINUTES_DOCS = 20;
-const MAX_USERS_DOCS = 60;
+const MAX_COLLECTION_DOCS = 150;
+const MAX_REPORTS_DOCS = 150;
+const MAX_TASKS_DOCS = 100;
+const MAX_MEDICAL_CASES_DOCS = 100;
+const MAX_SHIFT_ATTENDANCES_DOCS = 60;
+const MAX_SHIFT_HANDOVERS_DOCS = 60;
+const MAX_DAILY_REPORTS_DOCS = 60;
+const MAX_PERFORMANCE_ALERTS_DOCS = 80;
+const MAX_ADMIN_MINUTES_DOCS = 100;
+const MAX_USERS_DOCS = 120;
 const MAX_NOTIFICATIONS_DOCS = 8;
 const MAX_EMERGENCY_NOTIFICATIONS_DOCS = 5;
 const MAX_ARCHIVE_SCAN_DOCS = 300;
 const COLLECTION_READ_TTL_MS = 60_000;
-const MAX_SYNCED_DOC_SNAPSHOTS = 450;
+const MAX_SYNCED_DOC_SNAPSHOTS = 800;
+
+/**
+ * Executes a bounded Firestore query sorted newest-first (`orderBy(orderField, 'desc')`),
+ * gracefully falling back to the unordered bounded query if a composite index is not yet built.
+ */
+async function getDocsOrderedWithFallback(
+  colRef: CollectionReference<DocumentData>,
+  filters: QueryConstraint[],
+  orderField: string,
+  maxDocs: number
+): Promise<QuerySnapshot<DocumentData>> {
+  try {
+    return await getDocs(
+      query(colRef, ...filters, orderBy(orderField, 'desc'), limit(maxDocs))
+    );
+  } catch (err) {
+    if (isQuotaExceededError(err) || isPermissionDeniedError(err)) {
+      throw err;
+    }
+    return getDocs(query(colRef, ...filters, limit(maxDocs)));
+  }
+}
+
+/**
+ * Attaches a bounded Firestore real-time listener sorted newest-first (`orderBy(orderField, 'desc')`),
+ * transparently falling back to the unordered bounded listener if a composite index is missing.
+ */
+function subscribeOrderedWithFallback(
+  colRef: CollectionReference<DocumentData>,
+  filters: QueryConstraint[],
+  orderField: string,
+  maxDocs: number,
+  onSnap: (snap: QuerySnapshot<DocumentData>) => void,
+  onErr?: (err: unknown) => void
+): () => void {
+  let stopped = false;
+  let activeUnsub: (() => void) | null = null;
+
+  const attach = (useOrdered: boolean) => {
+    const q = useOrdered
+      ? query(colRef, ...filters, orderBy(orderField, 'desc'), limit(maxDocs))
+      : query(colRef, ...filters, limit(maxDocs));
+    activeUnsub = onSnapshot(
+      q,
+      (snap) => {
+        if (stopped) return;
+        onSnap(snap);
+      },
+      (err) => {
+        if (stopped) return;
+        if (useOrdered && !isQuotaExceededError(err) && !isPermissionDeniedError(err)) {
+          activeUnsub?.();
+          attach(false);
+          return;
+        }
+        onErr?.(err);
+      }
+    );
+  };
+
+  attach(true);
+  return () => {
+    stopped = true;
+    activeUnsub?.();
+  };
+}
 
 export interface FirestoreWriteResult {
   ok: boolean;
@@ -2693,17 +2768,18 @@ export async function loadStateFromFirestore(
       ).catch(() =>
         getDocs(query(collection(firestoreDb, REPORTS_COLLECTION), limit(MAX_REPORTS_DOCS)))
       ),
-      getDocs(
-        query(
-          collection(firestoreDb, REPORTS_COLLECTION),
+      getDocsOrderedWithFallback(
+        collection(firestoreDb, REPORTS_COLLECTION),
+        [
           where('status', 'in', [
             'pending_supervisor',
             'completed_by_staff',
             'approved_by_supervisor',
             'pending_manager',
           ]),
-          limit(MAX_REPORTS_DOCS)
-        )
+        ],
+        'createdAt',
+        MAX_REPORTS_DOCS
       ).catch(() => null),
       getDocs(
         query(
@@ -3432,8 +3508,22 @@ export async function confirmTaskAssigneeInFirestore(params: {
           new Set([...(serverTask.photos || []), ...(prepared.photos || [])])
         ).slice(0, 4);
 
+        const mergedRoomMapCheckTask =
+          serverTask.roomMapCheckTask || prepared.roomMapCheckTask
+            ? {
+                ...(serverTask.roomMapCheckTask || prepared.roomMapCheckTask!),
+                completedResults: {
+                  ...(serverTask.roomMapCheckTask?.completedResults || {}),
+                  ...(prepared.roomMapCheckTask?.completedResults || {}),
+                },
+              }
+            : undefined;
+
         const candidate: HseTask = {
           ...serverTask,
+          ...(mergedRoomMapCheckTask
+            ? { roomMapCheckTask: mergedRoomMapCheckTask }
+            : {}),
           assigneeConfirmations: nextConfirmations,
           photos: mergedPhotos,
           updatedAt: confirmedAt,
@@ -4811,13 +4901,11 @@ export function subscribeToMedicalCases(
     };
 
     tokens.forEach((tok) => {
-      const q = query(
+      const unsub = subscribeOrderedWithFallback(
         collection(firestoreDb, MEDICAL_CASES_COLLECTION),
-        where('createdById', '==', tok),
-        limit(MAX_MEDICAL_CASES_DOCS)
-      );
-      const unsub = onSnapshot(
-        q,
+        [where('createdById', '==', tok)],
+        'createdAt',
+        MAX_MEDICAL_CASES_DOCS,
         (snap) => {
           if (stopped) return;
           const rows: MedicalCase[] = snap.docs
@@ -5115,20 +5203,12 @@ export function subscribeToTasks(
     };
 
     tokens.forEach((tok) => {
-      const qDirect = query(
-        collection(firestoreDb, TASKS_COLLECTION),
-        where('assignedToId', '==', tok),
-        limit(MAX_TASKS_DOCS)
-      );
-      const qMulti = query(
-        collection(firestoreDb, TASKS_COLLECTION),
-        where('assignedToIds', 'array-contains', tok),
-        limit(MAX_TASKS_DOCS)
-      );
-
       unsubs.push(
-        onSnapshot(
-          qDirect,
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, TASKS_COLLECTION),
+          [where('assignedToId', '==', tok)],
+          'createdAt',
+          MAX_TASKS_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -5148,8 +5228,11 @@ export function subscribeToTasks(
       );
 
       unsubs.push(
-        onSnapshot(
-          qMulti,
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, TASKS_COLLECTION),
+          [where('assignedToIds', 'array-contains', tok)],
+          'createdAt',
+          MAX_TASKS_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -5256,17 +5339,17 @@ export function subscribeToTasks(
 
   // Dedicated pending-review listener so completed tasks awaiting Supervisor or Manager approval
   // are never hidden by MAX_TASKS_DOCS archive pagination.
-  const qPending = query(
+  pendingUnsub = subscribeOrderedWithFallback(
     collection(firestoreDb, TASKS_COLLECTION),
-    where('status', 'in', [
-      'pending_supervisor',
-      'completed_by_staff',
-      'pending_manager',
-    ]),
-    limit(MAX_TASKS_DOCS)
-  );
-  pendingUnsub = onSnapshot(
-    qPending,
+    [
+      where('status', 'in', [
+        'pending_supervisor',
+        'completed_by_staff',
+        'pending_manager',
+      ]),
+    ],
+    'createdAt',
+    MAX_TASKS_DOCS,
     (snap) => {
       if (stopped) return;
       hasReceivedAny = true;
@@ -5415,14 +5498,12 @@ export function subscribeToReports(
     };
 
     tokens.forEach((tok) => {
-      const q = query(
-        collection(firestoreDb, REPORTS_COLLECTION),
-        where('createdById', '==', tok),
-        limit(MAX_REPORTS_DOCS)
-      );
       unsubs.push(
-        onSnapshot(
-          q,
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, REPORTS_COLLECTION),
+          [where('createdById', '==', tok)],
+          'createdAt',
+          MAX_REPORTS_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -5532,18 +5613,18 @@ export function subscribeToReports(
   };
 
   // Dedicated active review-queue listener bounded to MAX_REPORTS_DOCS
-  const qReviewQueue = query(
+  reviewQueueUnsub = subscribeOrderedWithFallback(
     collection(firestoreDb, REPORTS_COLLECTION),
-    where('status', 'in', [
-      'pending_supervisor',
-      'completed_by_staff',
-      'approved_by_supervisor',
-      'pending_manager',
-    ]),
-    limit(MAX_REPORTS_DOCS)
-  );
-  reviewQueueUnsub = onSnapshot(
-    qReviewQueue,
+    [
+      where('status', 'in', [
+        'pending_supervisor',
+        'completed_by_staff',
+        'approved_by_supervisor',
+        'pending_manager',
+      ]),
+    ],
+    'createdAt',
+    MAX_REPORTS_DOCS,
     (snap) => {
       if (stopped) return;
       hasReceivedAny = true;
@@ -5581,18 +5662,18 @@ export function subscribeToPendingReportsQueue(
   onError?: (err: unknown) => void
 ): () => void {
   let stopped = false;
-  const qReviewQueue = query(
+  const unsub = subscribeOrderedWithFallback(
     collection(firestoreDb, REPORTS_COLLECTION),
-    where('status', 'in', [
-      'pending_supervisor',
-      'completed_by_staff',
-      'approved_by_supervisor',
-      'pending_manager',
-    ]),
-    limit(MAX_REPORTS_DOCS)
-  );
-  const unsub = onSnapshot(
-    qReviewQueue,
+    [
+      where('status', 'in', [
+        'pending_supervisor',
+        'completed_by_staff',
+        'approved_by_supervisor',
+        'pending_manager',
+      ]),
+    ],
+    'createdAt',
+    MAX_REPORTS_DOCS,
     (snap) => {
       if (stopped) return;
       const raw = snap.docs
@@ -5624,17 +5705,17 @@ export function subscribeToPendingTasksQueue(
   onError?: (err: unknown) => void
 ): () => void {
   let stopped = false;
-  const qPending = query(
+  const unsub = subscribeOrderedWithFallback(
     collection(firestoreDb, TASKS_COLLECTION),
-    where('status', 'in', [
-      'pending_supervisor',
-      'completed_by_staff',
-      'pending_manager',
-    ]),
-    limit(MAX_TASKS_DOCS)
-  );
-  const unsub = onSnapshot(
-    qPending,
+    [
+      where('status', 'in', [
+        'pending_supervisor',
+        'completed_by_staff',
+        'pending_manager',
+      ]),
+    ],
+    'createdAt',
+    MAX_TASKS_DOCS,
     (snap) => {
       if (stopped) return;
       const raw = snap.docs
@@ -5682,12 +5763,11 @@ export async function loadReportsFromFirestore(
           if (tokens.length === 0) return [];
           const snaps = await Promise.all(
             tokens.map((tok) =>
-              getDocs(
-                query(
-                  collection(firestoreDb, REPORTS_COLLECTION),
-                  where('createdById', '==', tok),
-                  limit(MAX_REPORTS_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, REPORTS_COLLECTION),
+                [where('createdById', '==', tok)],
+                'createdAt',
+                MAX_REPORTS_DOCS
               ).catch(() => null)
             )
           );
@@ -5727,17 +5807,18 @@ export async function loadReportsFromFirestore(
           )
         );
         const pendingPromise = includePending
-          ? getDocs(
-              query(
-                collection(firestoreDb, REPORTS_COLLECTION),
+          ? getDocsOrderedWithFallback(
+              collection(firestoreDb, REPORTS_COLLECTION),
+              [
                 where('status', 'in', [
                   'pending_supervisor',
                   'completed_by_staff',
                   'approved_by_supervisor',
                   'pending_manager',
                 ]),
-                limit(MAX_REPORTS_DOCS)
-              )
+              ],
+              'createdAt',
+              MAX_REPORTS_DOCS
             ).catch(() => null)
           : Promise.resolve(null);
 
@@ -5793,19 +5874,17 @@ export async function loadTasksFromFirestore(
           const tokens = getUniqueEmployeeTokens(isolatedUser);
           if (tokens.length === 0) return [];
           const queryPromises = tokens.flatMap((tok) => [
-            getDocs(
-              query(
-                collection(firestoreDb, TASKS_COLLECTION),
-                where('assignedToId', '==', tok),
-                limit(MAX_TASKS_DOCS)
-              )
+            getDocsOrderedWithFallback(
+              collection(firestoreDb, TASKS_COLLECTION),
+              [where('assignedToId', '==', tok)],
+              'createdAt',
+              MAX_TASKS_DOCS
             ).catch(() => null),
-            getDocs(
-              query(
-                collection(firestoreDb, TASKS_COLLECTION),
-                where('assignedToIds', 'array-contains', tok),
-                limit(MAX_TASKS_DOCS)
-              )
+            getDocsOrderedWithFallback(
+              collection(firestoreDb, TASKS_COLLECTION),
+              [where('assignedToIds', 'array-contains', tok)],
+              'createdAt',
+              MAX_TASKS_DOCS
             ).catch(() => null),
           ]);
           const snaps = await Promise.all(queryPromises);
@@ -5844,16 +5923,17 @@ export async function loadTasksFromFirestore(
           )
         );
         const pendingPromise = includePending
-          ? getDocs(
-              query(
-                collection(firestoreDb, TASKS_COLLECTION),
+          ? getDocsOrderedWithFallback(
+              collection(firestoreDb, TASKS_COLLECTION),
+              [
                 where('status', 'in', [
                   'pending_supervisor',
                   'completed_by_staff',
                   'pending_manager',
                 ]),
-                limit(MAX_TASKS_DOCS)
-              )
+              ],
+              'createdAt',
+              MAX_TASKS_DOCS
             ).catch(() => null)
           : Promise.resolve(null);
 
@@ -5905,12 +5985,11 @@ export async function loadMedicalCasesFromFirestore(
           if (tokens.length === 0) return [];
           const snaps = await Promise.all(
             tokens.map((tok) =>
-              getDocs(
-                query(
-                  collection(firestoreDb, MEDICAL_CASES_COLLECTION),
-                  where('createdById', '==', tok),
-                  limit(MAX_MEDICAL_CASES_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, MEDICAL_CASES_COLLECTION),
+                [where('createdById', '==', tok)],
+                'createdAt',
+                MAX_MEDICAL_CASES_DOCS
               ).catch(() => null)
             )
           );
@@ -7054,23 +7133,21 @@ export async function loadPerformanceAlertsFromFirestore(
           const queries = [];
           if (isolatedUser.id) {
             queries.push(
-              getDocs(
-                query(
-                  collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-                  where('targetUserId', '==', isolatedUser.id),
-                  limit(MAX_PERFORMANCE_ALERTS_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+                [where('targetUserId', '==', isolatedUser.id)],
+                'issuedAt',
+                MAX_PERFORMANCE_ALERTS_DOCS
               )
             );
           }
           if (isolatedUser.loginId) {
             queries.push(
-              getDocs(
-                query(
-                  collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-                  where('targetLoginId', '==', isolatedUser.loginId),
-                  limit(MAX_PERFORMANCE_ALERTS_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+                [where('targetLoginId', '==', isolatedUser.loginId)],
+                'issuedAt',
+                MAX_PERFORMANCE_ALERTS_DOCS
               )
             );
           }
@@ -7169,12 +7246,11 @@ export function subscribeToPerformanceAlerts(
 
     if (isolatedUser.id) {
       unsubs.push(
-        onSnapshot(
-          query(
-            collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-            where('targetUserId', '==', isolatedUser.id),
-            limit(MAX_PERFORMANCE_ALERTS_DOCS)
-          ),
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          [where('targetUserId', '==', isolatedUser.id)],
+          'issuedAt',
+          MAX_PERFORMANCE_ALERTS_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -7195,12 +7271,11 @@ export function subscribeToPerformanceAlerts(
     }
     if (isolatedUser.loginId) {
       unsubs.push(
-        onSnapshot(
-          query(
-            collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
-            where('targetLoginId', '==', isolatedUser.loginId),
-            limit(MAX_PERFORMANCE_ALERTS_DOCS)
-          ),
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
+          [where('targetLoginId', '==', isolatedUser.loginId)],
+          'issuedAt',
+          MAX_PERFORMANCE_ALERTS_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -7372,23 +7447,21 @@ export async function loadAdminMinutesFromFirestore(
           const queries = [];
           if (isolatedUser.id) {
             queries.push(
-              getDocs(
-                query(
-                  collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
-                  where('employeeId', '==', isolatedUser.id),
-                  limit(MAX_ADMIN_MINUTES_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+                [where('employeeId', '==', isolatedUser.id)],
+                'createdAt',
+                MAX_ADMIN_MINUTES_DOCS
               )
             );
           }
           if (isolatedUser.loginId) {
             queries.push(
-              getDocs(
-                query(
-                  collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
-                  where('employeeLoginId', '==', isolatedUser.loginId),
-                  limit(MAX_ADMIN_MINUTES_DOCS)
-                )
+              getDocsOrderedWithFallback(
+                collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+                [where('employeeLoginId', '==', isolatedUser.loginId)],
+                'createdAt',
+                MAX_ADMIN_MINUTES_DOCS
               )
             );
           }
@@ -7491,12 +7564,11 @@ export function subscribeToAdminMinutes(
 
     if (isolatedUser.id) {
       unsubs.push(
-        onSnapshot(
-          query(
-            collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
-            where('employeeId', '==', isolatedUser.id),
-            limit(MAX_ADMIN_MINUTES_DOCS)
-          ),
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          [where('employeeId', '==', isolatedUser.id)],
+          'createdAt',
+          MAX_ADMIN_MINUTES_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -7517,12 +7589,11 @@ export function subscribeToAdminMinutes(
     }
     if (isolatedUser.loginId) {
       unsubs.push(
-        onSnapshot(
-          query(
-            collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
-            where('employeeLoginId', '==', isolatedUser.loginId),
-            limit(MAX_ADMIN_MINUTES_DOCS)
-          ),
+        subscribeOrderedWithFallback(
+          collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
+          [where('employeeLoginId', '==', isolatedUser.loginId)],
+          'createdAt',
+          MAX_ADMIN_MINUTES_DOCS,
           (snap) => {
             if (stopped) return;
             buckets.set(
@@ -9493,6 +9564,316 @@ export async function batchPurgeMonthlyArchiveInFirestore(
     };
   }
 }
+
+/* ========================================================================== *
+ * ESCAPE MAP & ROOM PHONE CHECKS (`room_map_checks/{floor}`)
+ * 1 compact document per floor · Lazy-loaded ONLY when `خريطة الهروب` is opened
+ * 60-second TTL cache · Dot-notation `updateDoc` for partial room updates
+ * ========================================================================== */
+
+function sanitizeRoomMapEntry(raw: unknown): RoomMapEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const mapVal: EscapeMapStatus | null =
+    r.map === 'OK' || r.map === 'battery' || r.map === 'X' ? r.map : null;
+  const phoneVal: RoomPhoneStatus | null =
+    r.phone === 'OK' || r.phone === 'X' ? r.phone : null;
+  if (!mapVal || !phoneVal) return null;
+  return stripUndefinedDeep({
+    map: mapVal,
+    phone: phoneVal,
+    checkedAt: typeof r.checkedAt === 'string' ? r.checkedAt : undefined,
+    checkedAtRiyadh:
+      typeof r.checkedAtRiyadh === 'string' ? r.checkedAtRiyadh : undefined,
+    checkedById: typeof r.checkedById === 'string' ? r.checkedById : undefined,
+    checkedByName:
+      typeof r.checkedByName === 'string' ? r.checkedByName : undefined,
+    taskId: typeof r.taskId === 'string' ? r.taskId : undefined,
+    note: typeof r.note === 'string' ? r.note : undefined,
+    source:
+      r.source === 'vacant_quick_check' ||
+      r.source === 'task' ||
+      r.source === 'supervisor'
+        ? r.source
+        : undefined,
+    supervisorConfirmStatus:
+      r.supervisorConfirmStatus === 'pending_supervisor' ||
+      r.supervisorConfirmStatus === 'confirmed'
+        ? r.supervisorConfirmStatus
+        : undefined,
+  });
+}
+
+function sanitizeFloorRoomMapDoc(
+  floorId: string,
+  raw: unknown
+): FloorRoomMapDoc {
+  const rec = (raw && typeof raw === 'object'
+    ? raw
+    : {}) as Record<string, unknown>;
+  const rawRooms =
+    rec.rooms && typeof rec.rooms === 'object'
+      ? (rec.rooms as Record<string, unknown>)
+      : {};
+  const rooms: Record<string, RoomMapEntry> = {};
+  for (const [roomNo, val] of Object.entries(rawRooms)) {
+    const cleanRoom = String(roomNo || '').trim();
+    if (!cleanRoom) continue;
+    const entry = sanitizeRoomMapEntry(val);
+    if (entry) rooms[cleanRoom] = entry;
+  }
+  return stripUndefinedDeep({
+    floor: normalizeInput(rec.floor) || floorId,
+    rooms,
+    updatedAt:
+      typeof rec.updatedAt === 'string' && rec.updatedAt
+        ? rec.updatedAt
+        : new Date().toISOString(),
+    updatedById:
+      typeof rec.updatedById === 'string' ? rec.updatedById : undefined,
+    updatedByName:
+      typeof rec.updatedByName === 'string' ? rec.updatedByName : undefined,
+  });
+}
+
+function loadLocalRoomMapChecksCache(): Record<string, FloorRoomMapDoc> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ROOM_MAP_CHECKS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Record<string, FloorRoomMapDoc> = {};
+    for (const [fl, docVal] of Object.entries(parsed || {})) {
+      out[fl] = sanitizeFloorRoomMapDoc(fl, docVal);
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalRoomMapChecksCache(
+  docs: Record<string, FloorRoomMapDoc>
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LOCAL_ROOM_MAP_CHECKS_KEY, JSON.stringify(docs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface RoomMapChecksLoadResult {
+  docs: Record<string, FloorRoomMapDoc>;
+  permissionDenied: boolean;
+}
+
+/**
+ * Lazy-loads all floor room-map check documents (`room_map_checks`, max 40 docs)
+ * with a 60-second in-memory TTL cache. NEVER called on app startup or on other tabs.
+ */
+export async function loadAllRoomMapChecksFromFirestore(options?: {
+  forceRefresh?: boolean;
+}): Promise<RoomMapChecksLoadResult> {
+  const cacheKey = `${ROOM_MAP_CHECKS_COLLECTION}:all`;
+  return runCachedCollectionRead<RoomMapChecksLoadResult>(
+    cacheKey,
+    async () => {
+      const localFallback = loadLocalRoomMapChecksCache();
+      try {
+        const snap = await getDocs(
+          query(collection(firestoreDb, ROOM_MAP_CHECKS_COLLECTION), limit(40))
+        );
+        const docs: Record<string, FloorRoomMapDoc> = {};
+        for (const d of snap.docs) {
+          const cleanDoc = sanitizeFloorRoomMapDoc(d.id, d.data());
+          docs[cleanDoc.floor] = cleanDoc;
+        }
+        saveLocalRoomMapChecksCache(docs);
+        return { docs, permissionDenied: false };
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, ROOM_MAP_CHECKS_COLLECTION);
+          return { docs: localFallback, permissionDenied: true };
+        }
+        return { docs: localFallback, permissionDenied: false };
+      }
+    },
+    Boolean(options?.forceRefresh)
+  );
+}
+
+/**
+ * Lazy-loads a single floor's room-map check document (`room_map_checks/{floor}`)
+ * with a 60-second TTL cache.
+ */
+export async function loadFloorRoomMapCheckFromFirestore(
+  floor: string,
+  options?: { forceRefresh?: boolean }
+): Promise<FloorRoomMapDoc | null> {
+  const cleanFloor = floor.trim().toUpperCase();
+  if (!cleanFloor) return null;
+  const cacheKey = `${ROOM_MAP_CHECKS_COLLECTION}:floor:${cleanFloor}`;
+  return runCachedCollectionRead<FloorRoomMapDoc | null>(
+    cacheKey,
+    async () => {
+      try {
+        const snap = await getDoc(
+          doc(firestoreDb, ROOM_MAP_CHECKS_COLLECTION, cleanFloor)
+        );
+        if (!snap.exists()) {
+          const local = loadLocalRoomMapChecksCache()[cleanFloor];
+          return local || null;
+        }
+        return sanitizeFloorRoomMapDoc(cleanFloor, snap.data());
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+        }
+        const local = loadLocalRoomMapChecksCache()[cleanFloor];
+        return local || null;
+      }
+    },
+    Boolean(options?.forceRefresh)
+  );
+}
+
+/**
+ * Updates ONLY the specified room numbers inside `room_map_checks/{floor}` using
+ * Firestore dot-notation `updateDoc` (creating the floor doc with `setDoc(..., { merge: true })`
+ * only if the floor document does not exist yet).
+ */
+export async function patchFloorRoomMapChecksInFirestore(params: {
+  floor: string;
+  roomUpdates: Record<string, { map: EscapeMapStatus; phone: RoomPhoneStatus }>;
+  actorId: string;
+  actorName: string;
+  taskId?: string;
+  note?: string;
+  checkedAtRiyadh?: string;
+  source?: 'vacant_quick_check' | 'task' | 'supervisor';
+  supervisorConfirmStatus?: 'pending_supervisor' | 'confirmed';
+}): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
+  const cleanFloor = params.floor.trim().toUpperCase();
+  const entries = Object.entries(params.roomUpdates || {}).filter(
+    ([rm, val]) => Boolean(rm.trim()) && Boolean(val?.map) && Boolean(val?.phone)
+  );
+  if (!cleanFloor || entries.length === 0) {
+    return { ok: true, mode: activeStorageMode };
+  }
+
+  const nowIso = new Date().toISOString();
+  const cleanNote = params.note ? normalizeInput(params.note) : undefined;
+  const dotPayload: Record<string, unknown> = {
+    floor: cleanFloor,
+    updatedAt: nowIso,
+    updatedById: params.actorId,
+    updatedByName: params.actorName,
+  };
+  const nestedRooms: Record<string, RoomMapEntry> = {};
+
+  for (const [rawRoomNo, status] of entries) {
+    const roomNo = rawRoomNo.trim();
+    const roomEntry: RoomMapEntry = stripUndefinedDeep({
+      map: status.map,
+      phone: status.phone,
+      checkedAt: nowIso,
+      checkedAtRiyadh: params.checkedAtRiyadh,
+      checkedById: params.actorId,
+      checkedByName: params.actorName,
+      taskId: params.taskId,
+      note: cleanNote,
+      source: params.source,
+      supervisorConfirmStatus: params.supervisorConfirmStatus,
+    });
+    dotPayload[`rooms.${roomNo}`] = roomEntry;
+    nestedRooms[roomNo] = roomEntry;
+  }
+
+  // Always update local cache mirror immediately so UI reflects updates cleanly
+  const localAll = loadLocalRoomMapChecksCache();
+  const existingLocal = localAll[cleanFloor] || {
+    floor: cleanFloor,
+    rooms: {},
+    updatedAt: nowIso,
+  };
+  localAll[cleanFloor] = {
+    ...existingLocal,
+    floor: cleanFloor,
+    rooms: {
+      ...existingLocal.rooms,
+      ...nestedRooms,
+    },
+    updatedAt: nowIso,
+    updatedById: params.actorId,
+    updatedByName: params.actorName,
+  };
+  saveLocalRoomMapChecksCache(localAll);
+  invalidateCollectionReadCache(ROOM_MAP_CHECKS_COLLECTION);
+
+  if (writeQuotaExhausted) return quotaBlockedResult();
+
+  const floorRef = doc(firestoreDb, ROOM_MAP_CHECKS_COLLECTION, cleanFloor);
+  try {
+    await withWriteTimeout(updateDoc(floorRef, dotPayload));
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    if (code === 'not-found' || code.includes('not-found')) {
+      try {
+        await withWriteTimeout(
+          setDoc(
+            floorRef,
+            stripUndefinedDeep({
+              floor: cleanFloor,
+              rooms: nestedRooms,
+              updatedAt: nowIso,
+              updatedById: params.actorId,
+              updatedByName: params.actorName,
+            }),
+            { merge: true }
+          )
+        );
+        activeStorageMode = 'collections';
+        return { ok: true, mode: 'collections' };
+      } catch (createErr) {
+        if (isPermissionDeniedError(createErr)) {
+          logFirestoreError(
+            createErr,
+            OperationType.CREATE,
+            `${ROOM_MAP_CHECKS_COLLECTION}/${cleanFloor}`
+          );
+          return {
+            ok: false,
+            mode: activeStorageMode,
+            permissionDenied: true,
+            error: 'permission-denied',
+          };
+        }
+        return handleWriteError(createErr);
+      }
+    }
+    if (isPermissionDeniedError(err)) {
+      logFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `${ROOM_MAP_CHECKS_COLLECTION}/${cleanFloor}`
+      );
+      return {
+        ok: false,
+        mode: activeStorageMode,
+        permissionDenied: true,
+        error: 'permission-denied',
+      };
+    }
+    return handleWriteError(err);
+  }
+}
+
 
 
 

@@ -445,5 +445,32 @@ service cloud.firestore {
         && !(templateId in ['track-inc', 'track-rpt', 'track-dly', 'track-insp'])
         && isAuthorizedManagerOrSupportActor(resource.data.updatedById);
     }
+
+    function isValidRoomMapCheckDoc(data, floorId) {
+      return data.keys().hasAll(['floor', 'rooms', 'updatedAt'])
+        && data.keys().hasOnly([
+          'floor',
+          'rooms',
+          'updatedAt',
+          'updatedById',
+          'updatedByName'
+        ])
+        && data.floor == floorId
+        && isNonEmptyString(data.floor, 16)
+        && data.rooms is map
+        && data.rooms.size() <= 60
+        && isNonEmptyString(data.updatedAt, 64)
+        && (!('updatedById' in data) || (data.updatedById is string && data.updatedById.size() <= 128))
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() <= 200));
+    }
+
+    // Per-floor Escape Map & Room Phone check records (1 compact document per floor)
+    match /room_map_checks/{floorId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(floorId)
+        && isValidRoomMapCheckDoc(request.resource.data, floorId);
+      allow delete: if false;
+    }
   }
 }
