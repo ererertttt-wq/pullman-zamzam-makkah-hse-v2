@@ -299,6 +299,9 @@ import { downloadReportAsHtml } from './utils/reportExport';
 import {
   buildRoomMapSummaryNote,
   getRoomNumbersForFloor,
+  getRoomOrFacilityDisplayLabel,
+  isDepartmentAreaKey,
+  isNonGuestFloorId,
 } from './utils/roomMapConfig';
 import {
   buildAutoArabicShiftSummary,
@@ -409,6 +412,7 @@ import {
 import {
   classifyReportApprovalTrack,
   getSupervisorPendingReviewSummary,
+  isIncidentInvestigationReturned,
   isReportAwaitingManagerFinalSeal,
   isReportPendingSupervisorReview,
   requiresManagerFinalSeal,
@@ -593,6 +597,9 @@ export default function App() {
   const [inspectedReportId, setInspectedReportId] = useState<string | null>(
     null
   );
+  const [pendingEditInvestigationId, setPendingEditInvestigationId] = useState<
+    string | null
+  >(null);
   const [printingReportId, setPrintingReportId] = useState<string | null>(null);
   const [printingMedicalCase, setPrintingMedicalCase] =
     useState<MedicalCase | null>(null);
@@ -1161,6 +1168,18 @@ export default function App() {
       // Medical & first-aid case notifications are routed EXCLUSIVELY to Safety Manager only
       if (isMedicalNotification) {
         return isExclusiveSafetyManager(viewer);
+      }
+
+      // Individual task/patrol notifications are strictly scoped to the assigned user ID(s)
+      // — never fall back to role-based or system-wide broadcast delivery.
+      if (n.targetRoute === 'tasks') {
+        const strictTaskTargets = [
+          ...(Array.isArray(n.recipientIds) ? n.recipientIds : []),
+          n.targetUserId,
+          ...(Array.isArray(n.targetUserIds) ? n.targetUserIds : []),
+        ].filter(Boolean);
+        if (strictTaskTargets.length === 0) return false;
+        return matchesEmployeeIdentifier(strictTaskTargets, viewer);
       }
 
       if (n.isGlobalEmergency === true) {
@@ -2738,6 +2757,18 @@ export default function App() {
         return isExclusiveSafetyManager(user);
       }
 
+      // Individual task/patrol notifications are strictly scoped to the assigned user ID(s)
+      // — never fall back to role-based or system-wide broadcast delivery.
+      if (n.targetRoute === 'tasks') {
+        const strictTaskTargets = [
+          ...(Array.isArray(n.recipientIds) ? n.recipientIds : []),
+          n.targetUserId,
+          ...(Array.isArray(n.targetUserIds) ? n.targetUserIds : []),
+        ].filter(Boolean);
+        if (strictTaskTargets.length === 0) return false;
+        return matchesEmployeeIdentifier(strictTaskTargets, user);
+      }
+
       if (n.isGlobalEmergency === true) {
         return isExclusiveSafetyManager(user);
       }
@@ -3018,11 +3049,17 @@ export default function App() {
     patch: Partial<HseReport>,
     notifs: HseNotification[],
     fallbackState: HseState,
-    appendLogEntry?: ReportUpdateLogEntry
+    appendLogEntry?: ReportUpdateLogEntry,
+    clearFields?: string[]
   ): Promise<FirestoreWriteResult> => {
     const uid = activeUser?.id;
     const reportWriteResult = await trackCloudWrite(
-      patchReportInFirestore(reportId, patch, appendLogEntry)
+      patchReportInFirestore(
+        reportId,
+        patch,
+        appendLogEntry,
+        clearFields && clearFields.length > 0 ? { clearFields } : undefined
+      )
     );
     if (
       notifs.length > 0 &&
@@ -4018,44 +4055,34 @@ export default function App() {
       updatedAt: nowIso,
     };
 
-    const taskRecipientIds = buildTargetedRecipientIds(stateRef.current.users, [
-      activeUser,
-      ...finalAssignees,
-      ...resolveActiveShiftSupervisors(
-        stateRef.current.users,
-        stateRef.current.shiftAttendances,
-        payload.shift
-      ),
-      ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-    ]);
-
-    const newNotifications: HseNotification[] = [
-      {
-        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-        targetRole: primary.role,
-        targetUserId: primary.loginId,
-        targetUserIds: Array.from(
-          new Set(
-            finalAssignees
-              .flatMap((a) => [
-                a.loginId,
-                a.id,
-                (a.username || '').trim().toLowerCase(),
-              ])
-              .filter(Boolean)
-          )
-        ),
-        recipientIds: taskRecipientIds,
-        isGlobalEmergency: false,
-        targetRoute: 'tasks',
-        titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
-        titleEn: `New Task Assigned: ${newTask.id}`,
-        bodyAr: `أرسل ${activeUser.name} مهمة (${newTask.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}) إلى (${newTask.assignedToName}) موعدها ${newTask.dueDate}. تفقد قسم (مهامي المسندة).`,
-        bodyEn: `${activeUser.name} assigned (${newTask.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}) to (${newTask.assignedToName}), due ${newTask.dueDate}. Check "My Tasks".`,
-        read: false,
-        createdAt: nowIso,
-      },
-    ];
+    // Strictly dispatch one targeted notification per assigned employee account ID
+    // (zero role-based or system-wide broadcast to unassigned personnel).
+    const newNotifications: HseNotification[] = finalAssignees.map(
+      (assignee, idx) => {
+        const assigneeRecipientIds = buildTargetedRecipientIds(
+          stateRef.current.users,
+          [assignee]
+        );
+        return {
+          id: `NTF-${Date.now()}-${idx + 1}-${Math.random()
+            .toString(36)
+            .slice(2, 5)}`,
+          type: 'operational',
+          priority: payload.priority === 'high' ? 'urgent' : 'normal',
+          targetUserId: assignee.id,
+          targetUserIds: assigneeRecipientIds,
+          recipientIds: assigneeRecipientIds,
+          isGlobalEmergency: false,
+          targetRoute: 'tasks',
+          titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
+          titleEn: `New Task Assigned: ${newTask.id}`,
+          bodyAr: `أرسل ${activeUser.name} مهمة (${newTask.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}) إلى (${assignee.name}) موعدها ${newTask.dueDate}. تفقد قسم (مهامي المسندة).`,
+          bodyEn: `${activeUser.name} assigned (${newTask.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}) to (${assignee.name}), due ${newTask.dueDate}. Check "My Tasks".`,
+          read: false,
+          createdAt: nowIso,
+        };
+      }
+    );
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -4157,15 +4184,9 @@ export default function App() {
       workingTasksForIdGen.unshift(newTask);
       createdTasks.push(newTask);
 
+      // Strictly notify ONLY the assigned employee's account ID (no broadcast/role fan-out)
       const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
-        activeUser,
         assignee,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          activeShift
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
       ]);
 
       const notif: HseNotification = {
@@ -4174,17 +4195,8 @@ export default function App() {
           .slice(2, 5)}`,
         type: 'operational',
         priority: taskPriority === 'high' ? 'urgent' : 'normal',
-        targetRole: assignee.role,
-        targetUserId: assignee.loginId,
-        targetUserIds: Array.from(
-          new Set(
-            [
-              assignee.loginId,
-              assignee.id,
-              (assignee.username || '').trim().toLowerCase(),
-            ].filter(Boolean)
-          )
-        ),
+        targetUserId: assignee.id,
+        targetUserIds: recipientIds,
         recipientIds,
         isGlobalEmergency: false,
         targetRoute: 'tasks',
@@ -4300,37 +4312,33 @@ export default function App() {
       delete updatedTask.inspectionFrequency;
     }
 
-    const updateTaskRecipientIds = buildTargetedRecipientIds(
-      stateRef.current.users,
-      [
-        activeUser,
-        ...finalAssignees,
-        ...resolveActiveShiftSupervisors(
+    // Strictly notify ONLY the assigned employee(s) of task updates (no role/broadcast fan-out)
+    const updateNotifs: HseNotification[] = finalAssignees.map(
+      (assignee, idx) => {
+        const assigneeRecipientIds = buildTargetedRecipientIds(
           stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          payload.shift
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
-      ]
+          [assignee]
+        );
+        return {
+          id: `NTF-${Date.now()}-UPD-${idx + 1}-${Math.random()
+            .toString(36)
+            .slice(2, 5)}`,
+          type: 'operational',
+          priority: payload.priority === 'high' ? 'urgent' : 'normal',
+          targetUserId: assignee.id,
+          targetUserIds: assigneeRecipientIds,
+          recipientIds: assigneeRecipientIds,
+          isGlobalEmergency: false,
+          targetRoute: 'tasks',
+          titleAr: `تحديث بيانات المهمة: ${taskId}`,
+          titleEn: `Task Details Updated: ${taskId}`,
+          bodyAr: `قام ${activeUser.name} بتحديث (${payload.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
+          bodyEn: `${activeUser.name} updated (${payload.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
+          read: false,
+          createdAt: nowIso,
+        };
+      }
     );
-
-    const updateNotifs: HseNotification[] = [
-      {
-        id: `NTF-${Date.now()}-UPD-${Math.random().toString(36).slice(2, 5)}`,
-        targetRole: primary.role,
-        targetUserId: primary.loginId,
-        targetUserIds: finalAssignees.flatMap((a) => [a.loginId, a.id]),
-        recipientIds: updateTaskRecipientIds,
-        isGlobalEmergency: false,
-        targetRoute: 'tasks',
-        titleAr: `تحديث بيانات المهمة: ${taskId}`,
-        titleEn: `Task Details Updated: ${taskId}`,
-        bodyAr: `قام ${activeUser.name} بتحديث (${payload.title} — طوابق ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
-        bodyEn: `${activeUser.name} updated (${payload.title} — Floors ${floorDisplay} — ${payload.locationZone} — ${payload.area}).`,
-        read: false,
-        createdAt: nowIso,
-      },
-    ];
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -4504,15 +4512,9 @@ export default function App() {
       workingTasksForIdGen.unshift(newTask);
       createdTasks.push(newTask);
 
+      // Strictly notify ONLY the assigned officer's account ID (no broadcast/role fan-out)
       const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
-        activeUser,
         officer,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          item.shift
-        ),
-        ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
       ]);
 
       const notif: HseNotification = {
@@ -4521,17 +4523,8 @@ export default function App() {
           .slice(2, 5)}`,
         type: 'operational',
         priority: 'normal',
-        targetRole: officer.role,
-        targetUserId: officer.loginId,
-        targetUserIds: Array.from(
-          new Set(
-            [
-              officer.loginId,
-              officer.id,
-              (officer.username || '').trim().toLowerCase(),
-            ].filter(Boolean)
-          )
-        ),
+        targetUserId: officer.id,
+        targetUserIds: recipientIds,
         recipientIds,
         isGlobalEmergency: false,
         targetRoute: 'tasks',
@@ -4647,15 +4640,9 @@ export default function App() {
       workingTasksForIdGen.unshift(newTask);
       createdTasks.push(newTask);
 
-      // Routine field tasks stay in the Employee -> Supervisor workflow (no Safety Manager escalation)
+      // Strictly notify ONLY the assigned officer's account ID (no broadcast/role fan-out)
       const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
-        activeUser,
         officer,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          item.shift
-        ),
       ]);
 
       const tasksPreview = item.taskItems.slice(0, 3).join('، ');
@@ -4668,17 +4655,8 @@ export default function App() {
           .slice(2, 5)}`,
         type: 'operational',
         priority: item.priority === 'high' ? 'urgent' : 'normal',
-        targetRole: officer.role,
-        targetUserId: officer.loginId,
-        targetUserIds: Array.from(
-          new Set(
-            [
-              officer.loginId,
-              officer.id,
-              (officer.username || '').trim().toLowerCase(),
-            ].filter(Boolean)
-          )
-        ),
+        targetUserId: officer.id,
+        targetUserIds: recipientIds,
         recipientIds,
         isGlobalEmergency: false,
         targetRoute: 'tasks',
@@ -4981,9 +4959,12 @@ export default function App() {
         roomUpdates: scopedRoomMapResults,
         actorId: actorBadge,
         actorName: issuerNameAr,
+        approvedById: isDirectApproved ? actorBadge : undefined,
+        approvedByName: isDirectApproved ? issuerNameAr : undefined,
+        approvedAt: isDirectApproved ? nowIso : undefined,
         taskId: targetTask.id,
         checkedAtRiyadh: makkahNowLabel,
-        source: 'task',
+        source: isDirectApproved ? 'supervisor' : 'task',
         supervisorConfirmStatus: isDirectApproved
           ? 'confirmed'
           : 'pending_supervisor',
@@ -5064,13 +5045,21 @@ export default function App() {
     const actorBadge = activeUser.loginId || activeUser.id;
     const actorNameAr =
       getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const isP12Floor = cleanFloor === 'P12';
+    const isNonGuestCheck =
+      isNonGuestFloorId(cleanFloor) ||
+      roomKeys.every((k) => isDepartmentAreaKey(k));
     const cleanNote =
-      normalizeInput(payload.note || '') || 'غرفة شاغرة — تم الفحص';
+      normalizeInput(payload.note || '') ||
+      (isNonGuestCheck ? 'تم الفحص' : 'غرفة شاغرة — تم الفحص');
     const summaryLine = buildRoomMapSummaryNote(
       cleanFloor,
       roomKeys,
       payload.roomUpdates
     );
+
+    const isSupervisorDirectCheck =
+      isSystemAdmin(activeUser) || hasSupervisorRole(activeUser);
 
     const writeRes = await trackCloudWrite(
       patchFloorRoomMapChecksInFirestore({
@@ -5078,10 +5067,15 @@ export default function App() {
         roomUpdates: payload.roomUpdates,
         actorId: actorBadge,
         actorName: actorNameAr,
+        approvedById: isSupervisorDirectCheck ? actorBadge : undefined,
+        approvedByName: isSupervisorDirectCheck ? actorNameAr : undefined,
+        approvedAt: isSupervisorDirectCheck ? nowIso : undefined,
         note: cleanNote,
         checkedAtRiyadh,
-        source: 'vacant_quick_check',
-        supervisorConfirmStatus: 'pending_supervisor',
+        source: isSupervisorDirectCheck ? 'supervisor' : 'vacant_quick_check',
+        supervisorConfirmStatus: isSupervisorDirectCheck
+          ? 'confirmed'
+          : 'pending_supervisor',
       })
     );
 
@@ -5107,10 +5101,9 @@ export default function App() {
       ]
     );
 
-    const isP12Floor = cleanFloor === 'P12';
-    const roomsJoinedAr = isP12Floor
-      ? roomKeys.map((k) => `نقطة خريطة ${k}`).join('، ')
-      : roomKeys.join('، ');
+    const roomsJoinedAr = roomKeys
+      .map((k) => getRoomOrFacilityDisplayLabel(cleanFloor, k))
+      .join('، ');
     const quickNotif: HseNotification = {
       id: `NTF-${Date.now()}-VRM-${Math.random().toString(36).slice(2, 5)}`,
       targetRole: 'supervisor',
@@ -5119,12 +5112,16 @@ export default function App() {
       targetRoute: 'floors',
       titleAr: isP12Floor
         ? `فحص سريع لنقاط خريطة الهروب — طابق ${cleanFloor} (${roomKeys.length} نقطة)`
-        : `فحص غرفة شاغرة سريع — طابق ${cleanFloor} (${roomKeys.length})`,
+        : isNonGuestCheck
+          ? `فحص سريع للأقسام والمواقع — طابق ${cleanFloor} (${roomKeys.length})`
+          : `فحص غرفة شاغرة سريع — طابق ${cleanFloor} (${roomKeys.length})`,
       titleEn: isP12Floor
         ? `Quick Escape Map Point Check — Floor ${cleanFloor} (${roomKeys.length})`
-        : `Quick Vacant Room Check — Floor ${cleanFloor} (${roomKeys.length})`,
-      bodyAr: `أكمل ${actorNameAr} (رقم ${actorBadge}) ${isP12Floor ? 'فحص سريع لنقاط خريطة الهروب' : 'فحص غرفة شاغرة'} في طابق ${cleanFloor} (${roomsJoinedAr}) — ${summaryLine}${cleanNote ? ` · ملاحظة: ${cleanNote}` : ''} · التوقيت: ${checkedAtRiyadh}.`,
-      bodyEn: `${actorNameAr} (#${actorBadge}) submitted a quick ${isP12Floor ? 'map point' : 'vacant room'} check on Floor ${cleanFloor} (${roomKeys.join(', ')}) at ${checkedAtRiyadh}.`,
+        : isNonGuestCheck
+          ? `Quick Department Escape Map Check — Floor ${cleanFloor} (${roomKeys.length})`
+          : `Quick Vacant Room Check — Floor ${cleanFloor} (${roomKeys.length})`,
+      bodyAr: `أكمل ${actorNameAr} (رقم ${actorBadge}) ${isP12Floor ? 'فحص سريع لنقاط خريطة الهروب' : isNonGuestCheck ? 'فحص سريع لخريطة الهروب والهاتف' : 'فحص غرفة شاغرة'} في طابق ${cleanFloor} (${roomsJoinedAr}) — ${summaryLine}${cleanNote ? ` · ملاحظة: ${cleanNote}` : ''} · التوقيت: ${checkedAtRiyadh}.`,
+      bodyEn: `${actorNameAr} (#${actorBadge}) submitted a quick ${isP12Floor ? 'map point' : isNonGuestCheck ? 'department/area' : 'vacant room'} check on Floor ${cleanFloor} (${roomsJoinedAr}) at ${checkedAtRiyadh}.`,
       read: false,
       createdAt: nowIso,
     };
@@ -5143,8 +5140,8 @@ export default function App() {
 
     pushToast(
       state.lang === 'ar'
-        ? `تم تسجيل ${isP12Floor ? 'فحص نقاط خريطة الهروب' : 'فحص الغرفة الشاغرة'} بنجاح وإشعار المشرف — طابق ${cleanFloor} (${roomsJoinedAr}).`
-        : `${isP12Floor ? 'Map point' : 'Vacant room'} check saved & Supervisor notified — Floor ${cleanFloor} (${roomKeys.join(', ')}).`,
+        ? `تم تسجيل ${isP12Floor ? 'فحص نقاط خريطة الهروب' : isNonGuestCheck ? 'فحص الموقع' : 'فحص الغرفة الشاغرة'} بنجاح وإشعار المشرف — طابق ${cleanFloor} (${roomsJoinedAr}).`
+        : `${isP12Floor ? 'Map point' : isNonGuestCheck ? 'Area' : 'Vacant room'} check saved & Supervisor notified — Floor ${cleanFloor} (${roomsJoinedAr}).`,
       'success'
     );
 
@@ -5600,6 +5597,40 @@ export default function App() {
       next
     );
 
+    // Real-time Escape Route patrol sync: when a supervisor/manager approves a
+    // room-map check task, immediately confirm its checked rooms in `room_map_checks/{floor}`
+    // so other supervisors' patrol views update in real time and hide/mark them finished.
+    const approvedRoomMeta = targetTask.roomMapCheckTask;
+    if (
+      approvedRoomMeta &&
+      approvedRoomMeta.completedResults &&
+      Object.keys(approvedRoomMeta.completedResults).length > 0
+    ) {
+      const originalInspectorName =
+        targetTask.assignedToName ||
+        (targetTask.assignedToNames && targetTask.assignedToNames[0]) ||
+        actorNameAr;
+      const originalInspectorId =
+        targetTask.assignedToId ||
+        (targetTask.assignedToIds && targetTask.assignedToIds[0]) ||
+        actorBadge;
+      void patchFloorRoomMapChecksInFirestore({
+        floor: approvedRoomMeta.floor,
+        roomUpdates: approvedRoomMeta.completedResults,
+        actorId: actorBadge,
+        actorName: actorNameAr,
+        checkedById: originalInspectorId,
+        checkedByName: originalInspectorName,
+        approvedById: actorBadge,
+        approvedByName: actorNameAr,
+        approvedAt: nowIso,
+        taskId: targetTask.id,
+        checkedAtRiyadh: makkahTimestamp,
+        source: 'task',
+        supervisorConfirmStatus: 'confirmed',
+      });
+    }
+
     if (writeRes.ok) {
       pushToast(
         isManagerFinalApproval
@@ -5791,8 +5822,13 @@ export default function App() {
       return null;
     }
 
+    const existingToEdit = payload.editingReportId
+      ? stateRef.current.reports.find((r) => r.id === payload.editingReportId)
+      : undefined;
+    const isResubmissionEdit = Boolean(existingToEdit);
+
     const fingerprint = [
-      'investigation',
+      isResubmissionEdit ? `investigation-edit-${existingToEdit!.id}` : 'investigation',
       activeUser.id,
       String(payload.title || '').trim(),
       payload.floor,
@@ -5802,13 +5838,16 @@ export default function App() {
     const nowIso = new Date().toISOString();
     const riyadhTs = formatMakkahTimestamp(nowIso, true);
     const makkahYear = getMakkahCurrentYear();
-    const reportId = allocateLocalInvestigationId(
-      stateRef.current.reports.map((r) => r.id),
-      makkahYear
-    );
+    const reportId = existingToEdit
+      ? existingToEdit.id
+      : allocateLocalInvestigationId(
+          stateRef.current.reports.map((r) => r.id),
+          makkahYear
+        );
 
     const isManagerActor = isExclusiveSafetyManager(activeUser, isPreviewMode);
-    const immediateApprove = isManagerActor;
+    const immediateApprove =
+      isManagerActor && payload.approveImmediatelyByManager;
 
     const actorNameAr =
       getLocalizedUserName(activeUser, 'ar')
@@ -5816,42 +5855,64 @@ export default function App() {
         .trim() || activeUser.name;
     const actorRoleAr = getRoleLabel('ar', activeUser.role);
 
-    const preparerStamp = buildOfficialStamp(activeUser, 'preparer', nowIso);
+    const preparerStamp =
+      existingToEdit?.preparerStamp ||
+      buildOfficialStamp(activeUser, 'preparer', nowIso);
     const supervisorStamp = !isManagerActor
       ? buildOfficialStamp(activeUser, 'supervisor', nowIso)
-      : undefined;
+      : existingToEdit?.supervisorStamp;
     const managerStamp = immediateApprove
       ? buildOfficialStamp(activeUser, 'executive', nowIso)
       : undefined;
 
     const officialManagerLabel = `${actorNameAr} — مدير السلامة`;
+    const effectiveSupervisorSig = !isManagerActor
+      ? payload.signatureDataUrl ||
+        existingToEdit?.supervisorSignature ||
+        existingToEdit?.investigationData?.supervisorSignature ||
+        undefined
+      : existingToEdit?.supervisorSignature ||
+        existingToEdit?.investigationData?.supervisorSignature ||
+        undefined;
 
     const enrichedInvestigationData = {
       ...payload.investigationData,
-      preparerName: actorNameAr,
-      preparerRoleAr: actorRoleAr,
-      preparedDateMakkah: riyadhTs,
+      preparerName:
+        existingToEdit?.investigationData?.preparerName || actorNameAr,
+      preparerRoleAr:
+        existingToEdit?.investigationData?.preparerRoleAr || actorRoleAr,
+      preparedDateMakkah:
+        existingToEdit?.investigationData?.preparedDateMakkah || riyadhTs,
       ...(!isManagerActor
         ? {
             supervisorVerifiedBy: actorNameAr,
             supervisorVerifiedAt: riyadhTs,
-            supervisorSignature: payload.signatureDataUrl || undefined,
+            supervisorSignature: effectiveSupervisorSig,
           }
-        : {}),
-      ...(immediateApprove
-        ? {
-            managerApprovedBy: officialManagerLabel,
-            managerApprovedAt: riyadhTs,
-            managerSignature: payload.signatureDataUrl || undefined,
-          }
-        : {}),
+        : {
+            supervisorVerifiedBy:
+              existingToEdit?.investigationData?.supervisorVerifiedBy,
+            supervisorVerifiedAt:
+              existingToEdit?.investigationData?.supervisorVerifiedAt,
+            supervisorSignature: effectiveSupervisorSig,
+          }),
+      managerApprovedBy: immediateApprove ? officialManagerLabel : undefined,
+      managerApprovedAt: immediateApprove ? riyadhTs : undefined,
+      managerSignature:
+        immediateApprove && payload.signatureDataUrl
+          ? payload.signatureDataUrl
+          : undefined,
     };
 
-    const creationLog: ReportUpdateLogEntry = {
+    const actionLog: ReportUpdateLogEntry = {
       id: `LOG-${Date.now()}-INV-${Math.random().toString(36).slice(2, 5)}`,
-      action: immediateApprove
-        ? 'إنشاء واعتماد نهائي مباشر لتقرير التحقيق في الحادث من مدير السلامة'
-        : 'إنشاء وتحقق مشرف الوردية — رفع تقرير التحقيق مباشرة لاعتماد مدير السلامة',
+      action: isResubmissionEdit
+        ? immediateApprove
+          ? 'تعديل واعتماد نهائي لتقرير التحقيق في الحادث من مدير السلامة'
+          : 'تعديل وإعادة إرسال تقرير التحقيق بعد التصحيح إلى مدير السلامة'
+        : immediateApprove
+          ? 'إنشاء واعتماد نهائي مباشر لتقرير التحقيق في الحادث من مدير السلامة'
+          : 'إنشاء وتحقق مشرف الوردية — رفع تقرير التحقيق مباشرة لاعتماد مدير السلامة',
       actorId: activeUser.id,
       actorName: actorNameAr,
       actorRoleAr,
@@ -5860,37 +5921,42 @@ export default function App() {
     };
 
     const newReport: HseReport = {
+      ...(existingToEdit ? existingToEdit : {}),
       id: reportId,
       category: 'incident',
       approvalTrack: 'emergency_entrapment',
       title: payload.title.slice(0, 290),
-      floor: payload.floor || 'G',
+      floor: payload.floor || 'P11',
       area: payload.area || 'فندق بولمان زمزم مكة',
       severity: payload.severity || 'high',
       status: immediateApprove ? 'approved' : 'pending_manager',
       notes: payload.notes,
       photos: payload.photos,
-      createdById: activeUser.id,
-      createdByLoginId: activeUser.loginId,
-      createdByName: actorNameAr,
-      createdAt: nowIso,
+      createdById: existingToEdit?.createdById || activeUser.id,
+      createdByLoginId: existingToEdit?.createdByLoginId || activeUser.loginId,
+      createdByName: existingToEdit?.createdByName || actorNameAr,
+      createdAt: existingToEdit?.createdAt || nowIso,
       updatedAt: nowIso,
       supervisorNotes: !isManagerActor
-        ? 'تم التحقق الميداني من مشرف الوردية ورفع تقرير التحقيق مباشرة للاعتماد النهائي لمدير السلامة.'
-        : '',
-      supervisorSignature:
-        !isManagerActor && payload.signatureDataUrl
-          ? payload.signatureDataUrl
-          : undefined,
+        ? isResubmissionEdit
+          ? 'تم تعديل واستكمال ملاحظات مدير السلامة وإعادة إرسال تقرير التحقيق للاعتماد النهائي.'
+          : 'تم التحقق الميداني من مشرف الوردية ورفع تقرير التحقيق مباشرة للاعتماد النهائي لمدير السلامة.'
+        : existingToEdit?.supervisorNotes || '',
+      supervisorSignature: effectiveSupervisorSig,
       ...(!isManagerActor
         ? {
             reviewedById: activeUser.id,
             reviewedByLoginId: activeUser.loginId,
+            reviewedByName: actorNameAr,
+            reviewedAt: nowIso,
           }
-        : {}),
-      reviewedByName: !isManagerActor ? actorNameAr : '',
-      reviewedAt: !isManagerActor ? nowIso : '',
-      ...(immediateApprove ? { approvedAt: nowIso } : {}),
+        : {
+            reviewedById: existingToEdit?.reviewedById,
+            reviewedByLoginId: existingToEdit?.reviewedByLoginId,
+            reviewedByName: existingToEdit?.reviewedByName || '',
+            reviewedAt: existingToEdit?.reviewedAt || '',
+          }),
+      approvedAt: immediateApprove ? nowIso : undefined,
       managerNotified: true,
       managerNotifiedAt: nowIso,
       managerSignature:
@@ -5902,20 +5968,24 @@ export default function App() {
         : undefined,
       managerApprovedBy: immediateApprove ? officialManagerLabel : undefined,
       managerApprovedAt: immediateApprove ? nowIso : undefined,
+      managerReturnedAt: undefined,
+      managerReturnedBy: undefined,
       locked: immediateApprove,
       preparerStamp,
       supervisorStamp,
       managerStamp,
-      updateHistory: [creationLog],
+      updateHistory: [...(existingToEdit?.updateHistory || []), actionLog],
       investigationData: enrichedInvestigationData,
     };
 
     const next = updateLocalState((prev) => ({
       ...prev,
-      reports: [newReport, ...prev.reports],
+      reports: isResubmissionEdit
+        ? prev.reports.map((r) => (r.id === reportId ? newReport : r))
+        : [newReport, ...prev.reports],
     }));
 
-    // Strictly ONE Firestore write on submit (zero background writes / zero extra notification writes)
+    // Strictly ONE Firestore write on submit (updates the exact same doc ID on edit/resubmit)
     let savedReport: HseReport = newReport;
     const writeRes = await trackCloudWrite(
       saveReportToFirestore(newReport, next, activeUser.id).then(
@@ -5963,10 +6033,18 @@ export default function App() {
           targetRoute: 'final_reports',
           reportId: savedReport.id,
           priority: 'urgent',
-          titleAr: `تقرير تحقيق في حادث بانتظار اعتماد مدير السلامة: ${savedReport.id}`,
-          titleEn: `Incident Investigation Awaiting Manager Approval: ${savedReport.id}`,
-          bodyAr: `أعدّ ${actorNameAr} تقرير التحقيق في الحادث (${savedReport.title}) ورفعه للاعتماد والختم النهائي.`,
-          bodyEn: `${actorNameAr} submitted Incident Investigation (${savedReport.title}) for final Safety Manager approval.`,
+          titleAr: isResubmissionEdit
+            ? `إعادة إرسال تقرير تحقيق بعد التصحيح: ${savedReport.id}`
+            : `تقرير تحقيق في حادث بانتظار اعتماد مدير السلامة: ${savedReport.id}`,
+          titleEn: isResubmissionEdit
+            ? `Revised Incident Investigation Resubmitted: ${savedReport.id}`
+            : `Incident Investigation Awaiting Manager Approval: ${savedReport.id}`,
+          bodyAr: isResubmissionEdit
+            ? `قام ${actorNameAr} بتعديل وإعادة إرسال تقرير التحقيق في الحادث (${savedReport.title}) بعد التصحيح بانتظار اعتماد مدير السلامة (محمد العصيمي).`
+            : `أعدّ ${actorNameAr} تقرير التحقيق في الحادث (${savedReport.title}) ورفعه للاعتماد والختم النهائي.`,
+          bodyEn: isResubmissionEdit
+            ? `${actorNameAr} revised and resubmitted Incident Investigation (${savedReport.title}) for Safety Manager approval.`
+            : `${actorNameAr} submitted Incident Investigation (${savedReport.title}) for final Safety Manager approval.`,
           read: false,
           createdAt: nowIso,
         };
@@ -5981,9 +6059,13 @@ export default function App() {
         );
       }
       pushToast(
-        immediateApprove
-          ? `تم حفظ واعتماد تقرير التحقيق (${reportId}) نهائياً بنجاح.`
-          : `تم حفظ تقرير التحقيق (${reportId}) ورفعه مباشرة للاعتماد النهائي لمدير السلامة.`,
+        isResubmissionEdit
+          ? immediateApprove
+            ? `تم تعديل واعتماد تقرير التحقيق (${reportId}) نهائياً بنجاح.`
+            : `تم تعديل وإعادة إرسال تقرير التحقيق (${reportId}) بنجاح إلى مدير السلامة.`
+          : immediateApprove
+            ? `تم حفظ واعتماد تقرير التحقيق (${reportId}) نهائياً بنجاح.`
+            : `تم حفظ تقرير التحقيق (${reportId}) ورفعه مباشرة للاعتماد النهائي لمدير السلامة.`,
         'success'
       );
     }
@@ -6487,21 +6569,66 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
+    const riyadhTs = formatMakkahTimestamp(nowIso, true);
+    const isInvestigation = isIncidentInvestigationReport(target);
+    const actorNameAr =
+      getLocalizedUserName(activeUser, 'ar')
+        .replace(/\s*\|\s*[A-Za-z][^|]*$/g, '')
+        .trim() || activeUser.name;
     const cleanNotes =
       normalizeInput(managerNotes) ||
       (state.lang === 'ar'
-        ? 'أُعيد من مدير السلامة لمراجعة المشرف واستكمال الملاحظات.'
-        : 'Returned by Safety Manager for Supervisor review.');
+        ? isInvestigation
+          ? 'أُعيد تقرير التحقيق من مدير السلامة للتصحيح واستكمال الملاحظات.'
+          : 'أُعيد من مدير السلامة لمراجعة المشرف واستكمال الملاحظات.'
+        : isInvestigation
+          ? 'Incident Investigation returned by Safety Manager for correction.'
+          : 'Returned by Safety Manager for Supervisor review.');
+
+    const nextStatus: WorkflowStatus = isInvestigation
+      ? 'returned'
+      : 'pending_supervisor';
+
+    const cleanedInvestigationData = target.investigationData
+      ? {
+          ...target.investigationData,
+          managerApprovedAt: undefined,
+          managerApprovedBy: undefined,
+          managerSignature: undefined,
+        }
+      : undefined;
+
+    const returnLogEntry: ReportUpdateLogEntry = {
+      id: `LOG-${Date.now()}-RET-${Math.random().toString(36).slice(2, 5)}`,
+      action: isInvestigation
+        ? 'إعادة تقرير التحقيق للتصحيح من مدير السلامة'
+        : 'إعادة التقرير من مدير السلامة لمراجعة المشرف',
+      actorId: activeUser.id,
+      actorName: actorNameAr,
+      actorRoleAr: getRoleLabel('ar', activeUser.role),
+      timestamp: nowIso,
+      riyadhTimestamp: riyadhTs,
+      note: cleanNotes,
+    };
 
     const updatedReport: HseReport = {
       ...target,
-      status: 'pending_supervisor',
+      status: nextStatus,
       managerNotified: false,
       managerNotes: cleanNotes,
+      managerReturnedAt: nowIso,
+      managerReturnedBy: actorNameAr,
+      approvedAt: undefined,
       managerApprovedAt: undefined,
       managerApprovedBy: undefined,
+      managerSignature: undefined,
+      managerStamp: undefined,
       locked: false,
       updatedAt: nowIso,
+      ...(cleanedInvestigationData
+        ? { investigationData: cleanedInvestigationData }
+        : {}),
+      updateHistory: [...(target.updateHistory || []), returnLogEntry],
     };
 
     const reviewingSup = findSupervisorByName(
@@ -6512,8 +6639,11 @@ export default function App() {
       stateRef.current.users,
       [
         target.createdById,
+        target.createdByLoginId,
+        target.reviewedById,
+        target.reviewedByLoginId,
         reviewingSup,
-        ...(reviewingSup
+        ...(reviewingSup || isInvestigation
           ? []
           : resolveActiveShiftSupervisors(
               stateRef.current.users,
@@ -6527,14 +6657,24 @@ export default function App() {
     const newNotif: HseNotification = {
       id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       targetRole: 'supervisor',
+      targetUserId: target.createdById,
       recipientIds: managerReturnRecipients,
       isGlobalEmergency: false,
-      targetRoute: 'supervisor_review',
+      targetRoute: isInvestigation ? 'incident_investigation' : 'supervisor_review',
       reportId: target.id,
-      titleAr: `إعادة تقرير من مدير السلامة: ${target.id}`,
-      titleEn: `Returned by Safety Manager: ${target.id}`,
-      bodyAr: `أعاد المدير ${activeUser.name} التقرير (${target.title}) للمراجعة: ${cleanNotes}`,
-      bodyEn: `Manager ${activeUser.name} returned (${target.title}): ${cleanNotes}`,
+      priority: isInvestigation ? 'urgent' : 'normal',
+      titleAr: isInvestigation
+        ? `تقرير تحقيق معاد للتصحيح من مدير السلامة: ${target.id}`
+        : `إعادة تقرير من مدير السلامة: ${target.id}`,
+      titleEn: isInvestigation
+        ? `Incident Investigation Returned for Correction: ${target.id}`
+        : `Returned by Safety Manager: ${target.id}`,
+      bodyAr: isInvestigation
+        ? `أعاد مدير السلامة ${actorNameAr} تقرير التحقيق (${target.title}) للتصحيح: ${cleanNotes}`
+        : `أعاد المدير ${activeUser.name} التقرير (${target.title}) للمراجعة: ${cleanNotes}`,
+      bodyEn: isInvestigation
+        ? `Safety Manager ${activeUser.name} returned investigation (${target.title}) for correction: ${cleanNotes}`
+        : `Manager ${activeUser.name} returned (${target.title}): ${cleanNotes}`,
       read: false,
       createdAt: nowIso,
     };
@@ -6547,20 +6687,37 @@ export default function App() {
     void syncReportPatchAndNotifications(
       reportId,
       {
-        status: 'pending_supervisor',
+        status: nextStatus,
         managerNotified: false,
         managerNotes: cleanNotes,
+        managerReturnedAt: nowIso,
+        managerReturnedBy: actorNameAr,
         locked: false,
         updatedAt: nowIso,
+        ...(cleanedInvestigationData
+          ? { investigationData: cleanedInvestigationData }
+          : {}),
       },
       [newNotif],
-      next
+      next,
+      returnLogEntry,
+      [
+        'approvedAt',
+        'managerApprovedAt',
+        'managerApprovedBy',
+        'managerSignature',
+        'managerStamp',
+      ]
     );
 
     pushToast(
       state.lang === 'ar'
-        ? 'تمت إعادة التقرير إلى مشرف السلامة بملاحظات المدير.'
-        : 'Report returned to Safety Supervisor.',
+        ? isInvestigation
+          ? `تمت إعادة تقرير التحقيق (${target.id}) للتصحيح وإشعار المشرف المُرسل.`
+          : 'تمت إعادة التقرير إلى مشرف السلامة بملاحظات المدير.'
+        : isInvestigation
+          ? `Investigation (${target.id}) returned for correction and supervisor notified.`
+          : 'Report returned to Safety Supervisor.',
       'info'
     );
   };
@@ -7699,9 +7856,12 @@ export default function App() {
       case 'reports_archive':
       case 'inspections':
       case 'elevator_reports':
-      case 'incident_investigation':
       case 'oversight':
         needed.add('reports');
+        break;
+      case 'incident_investigation':
+        needed.add('reports');
+        needed.add('medical_cases');
         break;
       case 'tasks':
       case 'floors':
@@ -11654,6 +11814,7 @@ export default function App() {
                     lang={state.lang}
                     currentUser={activeUser}
                     reports={state.reports}
+                    medicalCases={state.medicalCases || []}
                     floors={state.floors}
                     facilityAreaOptions={dropdownOptionsConfig.facilityAreaTypes}
                     responsibleDepartmentOptions={
@@ -11663,6 +11824,10 @@ export default function App() {
                     onManagerApproveReport={handleManagerApproveReport}
                     onPrintReport={handlePrintReport}
                     onPreviewPhoto={(src) => setLightboxPhoto(src)}
+                    initialEditReportId={pendingEditInvestigationId}
+                    onConsumedInitialEditReport={() =>
+                      setPendingEditInvestigationId(null)
+                    }
                   />
                 )}
 
@@ -12144,6 +12309,30 @@ export default function App() {
           report={inspectedReport}
           canUnlock={canUnlockApprovedRecord(activeUser)}
           onUnlockReport={handleUnlockReport}
+          canEditReturnedInvestigation={
+            Boolean(inspectedReport.investigationData) &&
+            isIncidentInvestigationReturned(inspectedReport) &&
+            canAccessIncidentInvestigation(activeUser) &&
+            (isExclusiveSafetyManager(activeUser) ||
+              isSystemAdmin(activeUser) ||
+              activeUser?.role === 'deputy_manager' ||
+              matchesEmployeeIdentifier(
+                [
+                  inspectedReport.createdById,
+                  inspectedReport.createdByLoginId,
+                  inspectedReport.reviewedById,
+                  inspectedReport.reviewedByLoginId,
+                ],
+                activeUser
+              ) ||
+              (!inspectedReport.createdById &&
+                !inspectedReport.createdByLoginId))
+          }
+          onEditReturnedInvestigation={(rep) => {
+            setInspectedReportId(null);
+            setPendingEditInvestigationId(rep.id);
+            setActiveRoute('incident_investigation');
+          }}
           onClose={() => setInspectedReportId(null)}
           onPrint={handlePrintReport}
           onSaveReportFile={handleSaveReportFile}

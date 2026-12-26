@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   Clock,
   Download,
+  Edit3,
   Eye,
   FilePlus2,
   FileSearch,
@@ -13,6 +14,7 @@ import {
   MapPin,
   Plus,
   Printer,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -22,21 +24,33 @@ import {
   UserCheck,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
-import { type ChangeEvent, useMemo, useRef, useState } from 'react';
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { OfficialIncidentInvestigationCard } from '../components/OfficialIncidentInvestigationCard';
 import { SignaturePad } from '../components/SignaturePad';
 import { getLocalizedUserName, getRoleLabel } from '../i18n';
 import type {
   HseReport,
+  IncidentAreaManagerStatus,
   IncidentInvestigationCategory,
   IncidentInvestigationData,
   IncidentPpeStatus,
   IncidentWitnessEntry,
   Language,
+  MedicalCase,
+  MedicalHospitalKey,
   SeverityLevel,
   UserAccount,
 } from '../types';
+import {
+  CUSTOM_LOCATION_AREA_VALUE,
+  ELECTRICAL_ROOM_AREA,
+  HOTEL_LOCATION_FLOORS,
+  HOTEL_LOCATION_ZONES,
+  getAvailableAreasForFloor,
+  isTechnicalRoomArea,
+} from '../utils/hotelLocationConfig';
 import {
   compressAttachedPhotos,
   estimateDataUrlByteSize,
@@ -55,11 +69,17 @@ import {
 } from '../utils/makkahTime';
 import {
   canAccessIncidentInvestigation,
+  hasSupervisorRole,
   isExclusiveSafetyManager,
   isIncidentInvestigationReport,
+  isSystemAdmin,
+  matchesEmployeeIdentifier,
 } from '../utils/permissions';
+import { isIncidentInvestigationReturned } from '../utils/supervisorReview';
+import { getMedicalCaseTypeLabel } from '../utils/whatsappTemplates';
 
 export interface IncidentInvestigationSubmitPayload {
+  editingReportId?: string;
   title: string;
   floor: string;
   area: string;
@@ -75,6 +95,7 @@ interface IncidentInvestigationViewProps {
   lang: Language;
   currentUser: UserAccount;
   reports: HseReport[];
+  medicalCases: MedicalCase[];
   floors: string[];
   facilityAreaOptions?: string[];
   responsibleDepartmentOptions?: string[];
@@ -88,6 +109,8 @@ interface IncidentInvestigationViewProps {
   ) => void;
   onPrintReport: (reportId: string) => void;
   onPreviewPhoto: (src: string) => void;
+  initialEditReportId?: string | null;
+  onConsumedInitialEditReport?: () => void;
 }
 
 const CATEGORY_OPTIONS: Array<{
@@ -120,31 +143,41 @@ const CATEGORY_OPTIONS: Array<{
 const PULLMAN_INVESTIGATION_FLOOR_OPTIONS: Array<{
   value: string;
   labelAr: string;
-}> = [
-  { value: 'G', labelAr: 'الأرضي / البهو (G)' },
-  { value: 'M', labelAr: 'الميزانين (M)' },
-  { value: 'M1', labelAr: 'الطابق M1' },
-  { value: 'M2', labelAr: 'الطابق M2' },
-  { value: 'P', labelAr: 'البوديوم (P)' },
-  { value: 'P11', labelAr: 'الطابق P11' },
-  { value: 'P12', labelAr: 'الطابق P12' },
-  { value: 'P13', labelAr: 'الطابق P13' },
-  ...Array.from({ length: 33 }, (_, idx) => {
-    const num = String(idx + 1).padStart(2, '0');
-    return { value: num, labelAr: `الطابق ${num}` };
-  }),
+}> = HOTEL_LOCATION_FLOORS.map((fl) => ({
+  value: fl,
+  labelAr: `الطابق ${fl}`,
+}));
+
+const INCIDENT_TYPE_OPTIONS: readonly string[] = [
+  'انزلاق / تعثر',
+  'سقوط',
+  'احتجاز مصعد',
+  'حرق',
+  'كهرباء',
+  'إغماء / حالة طبية',
+  'حريق / دخان',
+  'تلفيات',
+  'أخرى',
 ];
 
-const FACILITY_AREA_TYPE_OPTIONS: readonly string[] = [
-  'مطعم / مقهى / مطبخ',
-  'دورات مياه / مغاسل',
-  'غرفة نزيل',
-  'ممر / ردهة طابق',
-  'مصعد / سلم كهربائي / سلم طوارئ',
-  'البهو الرئيسي / الاستقبال',
-  'منطقة التحميل والخدمات',
-  'غرفة فنية / خدمات',
+const AREA_MANAGER_STATUS_OPTIONS: Array<{
+  value: IncidentAreaManagerStatus;
+  labelAr: string;
+}> = [
+  { value: 'present_on_site', labelAr: 'متواجد بالموقع' },
+  { value: 'contacted_by_phone', labelAr: 'تم التواصل هاتفياً' },
+  { value: 'not_present', labelAr: 'غير متواجد' },
 ];
+
+const MEDICAL_HOSPITAL_LABELS_AR: Record<MedicalHospitalKey, string> = {
+  hospital_ajyad: 'مستشفى أجياد للطوارئ',
+  hospital_jiwar: 'مستشفى جوار',
+  hospital_king_faisal: 'مستشفى الملك فيصل',
+  hospital_al_noor: 'مستشفى النور التخصصي',
+  hospital_al_bait: 'مستشفى البيت الطبي',
+  hospital_other: 'مستشفى آخر',
+  none: '',
+};
 
 const HOTEL_RESPONSIBLE_DEPARTMENTS: readonly string[] = [
   'الأغذية والمشروبات (F&B)',
@@ -162,28 +195,77 @@ const PPE_OPTIONS: Array<{ value: IncidentPpeStatus; labelAr: string }> = [
   { value: 'not_applicable', labelAr: 'لا ينطبق' },
 ];
 
+function normalizeFloorForHotelConfig(rawFloor?: string): string | null {
+  const cleaned = String(rawFloor || '')
+    .trim()
+    .replace(/^(الدور|الطابق)\s*/i, '')
+    .trim()
+    .toUpperCase();
+  if (!cleaned) return null;
+  if (HOTEL_LOCATION_FLOORS.includes(cleaned)) return cleaned;
+  const num = Number.parseInt(cleaned, 10);
+  if (Number.isFinite(num) && num >= 1 && num <= 33) {
+    const padded = String(num).padStart(2, '0');
+    if (HOTEL_LOCATION_FLOORS.includes(padded)) return padded;
+  }
+  return null;
+}
+
+function extractRoomNumberCandidate(rawLocation?: string): string {
+  const clean = String(rawLocation || '').trim();
+  if (!clean) return '';
+  if (/^\d{3,4}[A-Za-z]?$/.test(clean)) return clean;
+  const match = clean.match(/(?:غرفة|غرفه|room|rm)?\s*#?\s*(\d{3,4})/i);
+  return match ? match[1] : '';
+}
+
+function inferIncidentTypeFromMedicalCase(mc: MedicalCase): string {
+  const combined = `${mc.medicalCaseType || ''} ${mc.medicalCaseLabel || ''} ${mc.medicalCaseTypeOther || ''} ${mc.details || ''}`.toLowerCase();
+  if (mc.medicalCaseType === 'fall_fracture' || /سقوط|كسر|fall/.test(combined)) {
+    return 'سقوط';
+  }
+  if (/انزلاق|تعثر|slip|trip/.test(combined)) {
+    return 'انزلاق / تعثر';
+  }
+  if (mc.medicalCaseType === 'burn' || /حرق|burn/.test(combined)) {
+    return 'حرق';
+  }
+  if (/مصعد|احتجاز|elevator/.test(combined)) {
+    return 'احتجاز مصعد';
+  }
+  if (/كهرباء|صعق|electric/.test(combined)) {
+    return 'كهرباء';
+  }
+  if (mc.medicalCaseType) {
+    return 'إغماء / حالة طبية';
+  }
+  return '';
+}
+
+function getMedicalCaseDisplayId(mc: MedicalCase): string {
+  const rec = mc as unknown as {
+    id?: string;
+    caseId?: string;
+    caseNumber?: string;
+  };
+  return String(rec.id || rec.caseId || rec.caseNumber || '').trim();
+}
+
 export function IncidentInvestigationView({
   lang,
   currentUser,
   reports,
-  floors,
-  facilityAreaOptions,
+  medicalCases,
   responsibleDepartmentOptions,
   onSubmitInvestigation,
   onManagerApproveReport,
   onPrintReport,
   onPreviewPhoto,
+  initialEditReportId,
+  onConsumedInitialEditReport,
 }: IncidentInvestigationViewProps) {
   const hasAccess = canAccessIncidentInvestigation(currentUser);
   const isSafetyManager = isExclusiveSafetyManager(currentUser);
-
-  const activeFacilityAreaOptions = useMemo<string[]>(
-    () =>
-      Array.isArray(facilityAreaOptions) && facilityAreaOptions.length > 0
-        ? facilityAreaOptions
-        : [...FACILITY_AREA_TYPE_OPTIONS],
-    [facilityAreaOptions]
-  );
 
   const activeResponsibleDepartmentOptions = useMemo<string[]>(
     () =>
@@ -194,8 +276,32 @@ export function IncidentInvestigationView({
     [responsibleDepartmentOptions]
   );
 
+  const sortedMedicalCases = useMemo<MedicalCase[]>(() => {
+    const list = Array.isArray(medicalCases) ? medicalCases : [];
+    return [...list].sort((a, b) => {
+      const dateTimeA = a.date ? `${a.date}T${a.time || '00:00'}` : '';
+      const dateTimeB = b.date ? `${b.date}T${b.time || '00:00'}` : '';
+      const timeA = Date.parse(a.createdAt || dateTimeA);
+      const timeB = Date.parse(b.createdAt || dateTimeB);
+      const msA = Number.isFinite(timeA) ? timeA : 0;
+      const msB = Number.isFinite(timeB) ? timeB : 0;
+      if (msB !== msA) return msB - msA;
+      return getMedicalCaseDisplayId(b).localeCompare(
+        getMedicalCaseDisplayId(a)
+      );
+    });
+  }, [medicalCases]);
+
   const [activeTab, setActiveTab] = useState<'create' | 'archive'>('create');
   const [showLivePreview, setShowLivePreview] = useState(false);
+
+  // Track manually touched fields vs. auto-filled fields so linking/switching a medical case never overwrites user edits
+  const touchedFieldsRef = useRef<Set<string>>(new Set());
+  const autoFilledFieldsRef = useRef<Set<string>>(new Set());
+  const markFieldTouched = (field: string) => {
+    touchedFieldsRef.current.add(field);
+    autoFilledFieldsRef.current.delete(field);
+  };
 
   // Category Selector
   const [incidentCategory, setIncidentCategory] =
@@ -208,13 +314,14 @@ export function IncidentInvestigationView({
   const [incidentTime, setIncidentTime] = useState(() =>
     getMakkahCurrentHHMM()
   );
-  const [floor, setFloor] = useState<string>('G');
+  const [incidentType, setIncidentType] = useState<string>('');
+  const [linkedMedicalCaseId, setLinkedMedicalCaseId] = useState<string>('');
+  const [floor, setFloor] = useState<string>('P11');
   const [facilityType, setFacilityType] = useState<string>(
-    () =>
-      activeFacilityAreaOptions.includes('البهو الرئيسي / الاستقبال')
-        ? 'البهو الرئيسي / الاستقبال'
-        : activeFacilityAreaOptions[0] || 'البهو الرئيسي / الاستقبال'
+    () => getAvailableAreasForFloor('P11')[0] || 'اللوبي'
   );
+  const [customFacilityType, setCustomFacilityType] = useState<string>('');
+  const [locationZone, setLocationZone] = useState<'' | 'Zone 1' | 'Zone 2'>('');
   const [incidentLocation, setIncidentLocation] = useState('');
   const [responsibleDepartment, setResponsibleDepartment] = useState<string>(
     () =>
@@ -227,21 +334,87 @@ export function IncidentInvestigationView({
   );
   const [severity, setSeverity] = useState<SeverityLevel>('high');
 
-  const handleSelectFacilityType = (nextFacility: string) => {
-    setFacilityType(nextFacility);
+  const floorAreaOptions = useMemo<string[]>(
+    () => getAvailableAreasForFloor(floor),
+    [floor]
+  );
+
+  const isTechRoomSelected = isTechnicalRoomArea(facilityType);
+  const isCustomFacilitySelected = facilityType === CUSTOM_LOCATION_AREA_VALUE;
+
+  const autoMapResponsibleDepartment = (nextFacility: string) => {
+    if (touchedFieldsRef.current.has('responsibleDepartment')) return;
     if (
-      nextFacility === 'مطعم / مقهى / مطبخ' &&
+      /مطعم|مطبخ|كافتيريا|الروم سيرفس|الستيورد|الأغذية/.test(nextFacility) &&
       activeResponsibleDepartmentOptions.includes('الأغذية والمشروبات (F&B)')
     ) {
       setResponsibleDepartment('الأغذية والمشروبات (F&B)');
     } else if (
-      (nextFacility === 'دورات مياه / مغاسل' || nextFacility === 'غرفة نزيل') &&
+      /غرف النزلاء|قسم النظافة|مغسلة/.test(nextFacility) &&
       activeResponsibleDepartmentOptions.includes(
         'الإشراف الداخلي (Housekeeping)'
       )
     ) {
       setResponsibleDepartment('الإشراف الداخلي (Housekeeping)');
+    } else if (
+      /غرفة كهربائية|غرفة ميكانيكا|قسم الصيانة|غرف المصاعد/.test(nextFacility) &&
+      activeResponsibleDepartmentOptions.includes(
+        'الصيانة الهندسية (Engineering)'
+      )
+    ) {
+      setResponsibleDepartment('الصيانة الهندسية (Engineering)');
+    } else if (
+      /اللوبي|قسم الاستقبال/.test(nextFacility) &&
+      activeResponsibleDepartmentOptions.includes(
+        'المكاتب الأمامية وعلاقات النزلاء (Front Office)'
+      )
+    ) {
+      setResponsibleDepartment(
+        'المكاتب الأمامية وعلاقات النزلاء (Front Office)'
+      );
+    } else if (
+      /قسم السلامة/.test(nextFacility) &&
+      activeResponsibleDepartmentOptions.includes(
+        'الأمن والسلامة (Safety & Security)'
+      )
+    ) {
+      setResponsibleDepartment('الأمن والسلامة (Safety & Security)');
     }
+  };
+
+  const handleSelectFloor = (nextFloor: string, isUserAction = true) => {
+    if (isUserAction) markFieldTouched('floor');
+    setFloor(nextFloor);
+    const nextAreas = getAvailableAreasForFloor(nextFloor);
+    const keepCurrent =
+      facilityType === CUSTOM_LOCATION_AREA_VALUE ||
+      isTechnicalRoomArea(facilityType) ||
+      nextAreas.includes(facilityType);
+    if (!keepCurrent) {
+      const fallbackArea = nextAreas[0] || CUSTOM_LOCATION_AREA_VALUE;
+      setFacilityType(fallbackArea);
+      if (fallbackArea !== CUSTOM_LOCATION_AREA_VALUE) {
+        setCustomFacilityType('');
+      }
+      if (!isTechnicalRoomArea(fallbackArea)) {
+        setLocationZone('');
+      }
+      autoMapResponsibleDepartment(fallbackArea);
+    }
+  };
+
+  const handleSelectFacilityType = (nextFacility: string) => {
+    markFieldTouched('facilityType');
+    setFacilityType(nextFacility);
+    if (nextFacility !== CUSTOM_LOCATION_AREA_VALUE) {
+      setCustomFacilityType('');
+    }
+    if (isTechnicalRoomArea(nextFacility)) {
+      setLocationZone((prev) => prev || 'Zone 1');
+    } else {
+      setLocationZone('');
+    }
+    autoMapResponsibleDepartment(nextFacility);
   };
 
   // Section 2: بيانات الشخص المصاب (or Property Damage)
@@ -267,10 +440,198 @@ export function IncidentInvestigationView({
   const [responsibleOrCausingParty, setResponsibleOrCausingParty] =
     useState('');
 
-  // Section 3: بيانات الشهود (up to 3)
+  // Section 3: بيانات الشهود (up to 3) + أقوال مسؤول المكان (اختياري)
   const [witnesses, setWitnesses] = useState<IncidentWitnessEntry[]>([
     { name: '', phone: '', role: '' },
   ]);
+  const [areaManagerStatus, setAreaManagerStatus] = useState<
+    '' | IncidentAreaManagerStatus
+  >('');
+  const [areaManagerName, setAreaManagerName] = useState('');
+  const [areaManagerRoleDept, setAreaManagerRoleDept] = useState('');
+  const [areaManagerStatement, setAreaManagerStatement] = useState('');
+
+  const handleSelectMedicalCase = (caseId: string) => {
+    setLinkedMedicalCaseId(caseId);
+    if (!caseId) return;
+    const mc = sortedMedicalCases.find(
+      (item) => getMedicalCaseDisplayId(item) === caseId
+    );
+    if (!mc) return;
+
+    const canAutoFillText = (field: string, currentVal: string) =>
+      !touchedFieldsRef.current.has(field) &&
+      (!currentVal.trim() || autoFilledFieldsRef.current.has(field));
+
+    const canAutoFillDefault = (field: string) =>
+      !touchedFieldsRef.current.has(field);
+
+    if (
+      canAutoFillDefault('incidentCategory') &&
+      (mc.patientType === 'guest' ||
+        mc.patientType === 'staff' ||
+        mc.patientType === 'visitor')
+    ) {
+      setIncidentCategory(mc.patientType);
+      autoFilledFieldsRef.current.add('incidentCategory');
+    }
+
+    if (mc.date && canAutoFillDefault('incidentDate')) {
+      setIncidentDate(mc.date);
+      autoFilledFieldsRef.current.add('incidentDate');
+    }
+
+    if (mc.time && canAutoFillDefault('incidentTime')) {
+      setIncidentTime(mc.time.slice(0, 5));
+      autoFilledFieldsRef.current.add('incidentTime');
+    }
+
+    const normalizedFloor = normalizeFloorForHotelConfig(mc.floor);
+    if (normalizedFloor && canAutoFillDefault('floor')) {
+      handleSelectFloor(normalizedFloor, false);
+      autoFilledFieldsRef.current.add('floor');
+
+      // Also match facilityType on that floor if untouched
+      if (canAutoFillDefault('facilityType')) {
+        const floorAreas = getAvailableAreasForFloor(normalizedFloor);
+        const rawLoc = String(mc.roomOrLocation || '').trim();
+        const matchedArea = floorAreas.find(
+          (area) => rawLoc && rawLoc.includes(area)
+        );
+        const hasGuestRoomNum = Boolean(extractRoomNumberCandidate(rawLoc));
+        const inferredArea =
+          matchedArea ||
+          (hasGuestRoomNum && floorAreas.includes('غرف النزلاء')
+            ? 'غرف النزلاء'
+            : null);
+        if (inferredArea) {
+          setFacilityType(inferredArea);
+          setCustomFacilityType('');
+          if (!isTechnicalRoomArea(inferredArea)) {
+            setLocationZone('');
+          }
+          autoMapResponsibleDepartment(inferredArea);
+          autoFilledFieldsRef.current.add('facilityType');
+        }
+      }
+    }
+
+    if (
+      mc.roomOrLocation?.trim() &&
+      canAutoFillText('incidentLocation', incidentLocation)
+    ) {
+      setIncidentLocation(mc.roomOrLocation.trim());
+      autoFilledFieldsRef.current.add('incidentLocation');
+    }
+
+    if (
+      mc.patientName?.trim() &&
+      canAutoFillText('injuredFullName', injuredFullName)
+    ) {
+      setInjuredFullName(mc.patientName.trim());
+      autoFilledFieldsRef.current.add('injuredFullName');
+    }
+
+    if (
+      mc.roomOrLocation?.trim() &&
+      canAutoFillText('roomNumber', roomNumber)
+    ) {
+      const candidateRoom = extractRoomNumberCandidate(mc.roomOrLocation);
+      if (candidateRoom) {
+        setRoomNumber(candidateRoom);
+        autoFilledFieldsRef.current.add('roomNumber');
+      }
+    }
+
+    if (
+      mc.patientNationality?.trim() &&
+      canAutoFillText('nationality', nationality)
+    ) {
+      setNationality(mc.patientNationality.trim());
+      autoFilledFieldsRef.current.add('nationality');
+    }
+
+    const possiblePhone = String(
+      (mc as unknown as { contactPhone?: string; patientPhone?: string })
+        .contactPhone ||
+        (mc as unknown as { contactPhone?: string; patientPhone?: string })
+          .patientPhone ||
+        ''
+    ).trim();
+    if (possiblePhone && canAutoFillText('contactPhone', contactPhone)) {
+      setContactPhone(possiblePhone);
+      autoFilledFieldsRef.current.add('contactPhone');
+    }
+
+    if (canAutoFillText('injuryType', injuryType)) {
+      const label = getMedicalCaseTypeLabel(
+        mc.medicalCaseType,
+        mc.medicalCaseTypeOther,
+        'ar',
+        mc.medicalCaseLabel
+      );
+      const cleanLabel = label && label !== 'غير محدد' ? label : '';
+      const combinedInjury = [cleanLabel, mc.injuryBodySite?.trim()]
+        .filter(Boolean)
+        .join(' — ');
+      if (combinedInjury) {
+        setInjuryType(combinedInjury);
+        autoFilledFieldsRef.current.add('injuryType');
+      }
+    }
+
+    if (canAutoFillText('incidentType', incidentType)) {
+      const inferred = inferIncidentTypeFromMedicalCase(mc);
+      if (inferred) {
+        setIncidentType(inferred);
+        autoFilledFieldsRef.current.add('incidentType');
+      }
+    }
+
+    if (
+      mc.dutyManagerName?.trim() &&
+      mc.patientType === 'guest' &&
+      canAutoFillDefault('dutyManagerFrontOfficeNotified')
+    ) {
+      setDutyManagerFrontOfficeNotified(true);
+      autoFilledFieldsRef.current.add('dutyManagerFrontOfficeNotified');
+    }
+
+    if (canAutoFillDefault('firstAidOnSite')) {
+      const hadFirstAid =
+        mc.actionTaken === 'first_aid' ||
+        mc.actionTaken === 'medical_service' ||
+        (Array.isArray(mc.subActions) && mc.subActions.length > 0);
+      setFirstAidOnSite(hadFirstAid);
+      autoFilledFieldsRef.current.add('firstAidOnSite');
+    }
+
+    if (canAutoFillDefault('externalAmbulanceCalled')) {
+      setExternalAmbulanceCalled(Boolean(mc.redCrescentNotified));
+      autoFilledFieldsRef.current.add('externalAmbulanceCalled');
+    }
+
+    const didTransfer =
+      mc.actionTaken === 'transfer' ||
+      Boolean(mc.transferDestination && mc.transferDestination !== 'none');
+    if (canAutoFillDefault('transferredToHospital')) {
+      setTransferredToHospital(didTransfer);
+      autoFilledFieldsRef.current.add('transferredToHospital');
+    }
+
+    if (didTransfer && canAutoFillText('hospitalName', hospitalName)) {
+      const resolvedHospital =
+        mc.transferDestination === 'hospital_other'
+          ? mc.otherHospitalName?.trim() || ''
+          : mc.transferDestination
+            ? MEDICAL_HOSPITAL_LABELS_AR[mc.transferDestination] || ''
+            : '';
+      if (resolvedHospital) {
+        setHospitalName(resolvedHospital);
+        autoFilledFieldsRef.current.add('hospitalName');
+      }
+    }
+  };
 
   // Section 4: وصف الحادث والأدلة
   const [detailedDescription, setDetailedDescription] = useState('');
@@ -300,6 +661,7 @@ export function IncidentInvestigationView({
   const [submittedReport, setSubmittedReport] = useState<HseReport | null>(
     null
   );
+  const [editingReport, setEditingReport] = useState<HseReport | null>(null);
   const [exportingPngId, setExportingPngId] = useState<string | null>(null);
 
   // Archive filters & modal
@@ -308,7 +670,7 @@ export function IncidentInvestigationView({
     'all' | IncidentInvestigationCategory
   >('all');
   const [filterStatus, setFilterStatus] = useState<
-    'all' | 'pending_manager' | 'approved'
+    'all' | 'returned' | 'pending_manager' | 'approved'
   >('all');
   const [selectedArchiveReport, setSelectedArchiveReport] =
     useState<HseReport | null>(null);
@@ -346,19 +708,28 @@ export function IncidentInvestigationView({
       }
       const isApproved =
         r.status === 'approved' || Boolean(r.managerApprovedAt);
+      const isReturned = !isApproved && isIncidentInvestigationReturned(r);
       if (filterStatus === 'approved' && !isApproved) return false;
-      if (filterStatus === 'pending_manager' && isApproved) return false;
+      if (filterStatus === 'returned' && !isReturned) return false;
+      if (filterStatus === 'pending_manager' && (isApproved || isReturned)) {
+        return false;
+      }
       if (!q) return true;
       const haystack = [
         r.id,
         r.title,
         r.area,
+        r.managerNotes,
+        inv?.incidentType,
+        inv?.linkedMedicalCaseId,
         inv?.facilityType,
         inv?.incidentLocation,
         inv?.responsibleDepartment,
         inv?.injuredFullName,
         inv?.roomNumber,
         inv?.employeeId,
+        inv?.areaManagerName,
+        inv?.areaManagerRoleDept,
         inv?.detailedDescription,
         inv?.preparerName,
       ]
@@ -369,12 +740,78 @@ export function IncidentInvestigationView({
     });
   }, [investigationReports, filterCategory, filterStatus, searchQuery]);
 
+  const returnedCount = useMemo(
+    () =>
+      investigationReports.filter((r) => isIncidentInvestigationReturned(r))
+        .length,
+    [investigationReports]
+  );
+
   const pendingManagerCount = useMemo(
     () =>
       investigationReports.filter(
-        (r) => r.status !== 'approved' && !r.managerApprovedAt
+        (r) =>
+          r.status !== 'approved' &&
+          !r.managerApprovedAt &&
+          !isIncidentInvestigationReturned(r)
       ).length,
     [investigationReports]
+  );
+
+  const approvedCount = useMemo(
+    () =>
+      investigationReports.filter(
+        (r) => r.status === 'approved' || Boolean(r.managerApprovedAt)
+      ).length,
+    [investigationReports]
+  );
+
+  const canEditReturnedReport = (rep: HseReport): boolean => {
+    if (!isIncidentInvestigationReturned(rep)) return false;
+    if (
+      isSafetyManager ||
+      isSystemAdmin(currentUser) ||
+      currentUser.role === 'deputy_manager'
+    ) {
+      return true;
+    }
+    if (
+      matchesEmployeeIdentifier(
+        [
+          rep.createdById,
+          rep.createdByLoginId,
+          rep.reviewedById,
+          rep.reviewedByLoginId,
+        ],
+        currentUser
+      )
+    ) {
+      return true;
+    }
+    if (hasSupervisorRole(currentUser)) {
+      const savedPreparer = (
+        rep.investigationData?.preparerName ||
+        rep.createdByName ||
+        ''
+      ).trim();
+      if (savedPreparer && savedPreparer === preparerName.trim()) {
+        return true;
+      }
+      // Allow shift supervisors when legacy records lack createdById
+      if (!rep.createdById && !rep.createdByLoginId) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const activeModalReport = useMemo(
+    () =>
+      selectedArchiveReport
+        ? reports.find((r) => r.id === selectedArchiveReport.id) ||
+          selectedArchiveReport
+        : null,
+    [reports, selectedArchiveReport]
   );
 
   // Strict RBAC guard — officers / safety monitors can never access this module
@@ -398,6 +835,18 @@ export function IncidentInvestigationView({
     );
   }
 
+  const resolveFacilityTypeForSave = (): string => {
+    const base =
+      facilityType === CUSTOM_LOCATION_AREA_VALUE
+        ? customFacilityType.trim()
+        : facilityType.trim();
+    if (!base) return '';
+    if (isTechnicalRoomArea(facilityType) && locationZone) {
+      return `${base} — ${locationZone}`;
+    }
+    return base;
+  };
+
   const buildDraftInvestigationData = (): IncidentInvestigationData => {
     const nowMakkah = formatMakkahTimestamp(new Date().toISOString(), true);
     const cleanedWitnesses = witnesses
@@ -410,12 +859,22 @@ export function IncidentInvestigationView({
       .slice(0, 3);
 
     const isPropertyOnly = incidentCategory === 'property_damage';
+    const resolvedFacility = resolveFacilityTypeForSave();
+    const showAreaMgrDetails =
+      areaManagerStatus === 'present_on_site' ||
+      areaManagerStatus === 'contacted_by_phone';
 
     return {
       incidentCategory,
       incidentDate: incidentDate || getMakkahTodayDateStr(),
       incidentTime: incidentTime || getMakkahCurrentHHMM(),
-      facilityType: facilityType.trim() || undefined,
+      incidentType: incidentType.trim() || undefined,
+      linkedMedicalCaseId: linkedMedicalCaseId.trim() || undefined,
+      facilityType: resolvedFacility || undefined,
+      locationZone:
+        isTechnicalRoomArea(facilityType) && locationZone
+          ? locationZone
+          : undefined,
       incidentLocation: incidentLocation.trim(),
       responsibleDepartment: responsibleDepartment.trim(),
       ...(isPropertyOnly
@@ -457,6 +916,19 @@ export function IncidentInvestigationView({
               : undefined,
           }),
       witnesses: cleanedWitnesses,
+      areaManagerStatus: areaManagerStatus || undefined,
+      areaManagerName:
+        showAreaMgrDetails && areaManagerName.trim()
+          ? areaManagerName.trim()
+          : undefined,
+      areaManagerRoleDept:
+        showAreaMgrDetails && areaManagerRoleDept.trim()
+          ? areaManagerRoleDept.trim()
+          : undefined,
+      areaManagerStatement:
+        showAreaMgrDetails && areaManagerStatement.trim()
+          ? areaManagerStatement.trim()
+          : undefined,
       detailedDescription: detailedDescription.trim(),
       cctvAvailable,
       sitePhotosAvailable: sitePhotosAvailable || photos.length > 0,
@@ -497,7 +969,7 @@ export function IncidentInvestigationView({
     const isImmediateApproved = isSafetyManager && approveImmediatelyByManager;
 
     return {
-      id: submittedReport?.id || 'INV-PREVIEW',
+      id: editingReport?.id || submittedReport?.id || 'INV-PREVIEW',
       category: 'incident',
       title,
       floor,
@@ -529,8 +1001,12 @@ export function IncidentInvestigationView({
     incidentCategory,
     incidentDate,
     incidentTime,
+    incidentType,
+    linkedMedicalCaseId,
     floor,
     facilityType,
+    customFacilityType,
+    locationZone,
     incidentLocation,
     responsibleDepartment,
     severity,
@@ -552,6 +1028,10 @@ export function IncidentInvestigationView({
     damagedAssetArea,
     responsibleOrCausingParty,
     witnesses,
+    areaManagerStatus,
+    areaManagerName,
+    areaManagerRoleDept,
+    areaManagerStatement,
     detailedDescription,
     cctvAvailable,
     sitePhotosAvailable,
@@ -568,6 +1048,7 @@ export function IncidentInvestigationView({
     preparerName,
     preparerRoleAr,
     currentUser.id,
+    editingReport?.id,
     submittedReport?.id,
   ]);
 
@@ -621,10 +1102,16 @@ export function IncidentInvestigationView({
   };
 
   const resetForm = () => {
+    touchedFieldsRef.current.clear();
+    autoFilledFieldsRef.current.clear();
     setIncidentDate(getMakkahTodayDateStr());
     setIncidentTime(getMakkahCurrentHHMM());
-    setFloor('G');
-    setFacilityType('البهو الرئيسي / الاستقبال');
+    setIncidentType('');
+    setLinkedMedicalCaseId('');
+    setFloor('P11');
+    setFacilityType(getAvailableAreasForFloor('P11')[0] || 'اللوبي');
+    setCustomFacilityType('');
+    setLocationZone('');
     setResponsibleDepartment('المكاتب الأمامية وعلاقات النزلاء (Front Office)');
     setIncidentLocation('');
     setInjuredFullName('');
@@ -645,6 +1132,10 @@ export function IncidentInvestigationView({
     setDamagedAssetArea('');
     setResponsibleOrCausingParty('');
     setWitnesses([{ name: '', phone: '', role: '' }]);
+    setAreaManagerStatus('');
+    setAreaManagerName('');
+    setAreaManagerRoleDept('');
+    setAreaManagerStatement('');
     setDetailedDescription('');
     setCctvAvailable(true);
     setSitePhotosAvailable(false);
@@ -657,13 +1148,187 @@ export function IncidentInvestigationView({
     setPreventiveAction('');
     setSignatureDataUrl('');
     setFormError('');
+    setEditingReport(null);
   };
+
+  const handleStartEditReturnedReport = (rep: HseReport) => {
+    const inv = rep.investigationData;
+    if (!inv) return;
+
+    // Mark all fields touched so medical-case auto-fill or floor mapping never overwrites loaded values
+    touchedFieldsRef.current = new Set([
+      'incidentCategory',
+      'incidentDate',
+      'incidentTime',
+      'incidentType',
+      'floor',
+      'facilityType',
+      'incidentLocation',
+      'responsibleDepartment',
+      'injuredFullName',
+      'roomNumber',
+      'nationality',
+      'contactPhone',
+      'dutyManagerFrontOfficeNotified',
+      'injuryType',
+      'firstAidOnSite',
+      'externalAmbulanceCalled',
+      'transferredToHospital',
+      'hospitalName',
+    ]);
+    autoFilledFieldsRef.current.clear();
+
+    const normFloor = normalizeFloorForHotelConfig(rep.floor) || 'P11';
+    const availableAreas = getAvailableAreasForFloor(normFloor);
+    const rawFacility = (inv.facilityType || '').trim();
+    const techMatch = rawFacility.match(
+      /^(غرفة كهربائية|غرفة ميكانيكا)(?:\s*[—-]\s*(Zone\s*[12]))?$/i
+    );
+
+    setIncidentCategory(inv.incidentCategory || 'guest');
+    setIncidentDate(inv.incidentDate || getMakkahTodayDateStr());
+    setIncidentTime((inv.incidentTime || getMakkahCurrentHHMM()).slice(0, 5));
+    setIncidentType(inv.incidentType || '');
+    setLinkedMedicalCaseId(inv.linkedMedicalCaseId || '');
+    setFloor(normFloor);
+
+    if (techMatch) {
+      const baseTech = techMatch[1];
+      const zoneFromStr =
+        techMatch[2]?.toLowerCase() === 'zone 2'
+          ? 'Zone 2'
+          : techMatch[2]?.toLowerCase() === 'zone 1'
+            ? 'Zone 1'
+            : '';
+      setFacilityType(baseTech);
+      setCustomFacilityType('');
+      setLocationZone(inv.locationZone || zoneFromStr || 'Zone 1');
+    } else if (rawFacility && availableAreas.includes(rawFacility)) {
+      setFacilityType(rawFacility);
+      setCustomFacilityType('');
+      setLocationZone('');
+    } else if (rawFacility) {
+      setFacilityType(CUSTOM_LOCATION_AREA_VALUE);
+      setCustomFacilityType(rawFacility);
+      setLocationZone('');
+    } else {
+      setFacilityType(availableAreas[0] || 'اللوبي');
+      setCustomFacilityType('');
+      setLocationZone('');
+    }
+
+    setIncidentLocation(inv.incidentLocation || rep.area || '');
+    setResponsibleDepartment(
+      inv.responsibleDepartment ||
+        activeResponsibleDepartmentOptions[0] ||
+        'المكاتب الأمامية وعلاقات النزلاء (Front Office)'
+    );
+    setSeverity(rep.severity || 'high');
+
+    // Section 2
+    setInjuredFullName(inv.injuredFullName || '');
+    setRoomNumber(inv.roomNumber || '');
+    setNationality(inv.nationality || '');
+    setContactPhone(inv.contactPhone || '');
+    setDutyManagerFrontOfficeNotified(
+      Boolean(inv.dutyManagerFrontOfficeNotified)
+    );
+    setEmployeeId(inv.employeeId || '');
+    setEmployeeDepartment(inv.employeeDepartment || '');
+    setPpeWorn(inv.ppeWorn || 'yes');
+    setHrNotified(Boolean(inv.hrNotified));
+    setInjuryType(inv.injuryType || '');
+    setFirstAidOnSite(
+      inv.firstAidOnSite !== undefined ? Boolean(inv.firstAidOnSite) : true
+    );
+    setExternalAmbulanceCalled(Boolean(inv.externalAmbulanceCalled));
+    setTransferredToHospital(Boolean(inv.transferredToHospital));
+    setHospitalName(inv.hospitalName || '');
+    setPropertyDamageSummary(inv.propertyDamageSummary || '');
+    setDamagedAssetArea(inv.damagedAssetArea || '');
+    setResponsibleOrCausingParty(inv.responsibleOrCausingParty || '');
+
+    // Section 3
+    setWitnesses(
+      inv.witnesses && inv.witnesses.length > 0
+        ? inv.witnesses.slice(0, 3).map((w) => ({
+            name: w.name || '',
+            phone: w.phone || '',
+            role: w.role || '',
+          }))
+        : [{ name: '', phone: '', role: '' }]
+    );
+    setAreaManagerStatus(inv.areaManagerStatus || '');
+    setAreaManagerName(inv.areaManagerName || '');
+    setAreaManagerRoleDept(inv.areaManagerRoleDept || '');
+    setAreaManagerStatement(inv.areaManagerStatement || '');
+
+    // Section 4
+    setDetailedDescription(inv.detailedDescription || '');
+    setCctvAvailable(
+      inv.cctvAvailable !== undefined ? Boolean(inv.cctvAvailable) : true
+    );
+    setSitePhotosAvailable(
+      Boolean(inv.sitePhotosAvailable || (rep.photos && rep.photos.length > 0))
+    );
+    setPhotos(Array.isArray(rep.photos) ? [...rep.photos] : []);
+    setOtherEvidence(inv.otherEvidence || '');
+    setWarningSignsPresent(
+      inv.warningSignsPresent !== undefined
+        ? Boolean(inv.warningSignsPresent)
+        : true
+    );
+
+    // Section 5 & 6
+    setDirectCause(inv.directCause || '');
+    setRootCause(inv.rootCause || '');
+    setImmediateAction(inv.immediateAction || '');
+    setPreventiveAction(inv.preventiveAction || '');
+
+    // Section 7
+    setSignatureDataUrl(
+      rep.supervisorSignature || inv.supervisorSignature || ''
+    );
+    setApproveImmediatelyByManager(isSafetyManager);
+    setFormError('');
+    setSubmittedReport(null);
+    setSelectedArchiveReport(null);
+    setEditingReport(rep);
+    setActiveTab('create');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  useEffect(() => {
+    if (!initialEditReportId) return;
+    const target = reports.find((r) => r.id === initialEditReportId);
+    if (!target) return;
+    if (canEditReturnedReport(target)) {
+      handleStartEditReturnedReport(target);
+    }
+    onConsumedInitialEditReport?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialEditReportId, reports]);
 
   const submittingRef = useRef(false);
 
   const handleSubmit = async () => {
     if (submittingRef.current || submitting) return;
     setFormError('');
+    if (
+      facilityType === CUSTOM_LOCATION_AREA_VALUE &&
+      !customFacilityType.trim()
+    ) {
+      setFormError('يرجى إدخال نوع الموقع / المرفق المخصص في القسم (1).');
+      return;
+    }
+    if (isTechnicalRoomArea(facilityType) && !locationZone) {
+      setFormError(
+        `يرجى تحديد Zone 1 أو Zone 2 لـ ${facilityType} في القسم (1).`
+      );
+      return;
+    }
     if (!incidentLocation.trim()) {
       setFormError('يرجى إدخال موقع الحادثة في القسم (1).');
       return;
@@ -715,6 +1380,7 @@ export function IncidentInvestigationView({
     setSubmitting(true);
     try {
       const created = await onSubmitInvestigation({
+        editingReportId: editingReport?.id,
         title,
         floor,
         area: fullLocation,
@@ -749,9 +1415,12 @@ export function IncidentInvestigationView({
   const isPropertyOnly = incidentCategory === 'property_damage';
 
   return (
-    <div dir="rtl" className="space-y-5 pb-10">
+    <div
+      dir="rtl"
+      className="w-full max-w-full min-w-0 overflow-x-hidden space-y-5 pb-10"
+    >
       {/* Executive Pullman Zamzam Makkah Header (Unified Reports Design) */}
-      <header className="bg-[#3B443B] rounded-2xl px-4 py-4 sm:px-6 sm:py-5 text-white border border-[#2E362E]">
+      <header className="w-full max-w-full min-w-0 bg-[#3B443B] rounded-2xl px-4 py-4 sm:px-6 sm:py-5 text-white border border-[#2E362E]">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
@@ -796,6 +1465,11 @@ export function IncidentInvestigationView({
             >
               <FileSearch className="w-4 h-4 shrink-0" />
               <span>سجل التحقيقات ({investigationReports.length})</span>
+              {returnedCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-amber-400 text-[#1A241A] font-mono-tabular text-[10px] font-black">
+                  معاد {returnedCount}
+                </span>
+              )}
               {pendingManagerCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white font-mono-tabular text-[10px] font-black">
                   {pendingManagerCount}
@@ -808,7 +1482,7 @@ export function IncidentInvestigationView({
 
       {/* Post-Submit Official Confirmation Banner & Card Preview */}
       {submittedReport && activeTab === 'create' && (
-        <section className="rounded-2xl border-2 border-emerald-400 bg-emerald-50/70 p-4 space-y-4">
+        <section className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border-2 border-emerald-400 bg-emerald-50/70 p-4 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <CheckCircle2 className="w-6 h-6 text-emerald-700 shrink-0" />
@@ -865,11 +1539,52 @@ export function IncidentInvestigationView({
 
       {/* TAB 1: CREATE INVESTIGATION FORM */}
       {activeTab === 'create' && (
-        <div className="space-y-5">
+        <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-5">
+          {/* Active Returned-Report Revision Banner */}
+          {editingReport && (
+            <section className="w-full max-w-full min-w-0 overflow-x-hidden rounded-2xl border-2 border-rose-300 bg-rose-50/90 p-4 space-y-2.5 shadow-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-rose-700 text-white text-[11px] font-black">
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>معاد للتصحيح</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-black">
+                      {editingReport.id}
+                    </span>
+                    <h3 className="text-sm font-black text-rose-950">
+                      تعديل وإعادة إرسال تقرير التحقيق
+                    </h3>
+                  </div>
+                  <p className="text-xs font-bold text-rose-900 leading-relaxed whitespace-pre-line">
+                    ملاحظات مدير السلامة:{' '}
+                    {editingReport.managerNotes?.trim() ||
+                      'أُعيد التقرير للتصحيح واستكمال الملاحظات قبل إعادة الإرسال.'}
+                  </p>
+                  <p className="text-[11px] font-semibold text-rose-800/90">
+                    تم تحميل جميع البيانات المحفوظة مسبقاً في النموذج أدناه — عند الحفظ سيتم تحديث نفس السجل ({editingReport.id}) وإعادته لاعتماد مدير السلامة دون إنشاء نسخة مكررة.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setActiveTab('archive');
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 bg-white hover:bg-rose-100 text-rose-800 text-xs font-extrabold shrink-0 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                  <span>إلغاء التعديل</span>
+                </button>
+              </div>
+            </section>
+          )}
+
           {/* Dynamic Incident Category Selector */}
-          <section className="bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5 shadow-xs space-y-3">
+          <section className="w-full max-w-full min-w-0 overflow-x-hidden bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-black text-[#3B443B]">
                   حالة الحادثة (اختر التصنيف لتخصيص حقول النموذج تلقائياً)
                 </h2>
@@ -892,15 +1607,18 @@ export function IncidentInvestigationView({
               </button>
             </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 w-full max-w-full min-w-0">
               {CATEGORY_OPTIONS.map((opt) => {
                 const selected = incidentCategory === opt.key;
                 return (
                   <button
                     key={opt.key}
                     type="button"
-                    onClick={() => setIncidentCategory(opt.key)}
-                    className={`rounded-xl border-2 p-3.5 text-right transition cursor-pointer ${
+                    onClick={() => {
+                      markFieldTouched('incidentCategory');
+                      setIncidentCategory(opt.key);
+                    }}
+                    className={`w-full max-w-full min-w-0 rounded-xl border-2 p-3.5 text-right transition cursor-pointer ${
                       selected
                         ? 'border-[#3B443B] bg-[#3B443B] text-white shadow-sm'
                         : 'border-[#DCE3DC] bg-[#F4F6F4] hover:border-[#3B443B]/50 text-slate-800'
@@ -927,141 +1645,258 @@ export function IncidentInvestigationView({
           </section>
 
           {/* SECTION 1: معلومات عامة عن الحادثة */}
-          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+          <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
             <SectionHeader
               number="1"
               title="معلومات عامة عن الحادثة"
               icon={<MapPin className="w-4 h-4 text-[#3B443B]" />}
             />
-            <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  تاريخ الحادث *
-                </label>
-                <input
-                  type="date"
-                  value={incidentDate}
-                  onChange={(e) => setIncidentDate(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                />
-              </div>
+            <div className="w-full max-w-full min-w-0 overflow-x-hidden p-4 sm:p-5 space-y-4">
+              {/* Date & Time Row — explicit overflow-safe wrapper for iPhone Safari */}
+              <div className="w-full max-w-full min-w-0 overflow-x-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="w-full max-w-full min-w-0 overflow-hidden">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    تاريخ الحادث *
+                  </label>
+                  <input
+                    type="date"
+                    value={incidentDate}
+                    onChange={(e) => {
+                      markFieldTouched('incidentDate');
+                      setIncidentDate(e.target.value);
+                    }}
+                    className="block w-full max-w-full min-w-0 box-border appearance-none rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  وقت الحادث (بتوقيت مكة المكرمة) *
-                </label>
-                <input
-                  type="time"
-                  value={incidentTime}
-                  onChange={(e) => setIncidentTime(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                />
-              </div>
+                <div className="w-full max-w-full min-w-0 overflow-hidden">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    وقت الحادث (بتوقيت مكة المكرمة) *
+                  </label>
+                  <input
+                    type="time"
+                    value={incidentTime}
+                    onChange={(e) => {
+                      markFieldTouched('incidentTime');
+                      setIncidentTime(e.target.value);
+                    }}
+                    className="block w-full max-w-full min-w-0 box-border appearance-none rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  />
+                </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  الطابق / المستوى *
-                </label>
-                <select
-                  value={floor}
-                  onChange={(e) => setFloor(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                >
-                  {PULLMAN_INVESTIGATION_FLOOR_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.labelAr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  نوع الموقع / المرفق *
-                </label>
-                <select
-                  value={facilityType}
-                  onChange={(e) => handleSelectFacilityType(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                >
-                  {activeFacilityAreaOptions.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                  {facilityType && !activeFacilityAreaOptions.includes(facilityType) && (
-                    <option value={facilityType}>{facilityType}</option>
-                  )}
-                </select>
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  تفاصيل الموقع الدقيق *
-                </label>
-                <input
-                  type="text"
-                  value={incidentLocation}
-                  onChange={(e) => setIncidentLocation(e.target.value)}
-                  placeholder="مثال: مطعم الياسمين، دورة مياه الرجال M1، أمام مصعد 4"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  القسم المسؤول عن المنطقة *
-                </label>
-                <select
-                  value={responsibleDepartment}
-                  onChange={(e) => setResponsibleDepartment(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
-                >
-                  {activeResponsibleDepartmentOptions.map((dept) => (
-                    <option key={dept} value={dept}>
-                      {dept}
-                    </option>
-                  ))}
-                  {responsibleDepartment &&
-                    !activeResponsibleDepartmentOptions.includes(
-                      responsibleDepartment
-                    ) && (
-                      <option value={responsibleDepartment}>
-                        {responsibleDepartment}
+                <div className="w-full max-w-full min-w-0">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    نوع الحادث
+                  </label>
+                  <select
+                    value={incidentType}
+                    onChange={(e) => {
+                      markFieldTouched('incidentType');
+                      setIncidentType(e.target.value);
+                    }}
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  >
+                    <option value="">اختر نوع الحادث...</option>
+                    {INCIDENT_TYPE_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
                       </option>
-                    )}
-                </select>
-              </div>
+                    ))}
+                  </select>
+                </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
-                  درجة خطورة الحادث
-                </label>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { k: 'low', l: 'منخفضة' },
-                      { k: 'medium', l: 'متوسطة' },
-                      { k: 'high', l: 'عالية' },
-                    ] as const
-                  ).map((sev) => (
-                    <button
-                      key={sev.k}
-                      type="button"
-                      onClick={() => setSeverity(sev.k)}
-                      className={`py-2 rounded-xl border text-xs font-extrabold cursor-pointer transition ${
-                        severity === sev.k
-                          ? sev.k === 'high'
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : sev.k === 'medium'
-                              ? 'bg-amber-500 text-white border-amber-500'
-                              : 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                      }`}
+                <div className="w-full max-w-full min-w-0 sm:col-span-2 lg:col-span-3">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    ربط بحالة إسعافية (اختياري)
+                  </label>
+                  <select
+                    value={linkedMedicalCaseId}
+                    onChange={(e) => handleSelectMedicalCase(e.target.value)}
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  >
+                    <option value="">بدون ربط</option>
+                    {sortedMedicalCases.map((mc, idx) => {
+                      const caseId =
+                        getMedicalCaseDisplayId(mc) || `MED-${idx + 1}`;
+                      const briefParts = [
+                        mc.patientName?.trim() || 'بدون اسم',
+                        mc.date?.trim() || '',
+                      ].filter(Boolean);
+                      return (
+                        <option key={`${caseId}-${idx}`} value={caseId}>
+                          {`${caseId} — ${briefParts.join(' / ')}`}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {linkedMedicalCaseId && (
+                    <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EEFBF2] border border-[#BBF7D0] text-[11px] font-extrabold text-[#166534] font-mono-tabular max-w-full">
+                      <Stethoscope className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        مرتبط بالحالة الإسعافية: {linkedMedicalCaseId} (يمكنك تعديل الحقول المعبأة تلقائياً بحرية)
+                      </span>
+                    </p>
+                  )}
+                </div>
+
+                <div className="w-full max-w-full min-w-0">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    الطابق / المستوى *
+                  </label>
+                  <select
+                    value={floor}
+                    onChange={(e) => handleSelectFloor(e.target.value)}
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  >
+                    {PULLMAN_INVESTIGATION_FLOOR_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.labelAr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="w-full max-w-full min-w-0">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    نوع الموقع / المرفق *
+                  </label>
+                  <select
+                    value={facilityType}
+                    onChange={(e) => handleSelectFacilityType(e.target.value)}
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  >
+                    {floorAreaOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                    <option value={CUSTOM_LOCATION_AREA_VALUE}>
+                      أخرى (تحديد يدوي)
+                    </option>
+                  </select>
+                </div>
+
+                {isTechRoomSelected && (
+                  <div className="w-full max-w-full min-w-0">
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                      Zone ({facilityType}) *
+                    </label>
+                    <select
+                      value={locationZone}
+                      onChange={(e) =>
+                        setLocationZone(
+                          e.target.value as '' | 'Zone 1' | 'Zone 2'
+                        )
+                      }
+                      className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     >
-                      {sev.l}
-                    </button>
-                  ))}
+                      {HOTEL_LOCATION_ZONES.map((z) => (
+                        <option key={z.value} value={z.value}>
+                          {z.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {isCustomFacilitySelected && (
+                  <div className="w-full max-w-full min-w-0">
+                    <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                      تحديد الموقع / المرفق يدوياً *
+                    </label>
+                    <input
+                      type="text"
+                      value={customFacilityType}
+                      onChange={(e) => setCustomFacilityType(e.target.value)}
+                      placeholder="اكتب اسم الموقع أو المرفق..."
+                      className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                    />
+                  </div>
+                )}
+
+                {facilityType === ELECTRICAL_ROOM_AREA && (
+                  <div className="w-full max-w-full min-w-0 sm:col-span-2 lg:col-span-3">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2.5 py-1 rounded-lg max-w-full">
+                      <Zap className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                      <span>نظام الإخماد المعتمد للغرف الكهربائية: FM-200</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="w-full max-w-full min-w-0 sm:col-span-2 lg:col-span-3">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    تفاصيل الموقع الدقيق *
+                  </label>
+                  <input
+                    type="text"
+                    value={incidentLocation}
+                    onChange={(e) => {
+                      markFieldTouched('incidentLocation');
+                      setIncidentLocation(e.target.value);
+                    }}
+                    placeholder="مثال: مطعم الياسمين، دورة مياه الرجال M1، أمام مصعد 4"
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  />
+                </div>
+
+                <div className="w-full max-w-full min-w-0 sm:col-span-2">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    القسم المسؤول عن المنطقة *
+                  </label>
+                  <select
+                    value={responsibleDepartment}
+                    onChange={(e) => {
+                      markFieldTouched('responsibleDepartment');
+                      setResponsibleDepartment(e.target.value);
+                    }}
+                    className="w-full max-w-full min-w-0 box-border rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                  >
+                    {activeResponsibleDepartmentOptions.map((dept) => (
+                      <option key={dept} value={dept}>
+                        {dept}
+                      </option>
+                    ))}
+                    {responsibleDepartment &&
+                      !activeResponsibleDepartmentOptions.includes(
+                        responsibleDepartment
+                      ) && (
+                        <option value={responsibleDepartment}>
+                          {responsibleDepartment}
+                        </option>
+                      )}
+                  </select>
+                </div>
+
+                <div className="w-full max-w-full min-w-0">
+                  <label className="block text-xs font-extrabold text-slate-700 mb-1.5">
+                    درجة خطورة الحادث
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5 w-full max-w-full min-w-0">
+                    {(
+                      [
+                        { k: 'low', l: 'منخفضة' },
+                        { k: 'medium', l: 'متوسطة' },
+                        { k: 'high', l: 'عالية' },
+                      ] as const
+                    ).map((sev) => (
+                      <button
+                        key={sev.k}
+                        type="button"
+                        onClick={() => setSeverity(sev.k)}
+                        className={`w-full min-w-0 py-2 rounded-xl border text-xs font-extrabold cursor-pointer transition ${
+                          severity === sev.k
+                            ? sev.k === 'high'
+                              ? 'bg-rose-600 text-white border-rose-600'
+                              : sev.k === 'medium'
+                                ? 'bg-amber-500 text-white border-amber-500'
+                                : 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        {sev.l}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1069,7 +1904,7 @@ export function IncidentInvestigationView({
 
           {/* SECTION 2: DYNAMICALLY HIDDEN WHEN تلفيات منشأة IS SELECTED */}
           {isPropertyOnly ? (
-            <section className="bg-white rounded-2xl border border-rose-200 overflow-hidden shadow-xs">
+            <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-rose-200 overflow-hidden shadow-xs">
               <div className="bg-rose-50 px-4 py-3 border-b border-rose-200 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="w-6 h-6 rounded-lg bg-rose-700 text-white text-xs font-black flex items-center justify-center shrink-0">
@@ -1123,7 +1958,7 @@ export function IncidentInvestigationView({
               </div>
             </section>
           ) : (
-            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+            <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="2"
                 title={`بيانات الشخص المصاب (${getIncidentCategoryLabelAr(incidentCategory)})`}
@@ -1138,7 +1973,10 @@ export function IncidentInvestigationView({
                     <input
                       type="text"
                       value={injuredFullName}
-                      onChange={(e) => setInjuredFullName(e.target.value)}
+                      onChange={(e) => {
+                        markFieldTouched('injuredFullName');
+                        setInjuredFullName(e.target.value);
+                      }}
                       placeholder="الاسم الكامل للشخص المصاب"
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
@@ -1154,7 +1992,10 @@ export function IncidentInvestigationView({
                         <input
                           type="text"
                           value={roomNumber}
-                          onChange={(e) => setRoomNumber(e.target.value)}
+                          onChange={(e) => {
+                            markFieldTouched('roomNumber');
+                            setRoomNumber(e.target.value);
+                          }}
                           placeholder="مثال: 1804"
                           className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
@@ -1166,7 +2007,10 @@ export function IncidentInvestigationView({
                         <input
                           type="text"
                           value={nationality}
-                          onChange={(e) => setNationality(e.target.value)}
+                          onChange={(e) => {
+                            markFieldTouched('nationality');
+                            setNationality(e.target.value);
+                          }}
                           placeholder="مثال: سعودي / إندونيسي / مصري..."
                           className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                         />
@@ -1215,7 +2059,10 @@ export function IncidentInvestigationView({
                       <input
                         type="text"
                         value={nationality}
-                        onChange={(e) => setNationality(e.target.value)}
+                        onChange={(e) => {
+                          markFieldTouched('nationality');
+                          setNationality(e.target.value);
+                        }}
                         placeholder="الجنسية"
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                       />
@@ -1229,7 +2076,10 @@ export function IncidentInvestigationView({
                     <input
                       type="tel"
                       value={contactPhone}
-                      onChange={(e) => setContactPhone(e.target.value)}
+                      onChange={(e) => {
+                        markFieldTouched('contactPhone');
+                        setContactPhone(e.target.value);
+                      }}
                       placeholder="05XXXXXXXX"
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
@@ -1242,7 +2092,10 @@ export function IncidentInvestigationView({
                     <input
                       type="text"
                       value={injuryType}
-                      onChange={(e) => setInjuryType(e.target.value)}
+                      onChange={(e) => {
+                        markFieldTouched('injuryType');
+                        setInjuryType(e.target.value);
+                      }}
                       placeholder="مثال: انزلاق وكدمة في الركبة / جرح سطحي / إغماء / حرق بسيط..."
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
@@ -1255,9 +2108,10 @@ export function IncidentInvestigationView({
                     <input
                       type="checkbox"
                       checked={dutyManagerFrontOfficeNotified}
-                      onChange={(e) =>
-                        setDutyManagerFrontOfficeNotified(e.target.checked)
-                      }
+                      onChange={(e) => {
+                        markFieldTouched('dutyManagerFrontOfficeNotified');
+                        setDutyManagerFrontOfficeNotified(e.target.checked);
+                      }}
                       className="w-4 h-4 accent-[#3B443B] rounded"
                     />
                     <span className="text-xs font-extrabold text-sky-950">
@@ -1307,21 +2161,30 @@ export function IncidentInvestigationView({
                 )}
 
                 {/* Medical Response Yes/No Controls */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1 w-full max-w-full min-w-0">
                   <YesNoToggle
                     label="الإسعافات الأولية في الموقع"
                     value={firstAidOnSite}
-                    onChange={setFirstAidOnSite}
+                    onChange={(val) => {
+                      markFieldTouched('firstAidOnSite');
+                      setFirstAidOnSite(val);
+                    }}
                   />
                   <YesNoToggle
                     label="استدعاء الإسعاف الخارجي"
                     value={externalAmbulanceCalled}
-                    onChange={setExternalAmbulanceCalled}
+                    onChange={(val) => {
+                      markFieldTouched('externalAmbulanceCalled');
+                      setExternalAmbulanceCalled(val);
+                    }}
                   />
                   <YesNoToggle
                     label="نقل المصاب إلى المستشفى"
                     value={transferredToHospital}
-                    onChange={setTransferredToHospital}
+                    onChange={(val) => {
+                      markFieldTouched('transferredToHospital');
+                      setTransferredToHospital(val);
+                    }}
                   />
                 </div>
 
@@ -1333,7 +2196,10 @@ export function IncidentInvestigationView({
                     <input
                       type="text"
                       value={hospitalName}
-                      onChange={(e) => setHospitalName(e.target.value)}
+                      onChange={(e) => {
+                        markFieldTouched('hospitalName');
+                        setHospitalName(e.target.value);
+                      }}
                       placeholder="مثال: مستشفى أجياد للطوارئ / مستشفى النور التخصصي..."
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
                     />
@@ -1344,7 +2210,7 @@ export function IncidentInvestigationView({
           )}
 
           {/* SECTION 3: بيانات الشهود (إن وجد) — up to 3 */}
-          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+          <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
             <div className="bg-[#F4F6F4] px-4 py-3 border-b border-[#D4E0D9] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-white text-xs font-black flex items-center justify-center shrink-0">
@@ -1426,11 +2292,93 @@ export function IncidentInvestigationView({
                   </div>
                 </div>
               ))}
+
+              {/* Optional Compact Sub-section: أقوال مسؤول المكان (اختياري) */}
+              <div className="w-full max-w-full min-w-0 overflow-x-hidden pt-4 mt-2 border-t border-[#DCE3DC] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-black text-[#3B443B]">
+                      أقوال مسؤول المكان (اختياري)
+                    </h3>
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      حدد حالة تواجد مسؤول المنطقة أو التواصل معه لتوثيق إفادته ضمن التحقيق.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full max-w-full min-w-0">
+                  {AREA_MANAGER_STATUS_OPTIONS.map((opt) => {
+                    const active = areaManagerStatus === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          setAreaManagerStatus((prev) =>
+                            prev === opt.value ? '' : opt.value
+                          )
+                        }
+                        className={`w-full min-w-0 px-3 py-2 rounded-xl border text-xs font-extrabold transition cursor-pointer ${
+                          active
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                            : 'bg-[#F4F6F4] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]/60'
+                        }`}
+                      >
+                        {opt.labelAr}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {(areaManagerStatus === 'present_on_site' ||
+                  areaManagerStatus === 'contacted_by_phone') && (
+                  <div className="w-full max-w-full min-w-0 rounded-xl border border-[#DCE3DC] bg-[#F4F6F4] p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="w-full max-w-full min-w-0">
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                        اسم مسؤول المكان
+                      </label>
+                      <input
+                        type="text"
+                        value={areaManagerName}
+                        onChange={(e) => setAreaManagerName(e.target.value)}
+                        placeholder="الاسم الكامل لمسؤول المكان"
+                        className="w-full max-w-full min-w-0 box-border rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                      />
+                    </div>
+                    <div className="w-full max-w-full min-w-0">
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                        القسم / الصفة
+                      </label>
+                      <input
+                        type="text"
+                        value={areaManagerRoleDept}
+                        onChange={(e) => setAreaManagerRoleDept(e.target.value)}
+                        placeholder="مثال: مشرف المطعم / مشرف النظافة / الصيانة"
+                        className="w-full max-w-full min-w-0 box-border rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                      />
+                    </div>
+                    <div className="w-full max-w-full min-w-0 sm:col-span-2">
+                      <label className="block text-[11px] font-extrabold text-slate-700 mb-1">
+                        إفادة مسؤول المكان
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={areaManagerStatement}
+                        onChange={(e) =>
+                          setAreaManagerStatement(e.target.value)
+                        }
+                        placeholder="اكتب خلاصة إفادة وملاحظات مسؤول المكان حول الواقعة..."
+                        className="w-full max-w-full min-w-0 box-border rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-900 focus:border-[#3B443B] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
           {/* SECTION 4: وصف الحادث والأدلة */}
-          <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+          <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
             <SectionHeader
               number="4"
               title="وصف الحادث والأدلة"
@@ -1555,9 +2503,9 @@ export function IncidentInvestigationView({
           </section>
 
           {/* SECTION 5 & SECTION 6 */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="w-full max-w-full min-w-0 grid grid-cols-1 lg:grid-cols-2 gap-5">
             {/* SECTION 5: تحليل الأسباب الجذرية */}
-            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+            <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="5"
                 title="تحليل الأسباب الجذرية"
@@ -1592,7 +2540,7 @@ export function IncidentInvestigationView({
             </section>
 
             {/* SECTION 6: الإجراءات التصحيحية والوقائية */}
-            <section className="bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
+            <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border border-[#DCE3DC] overflow-hidden shadow-xs">
               <SectionHeader
                 number="6"
                 title="الإجراءات التصحيحية والوقائية"
@@ -1628,7 +2576,7 @@ export function IncidentInvestigationView({
           </div>
 
           {/* SECTION 7: الاعتماد والتوقيع */}
-          <section className="bg-white rounded-2xl border-2 border-[#3B443B]/25 overflow-hidden shadow-xs">
+          <section className="w-full max-w-full min-w-0 bg-white rounded-2xl border-2 border-[#3B443B]/25 overflow-hidden shadow-xs">
             <div className="bg-[#3B443B] text-white px-4 py-3 flex items-center gap-2">
               <span className="w-6 h-6 rounded-lg bg-[#4ADE80] text-[#3B443B] text-xs font-black flex items-center justify-center shrink-0">
                 7
@@ -1734,10 +2682,16 @@ export function IncidentInvestigationView({
                     <Send className="w-4 h-4 text-[#4ADE80]" />
                     <span>
                       {submitting
-                        ? 'جاري إرسال تقرير التحقيق...'
-                        : isSafetyManager && approveImmediatelyByManager
-                          ? 'إرسال واعتماد تقرير التحقيق نهائياً'
-                          : 'إرسال تقرير التحقيق'}
+                        ? editingReport
+                          ? 'جاري حفظ وإعادة إرسال التقرير...'
+                          : 'جاري إرسال تقرير التحقيق...'
+                        : editingReport
+                          ? isSafetyManager && approveImmediatelyByManager
+                            ? `حفظ واعتماد التقرير نهائياً (${editingReport.id})`
+                            : `حفظ وإعادة إرسال التقرير (${editingReport.id})`
+                          : isSafetyManager && approveImmediatelyByManager
+                            ? 'إرسال واعتماد تقرير التحقيق نهائياً'
+                            : 'إرسال تقرير التحقيق'}
                     </span>
                   </button>
                 </div>
@@ -1773,13 +2727,18 @@ export function IncidentInvestigationView({
       {activeTab === 'archive' && (
         <div className="space-y-4">
           {/* Status Filter Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
             {(
               [
                 {
                   key: 'all',
                   label: 'كل تقارير التحقيق',
                   count: investigationReports.length,
+                },
+                {
+                  key: 'returned',
+                  label: 'معاد للتصحيح',
+                  count: returnedCount,
                 },
                 {
                   key: 'pending_manager',
@@ -1789,7 +2748,7 @@ export function IncidentInvestigationView({
                 {
                   key: 'approved',
                   label: 'معتمد نهائياً',
-                  count: investigationReports.length - pendingManagerCount,
+                  count: approvedCount,
                 },
               ] as const
             ).map((tab) => {
@@ -1905,6 +2864,9 @@ export function IncidentInvestigationView({
                         const isApproved =
                           rep.status === 'approved' ||
                           Boolean(rep.managerApprovedAt);
+                        const isReturned =
+                          !isApproved && isIncidentInvestigationReturned(rep);
+                        const canEdit = canEditReturnedReport(rep);
                         return (
                           <tr
                             key={rep.id}
@@ -1925,10 +2887,32 @@ export function IncidentInvestigationView({
                               <p className="font-extrabold text-[#1E251E] text-[13px] leading-snug">
                                 {rep.title}
                               </p>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                {inv?.incidentType && (
+                                  <span className="inline-flex px-2 py-0.5 rounded-md bg-[#F4F6F4] border border-[#D8DFD8] text-[#3B443B] text-[10px] font-extrabold">
+                                    {inv.incidentType}
+                                  </span>
+                                )}
+                                {inv?.linkedMedicalCaseId && (
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEFBF2] border border-[#86EFAC] text-[#166534] font-mono-tabular text-[10px] font-extrabold">
+                                    <Stethoscope className="w-3 h-3" />
+                                    <span>{inv.linkedMedicalCaseId}</span>
+                                  </span>
+                                )}
+                              </div>
                               {inv?.injuredFullName && (
                                 <p className="text-[11px] font-semibold text-[#5A655A] mt-0.5">
                                   المصاب: {inv.injuredFullName}
                                 </p>
+                              )}
+                              {isReturned && (
+                                <div className="mt-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-900 leading-snug">
+                                  <span className="font-black text-rose-800">
+                                    ملاحظة مدير السلامة:{' '}
+                                  </span>
+                                  {rep.managerNotes?.trim() ||
+                                    'أُعيد للتصحيح واستكمال الملاحظات.'}
+                                </div>
                               )}
                             </td>
                             <td className="px-3.5 py-3 align-top">
@@ -1955,13 +2939,20 @@ export function IncidentInvestigationView({
                                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${
                                   isApproved
                                     ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
-                                    : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
+                                    : isReturned
+                                      ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                      : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
                                 }`}
                               >
                                 {isApproved ? (
                                   <>
                                     <ShieldCheck className="w-3.5 h-3.5" />
                                     <span>معتمد نهائياً</span>
+                                  </>
+                                ) : isReturned ? (
+                                  <>
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>معاد للتصحيح</span>
                                   </>
                                 ) : (
                                   <>
@@ -1972,7 +2963,19 @@ export function IncidentInvestigationView({
                               </span>
                             </td>
                             <td className="px-3.5 py-3 align-top text-center whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
+                              <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleStartEditReturnedReport(rep)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-extrabold cursor-pointer"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>تعديل وإعادة إرسال</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setSelectedArchiveReport(rep)}
@@ -2002,6 +3005,7 @@ export function IncidentInvestigationView({
                                 </button>
                                 {isSafetyManager &&
                                   !isApproved &&
+                                  !isReturned &&
                                   onManagerApproveReport && (
                                     <button
                                       type="button"
@@ -2034,6 +3038,9 @@ export function IncidentInvestigationView({
                   const inv = rep.investigationData;
                   const isApproved =
                     rep.status === 'approved' || Boolean(rep.managerApprovedAt);
+                  const isReturned =
+                    !isApproved && isIncidentInvestigationReturned(rep);
+                  const canEdit = canEditReturnedReport(rep);
                   return (
                     <div
                       key={rep.id}
@@ -2053,17 +3060,35 @@ export function IncidentInvestigationView({
                               {getIncidentCategoryLabelAr(inv.incidentCategory)}
                             </span>
                           )}
+                          {inv?.incidentType && (
+                            <span className="px-2 py-0.5 rounded-lg bg-[#F4F6F4] border border-[#D8DFD8] text-[#3B443B] text-[11px] font-extrabold">
+                              {inv.incidentType}
+                            </span>
+                          )}
+                          {inv?.linkedMedicalCaseId && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#EEFBF2] border border-[#86EFAC] text-[#166534] font-mono-tabular text-[11px] font-extrabold">
+                              <Stethoscope className="w-3 h-3" />
+                              <span>{inv.linkedMedicalCaseId}</span>
+                            </span>
+                          )}
                           <span
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${
                               isApproved
                                 ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
-                                : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
+                                : isReturned
+                                  ? 'bg-rose-50 text-rose-800 border-rose-300'
+                                  : 'bg-[#EEFBF2] text-[#166534] border-[#86EFAC]'
                             }`}
                           >
                             {isApproved ? (
                               <>
                                 <ShieldCheck className="w-3.5 h-3.5" />
                                 <span>معتمد نهائياً</span>
+                              </>
+                            ) : isReturned ? (
+                              <>
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>معاد للتصحيح</span>
                               </>
                             ) : (
                               <>
@@ -2092,9 +3117,29 @@ export function IncidentInvestigationView({
                             المُعد: {inv?.preparerName || rep.createdByName}
                           </span>
                         </div>
+
+                        {isReturned && (
+                          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-900 leading-relaxed">
+                            <span className="font-black text-rose-800">
+                              ملاحظة مدير السلامة:{' '}
+                            </span>
+                            {rep.managerNotes?.trim() ||
+                              'أُعيد تقرير التحقيق من مدير السلامة للتصحيح واستكمال الملاحظات.'}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#EEF2EE]">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditReturnedReport(rep)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-extrabold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>تعديل وإعادة إرسال</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setSelectedArchiveReport(rep)}
@@ -2122,6 +3167,7 @@ export function IncidentInvestigationView({
                         </button>
                         {isSafetyManager &&
                           !isApproved &&
+                          !isReturned &&
                           onManagerApproveReport && (
                             <button
                               type="button"
@@ -2149,7 +3195,7 @@ export function IncidentInvestigationView({
       )}
 
       {/* Archive Preview Modal */}
-      {selectedArchiveReport && (
+      {activeModalReport && (
         <div
           dir="rtl"
           className="no-print fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
@@ -2157,7 +3203,7 @@ export function IncidentInvestigationView({
           <div className="bg-white rounded-2xl border border-[#DCE3DC] shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="flex items-center justify-between px-5 py-3 bg-[#3B443B] text-white border-b-2 border-[#4ADE80]">
               <span className="text-xs font-black">
-                معاينة تقرير التحقيق الرسمي ({selectedArchiveReport.id})
+                معاينة تقرير التحقيق الرسمي ({activeModalReport.id})
               </span>
               <button
                 type="button"
@@ -2171,36 +3217,52 @@ export function IncidentInvestigationView({
 
             <div className="p-4 sm:p-5 overflow-y-auto bg-[#F4F6F4]">
               <OfficialIncidentInvestigationCard
-                report={selectedArchiveReport}
+                report={activeModalReport}
                 onPreviewPhoto={onPreviewPhoto}
               />
             </div>
 
-            <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedArchiveReport(null)}
-                className="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer"
-              >
-                إغلاق
-              </button>
-              <button
-                type="button"
-                disabled={exportingPngId === selectedArchiveReport.id}
-                onClick={() => void handleDownloadPng(selectedArchiveReport)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
-              >
-                <Download className="w-4 h-4" />
-                <span>تصدير كصورة (PNG)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onPrintReport(selectedArchiveReport.id)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#5CE68C] text-[#3B443B] text-xs font-black cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>طباعة A4</span>
-              </button>
+            <div className="px-5 py-3.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+              <div>
+                {canEditReturnedReport(activeModalReport) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleStartEditReturnedReport(activeModalReport)
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                    <span>تعديل وإعادة إرسال</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedArchiveReport(null)}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 cursor-pointer"
+                >
+                  إغلاق
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingPngId === activeModalReport.id}
+                  onClick={() => void handleDownloadPng(activeModalReport)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>تصدير كصورة (PNG)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPrintReport(activeModalReport.id)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#5CE68C] text-[#3B443B] text-xs font-black cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>طباعة A4</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

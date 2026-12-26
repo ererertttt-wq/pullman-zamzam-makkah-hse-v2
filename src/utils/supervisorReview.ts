@@ -73,6 +73,48 @@ export function isDirectSupervisorApprovedRoutineReport(
 }
 
 /**
+ * Canonical predicate determining whether an Incident Investigation (`INV-`)
+ * has been returned by the Safety Manager for correction (`معاد للتصحيح`).
+ * Also rescues legacy records (e.g. `INV-2026-0002`) whose old status string
+ * was saved as `pending_supervisor` / `open` or stayed stuck while carrying a
+ * Safety Manager return comment / timestamp.
+ */
+export function isIncidentInvestigationReturned(
+  report?: HseReport | null
+): boolean {
+  if (!report) return false;
+  if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
+  if (report.status === 'approved' || Boolean(report.managerApprovedAt)) {
+    return false;
+  }
+  const isInv =
+    Boolean(report.investigationData) ||
+    String(report.id || '')
+      .trim()
+      .toUpperCase()
+      .startsWith('INV-');
+  if (!isInv) return false;
+
+  if (
+    report.status === 'returned' ||
+    report.status === 'pending_supervisor' ||
+    report.status === 'open'
+  ) {
+    return true;
+  }
+  if (Boolean(report.managerReturnedAt)) {
+    return true;
+  }
+  if (
+    report.managerNotified === false &&
+    Boolean(String(report.managerNotes || '').trim())
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * Single canonical predicate matching reports confirmed by a Supervisor and awaiting
  * Safety Manager final approval/seal. Used identically by the Pending Manager Banner,
  * navigation badges, dashboard counter, and the FinalReportsView `awaiting_manager` tab.
@@ -86,6 +128,9 @@ export function isReportAwaitingManagerFinalSeal(
   if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
   if (isDirectSupervisorApprovedRoutineReport(report)) return false;
   if (report.status === 'approved' || Boolean(report.managerApprovedAt)) {
+    return false;
+  }
+  if (isIncidentInvestigationReturned(report)) {
     return false;
   }
   return (

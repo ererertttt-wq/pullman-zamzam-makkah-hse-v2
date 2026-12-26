@@ -1126,11 +1126,29 @@ function sanitizeInvestigationData(
         .filter((w) => w.name || w.phone || w.role)
     : [];
 
+  const rawAreaMgrStatus = String(rec.areaManagerStatus ?? '');
+  const areaManagerStatus =
+    rawAreaMgrStatus === 'present_on_site' ||
+    rawAreaMgrStatus === 'contacted_by_phone' ||
+    rawAreaMgrStatus === 'not_present'
+      ? rawAreaMgrStatus
+      : undefined;
+  const rawLocationZone = String(rec.locationZone ?? '');
+  const locationZone =
+    rawLocationZone === 'Zone 1' || rawLocationZone === 'Zone 2'
+      ? rawLocationZone
+      : undefined;
+
   return stripUndefinedDeep({
     incidentCategory,
     incidentDate: String(rec.incidentDate ?? '').trim(),
     incidentTime: String(rec.incidentTime ?? '').trim(),
+    incidentType: rec.incidentType ? String(rec.incidentType).trim() : undefined,
+    linkedMedicalCaseId: rec.linkedMedicalCaseId
+      ? String(rec.linkedMedicalCaseId).trim()
+      : undefined,
     facilityType: rec.facilityType ? String(rec.facilityType).trim() : undefined,
+    locationZone,
     incidentLocation: String(rec.incidentLocation ?? '').trim(),
     responsibleDepartment: String(rec.responsibleDepartment ?? '').trim(),
     injuredFullName: rec.injuredFullName ? String(rec.injuredFullName).trim() : undefined,
@@ -1169,6 +1187,16 @@ function sanitizeInvestigationData(
       ? String(rec.responsibleOrCausingParty).trim()
       : undefined,
     witnesses,
+    areaManagerStatus,
+    areaManagerName: rec.areaManagerName
+      ? String(rec.areaManagerName).trim()
+      : undefined,
+    areaManagerRoleDept: rec.areaManagerRoleDept
+      ? String(rec.areaManagerRoleDept).trim()
+      : undefined,
+    areaManagerStatement: rec.areaManagerStatement
+      ? String(rec.areaManagerStatement).trim()
+      : undefined,
     detailedDescription: String(rec.detailedDescription ?? '').trim(),
     cctvAvailable: Boolean(rec.cctvAvailable),
     sitePhotosAvailable: Boolean(rec.sitePhotosAvailable),

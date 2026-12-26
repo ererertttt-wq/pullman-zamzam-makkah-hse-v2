@@ -2623,10 +2623,13 @@ function normalizeNotificationForFirestore(n: HseNotification): HseNotification 
     n.targetRoute === 'medical_cases' ||
     n.id.startsWith('NTF-MED');
 
+  const isTaskNotif = n.targetRoute === 'tasks';
+
   const isGlobalEmergency =
     !isPerfAlert &&
     !isAttendanceNotif &&
     !isMedicalNotif &&
+    !isTaskNotif &&
     n.isGlobalEmergency === true;
 
   const recipientIds = Array.from(
@@ -2641,11 +2644,15 @@ function normalizeNotificationForFirestore(n: HseNotification): HseNotification 
     )
   );
 
-  return {
+  const normalized: HseNotification = {
     ...n,
     recipientIds,
     isGlobalEmergency,
   };
+  if (isTaskNotif) {
+    delete normalized.targetRole;
+  }
+  return normalized;
 }
 
 /**
@@ -4174,7 +4181,8 @@ function serializeReportPatchForFirestore(
 export async function patchReportInFirestore(
   reportId: string,
   patch: Partial<HseReport>,
-  appendLogEntry?: ReportUpdateLogEntry
+  appendLogEntry?: ReportUpdateLogEntry,
+  options?: { clearFields?: string[] }
 ): Promise<FirestoreWriteResult> {
   if (writeQuotaExhausted) return quotaBlockedResult();
   beginInFlightWrite(REPORTS_COLLECTION, reportId);
@@ -4183,6 +4191,17 @@ export async function patchReportInFirestore(
       ...patch,
       updatedAt: patch.updatedAt || new Date().toISOString(),
     });
+    if (
+      Array.isArray(options?.clearFields) &&
+      options.clearFields.length > 0 &&
+      !isBrowserOffline()
+    ) {
+      for (const field of options.clearFields) {
+        if (field && !(field in cleanPatch)) {
+          cleanPatch[field] = deleteField();
+        }
+      }
+    }
     if (appendLogEntry && !isBrowserOffline()) {
       cleanPatch.updateHistory = arrayUnion(stripUndefinedDeep(appendLogEntry));
     }
@@ -9591,6 +9610,11 @@ function sanitizeRoomMapEntry(raw: unknown): RoomMapEntry | null {
     checkedById: typeof r.checkedById === 'string' ? r.checkedById : undefined,
     checkedByName:
       typeof r.checkedByName === 'string' ? r.checkedByName : undefined,
+    approvedById:
+      typeof r.approvedById === 'string' ? r.approvedById : undefined,
+    approvedByName:
+      typeof r.approvedByName === 'string' ? r.approvedByName : undefined,
+    approvedAt: typeof r.approvedAt === 'string' ? r.approvedAt : undefined,
     taskId: typeof r.taskId === 'string' ? r.taskId : undefined,
     note: typeof r.note === 'string' ? r.note : undefined,
     source:
@@ -9754,6 +9778,11 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
   roomUpdates: Record<string, { map: EscapeMapStatus; phone: RoomPhoneStatus }>;
   actorId: string;
   actorName: string;
+  checkedById?: string;
+  checkedByName?: string;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
   taskId?: string;
   note?: string;
   checkedAtRiyadh?: string;
@@ -9770,6 +9799,21 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
 
   const nowIso = new Date().toISOString();
   const cleanNote = params.note ? normalizeInput(params.note) : undefined;
+  const isConfirmed =
+    params.supervisorConfirmStatus === 'confirmed' ||
+    params.source === 'supervisor';
+  const effectiveCheckedById = params.checkedById || params.actorId;
+  const effectiveCheckedByName = params.checkedByName || params.actorName;
+  const effectiveApprovedById = isConfirmed
+    ? params.approvedById || params.actorId
+    : params.approvedById;
+  const effectiveApprovedByName = isConfirmed
+    ? params.approvedByName || params.actorName
+    : params.approvedByName;
+  const effectiveApprovedAt = isConfirmed
+    ? params.approvedAt || nowIso
+    : params.approvedAt;
+
   const dotPayload: Record<string, unknown> = {
     floor: cleanFloor,
     updatedAt: nowIso,
@@ -9785,12 +9829,17 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
       phone: status.phone,
       checkedAt: nowIso,
       checkedAtRiyadh: params.checkedAtRiyadh,
-      checkedById: params.actorId,
-      checkedByName: params.actorName,
+      checkedById: effectiveCheckedById,
+      checkedByName: effectiveCheckedByName,
+      approvedById: effectiveApprovedById,
+      approvedByName: effectiveApprovedByName,
+      approvedAt: effectiveApprovedAt,
       taskId: params.taskId,
       note: cleanNote,
       source: params.source,
-      supervisorConfirmStatus: params.supervisorConfirmStatus,
+      supervisorConfirmStatus:
+        params.supervisorConfirmStatus ||
+        (params.source === 'supervisor' ? 'confirmed' : undefined),
     });
     dotPayload[`rooms.${roomNo}`] = roomEntry;
     nestedRooms[roomNo] = roomEntry;
@@ -9875,6 +9924,91 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
     }
     return handleWriteError(err);
   }
+}
+
+/**
+ * Quota-safe real-time listener for all floor room-map check documents (`room_map_checks`, max 40 docs).
+ * Mount ONLY while the Escape Route patrol panel is open; always call the returned unsubscribe on unmount.
+ */
+export function subscribeAllRoomMapChecks(
+  onUpdate: (docs: Record<string, FloorRoomMapDoc>) => void,
+  onError?: (info: { permissionDenied: boolean }) => void
+): () => void {
+  const q = query(collection(firestoreDb, ROOM_MAP_CHECKS_COLLECTION), limit(40));
+  const unsubscribe = onSnapshot(
+    q,
+    (snap) => {
+      const docs: Record<string, FloorRoomMapDoc> = {};
+      for (const d of snap.docs) {
+        const cleanDoc = sanitizeFloorRoomMapDoc(d.id, d.data());
+        docs[cleanDoc.floor] = cleanDoc;
+      }
+      saveLocalRoomMapChecksCache(docs);
+      invalidateCollectionReadCache(ROOM_MAP_CHECKS_COLLECTION);
+      onUpdate(docs);
+    },
+    (err) => {
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      const denied = isPermissionDeniedError(err);
+      if (denied) {
+        logFirestoreError(err, OperationType.LIST, ROOM_MAP_CHECKS_COLLECTION);
+      }
+      onUpdate(loadLocalRoomMapChecksCache());
+      onError?.({ permissionDenied: denied });
+    }
+  );
+  return unsubscribe;
+}
+
+/**
+ * Quota-safe single-document real-time listener for one floor (`room_map_checks/{floor}`).
+ * Mount ONLY while a floor check modal or room-map task completion modal is open.
+ */
+export function subscribeFloorRoomMapCheck(
+  floor: string,
+  onUpdate: (floorDoc: FloorRoomMapDoc | null) => void,
+  onError?: (info: { permissionDenied: boolean }) => void
+): () => void {
+  const cleanFloor = floor.trim().toUpperCase();
+  if (!cleanFloor) {
+    onUpdate(null);
+    return () => {};
+  }
+  const floorRef = doc(firestoreDb, ROOM_MAP_CHECKS_COLLECTION, cleanFloor);
+  const unsubscribe = onSnapshot(
+    floorRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onUpdate(null);
+        return;
+      }
+      const cleanDoc = sanitizeFloorRoomMapDoc(cleanFloor, snap.data());
+      const localAll = loadLocalRoomMapChecksCache();
+      localAll[cleanFloor] = cleanDoc;
+      saveLocalRoomMapChecksCache(localAll);
+      invalidateCollectionReadCache(ROOM_MAP_CHECKS_COLLECTION);
+      onUpdate(cleanDoc);
+    },
+    (err) => {
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      const denied = isPermissionDeniedError(err);
+      if (denied) {
+        logFirestoreError(
+          err,
+          OperationType.GET,
+          `${ROOM_MAP_CHECKS_COLLECTION}/${cleanFloor}`
+        );
+      }
+      const local = loadLocalRoomMapChecksCache()[cleanFloor] || null;
+      onUpdate(local);
+      onError?.({ permissionDenied: denied });
+    }
+  );
+  return unsubscribe;
 }
 
 /* ========================================================================== *

@@ -1,5 +1,6 @@
 import type {
   HseReport,
+  IncidentAreaManagerStatus,
   IncidentInvestigationCategory,
   IncidentInvestigationData,
   IncidentPpeStatus,
@@ -9,6 +10,7 @@ import {
   drawPullmanFooterBar,
   drawPullmanSplitEmblem,
 } from './pullmanCardEngine';
+import { isIncidentInvestigationReturned } from './supervisorReview';
 
 export function getIncidentCategoryLabelAr(
   category: IncidentInvestigationCategory
@@ -50,6 +52,21 @@ export function getYesNoAr(val?: boolean): string {
   return '—';
 }
 
+export function getAreaManagerStatusLabelAr(
+  status?: IncidentAreaManagerStatus
+): string {
+  switch (status) {
+    case 'present_on_site':
+      return 'متواجد بالموقع';
+    case 'contacted_by_phone':
+      return 'تم التواصل هاتفياً';
+    case 'not_present':
+      return 'غير متواجد';
+    default:
+      return '—';
+  }
+}
+
 export function formatInvestigationFloorLabelAr(floor?: string): string {
   const f = (floor || '').trim();
   if (!f) return '—';
@@ -79,6 +96,10 @@ export function buildInvestigationSummaryNotes(
   const lines: string[] = [
     `المسار الرئيسي: تقرير التحقيق في الحادث`,
     `حالة الحادثة: ${getIncidentCategoryLabelAr(data.incidentCategory)}`,
+    ...(data.incidentType ? [`نوع الحادث: ${data.incidentType}`] : []),
+    ...(data.linkedMedicalCaseId
+      ? [`الحالة الإسعافية المرتبطة: ${data.linkedMedicalCaseId}`]
+      : []),
     `تاريخ ووقت الحادث: ${data.incidentDate || '—'} — ${data.incidentTime || '—'} (بتوقيت مكة)`,
     `موقع الحادثة: ${fullLocation}`,
     `القسم المسؤول عن المنطقة: ${data.responsibleDepartment || '—'}`,
@@ -101,6 +122,21 @@ export function buildInvestigationSummaryNotes(
     }
   } else if (data.propertyDamageSummary) {
     lines.push(`ملخص تلفيات المنشأة: ${data.propertyDamageSummary}`);
+  }
+
+  if (
+    data.areaManagerStatus ||
+    data.areaManagerName ||
+    data.areaManagerStatement
+  ) {
+    const statusText = getAreaManagerStatusLabelAr(data.areaManagerStatus);
+    const mgrParts = [
+      `أقوال مسؤول المكان: ${statusText}`,
+      data.areaManagerName ? `الاسم: ${data.areaManagerName}` : '',
+      data.areaManagerRoleDept ? `القسم/الصفة: ${data.areaManagerRoleDept}` : '',
+      data.areaManagerStatement ? `الإفادة: ${data.areaManagerStatement}` : '',
+    ].filter(Boolean);
+    lines.push(mgrParts.join(' | '));
   }
 
   if (data.detailedDescription) {
@@ -199,25 +235,37 @@ function buildExportSections(
 
   // 1. General info
   const fullLocation = formatInvestigationFullLocationAr(inv, report.area);
+  const sec1Fields: Array<{ label: string; value: string; fullWidth?: boolean }> = [
+    { label: 'حالة الحادثة', value: getIncidentCategoryLabelAr(inv.incidentCategory) },
+    { label: 'الطابق / المستوى', value: formatInvestigationFloorLabelAr(report.floor) },
+    { label: 'تاريخ الحادث', value: inv.incidentDate || '—' },
+    { label: 'وقت الحادث (بتوقيت مكة)', value: inv.incidentTime || '—' },
+  ];
+  if (inv.incidentType) {
+    sec1Fields.push({ label: 'نوع الحادث', value: inv.incidentType });
+  }
+  if (inv.linkedMedicalCaseId) {
+    sec1Fields.push({
+      label: 'الحالة الإسعافية المرتبطة',
+      value: inv.linkedMedicalCaseId,
+    });
+  }
+  sec1Fields.push(
+    {
+      label: 'نوع الموقع والموقع الدقيق',
+      value: fullLocation,
+      fullWidth: true,
+    },
+    {
+      label: 'القسم المسؤول عن المنطقة',
+      value: inv.responsibleDepartment || '—',
+      fullWidth: true,
+    }
+  );
   sections.push({
     number: '1',
     title: 'معلومات عامة عن الحادثة',
-    fields: [
-      { label: 'حالة الحادثة', value: getIncidentCategoryLabelAr(inv.incidentCategory) },
-      { label: 'الطابق / المستوى', value: formatInvestigationFloorLabelAr(report.floor) },
-      { label: 'تاريخ الحادث', value: inv.incidentDate || '—' },
-      { label: 'وقت الحادث (بتوقيت مكة)', value: inv.incidentTime || '—' },
-      {
-        label: 'نوع الموقع والموقع الدقيق',
-        value: fullLocation,
-        fullWidth: true,
-      },
-      {
-        label: 'القسم المسؤول عن المنطقة',
-        value: inv.responsibleDepartment || '—',
-        fullWidth: true,
-      },
-    ],
+    fields: sec1Fields,
   });
 
   // 2. Injured person (hidden if property_damage) OR property damage focus
@@ -303,21 +351,53 @@ function buildExportSections(
     });
   }
 
-  // 3. Witnesses
+  // 3. Witnesses & optional Area Manager Statement
   const witnesses = (inv.witnesses || []).filter(
     (w) => w.name || w.phone || w.role
   );
+  const sec3Fields: Array<{ label: string; value: string; fullWidth?: boolean }> =
+    witnesses.length > 0
+      ? witnesses.map((w, idx) => ({
+          label: `الشاهد ${idx + 1}`,
+          value: `${w.name || '—'} | الصفة: ${w.role || '—'} | التواصل: ${w.phone || '—'}`,
+          fullWidth: true,
+        }))
+      : [{ label: 'الشهود', value: 'لا يوجد شهود مسجلون', fullWidth: true }];
+
+  if (
+    inv.areaManagerStatus ||
+    inv.areaManagerName ||
+    inv.areaManagerRoleDept ||
+    inv.areaManagerStatement
+  ) {
+    sec3Fields.push({
+      label: 'أقوال مسؤول المكان — الحالة',
+      value: getAreaManagerStatusLabelAr(inv.areaManagerStatus),
+      fullWidth: inv.areaManagerStatus === 'not_present',
+    });
+    if (inv.areaManagerStatus !== 'not_present') {
+      if (inv.areaManagerName || inv.areaManagerRoleDept) {
+        sec3Fields.push({
+          label: 'مسؤول المكان والقسم / الصفة',
+          value: [inv.areaManagerName, inv.areaManagerRoleDept]
+            .filter(Boolean)
+            .join(' — '),
+        });
+      }
+      if (inv.areaManagerStatement) {
+        sec3Fields.push({
+          label: 'إفادة مسؤول المكان',
+          value: inv.areaManagerStatement,
+          fullWidth: true,
+        });
+      }
+    }
+  }
+
   sections.push({
     number: '3',
-    title: 'بيانات الشهود (إن وجد)',
-    fields:
-      witnesses.length > 0
-        ? witnesses.map((w, idx) => ({
-            label: `الشاهد ${idx + 1}`,
-            value: `${w.name || '—'} | الصفة: ${w.role || '—'} | التواصل: ${w.phone || '—'}`,
-            fullWidth: true,
-          }))
-        : [{ label: 'الشهود', value: 'لا يوجد شهود مسجلون', fullWidth: true }],
+    title: 'بيانات الشهود وأقوال مسؤول المكان (إن وجد)',
+    fields: sec3Fields,
   });
 
   // 4. Description & Evidence
@@ -544,16 +624,23 @@ export async function renderIncidentInvestigationCardBlob(
 
   const isApproved =
     report.status === 'approved' || Boolean(report.managerApprovedAt);
+  const isReturned = !isApproved && isIncidentInvestigationReturned(report);
   const statusLabel = isApproved
     ? 'مختوم من المدير ✓'
-    : 'بانتظار اعتماد مدير السلامة';
+    : isReturned
+      ? 'معاد للتصحيح'
+      : 'بانتظار اعتماد مدير السلامة';
   ctx.font = `800 14.5px ${FONT}`;
   const statusW = ctx.measureText(statusLabel).width + 34;
   const statusX = PADDING + INNER_W - 28 - catW - 12 - statusW;
   drawRoundedRect(ctx, statusX, y + 144, statusW, 34, 10);
-  ctx.fillStyle = isApproved ? '#2A3B34' : '#7C4A03';
+  ctx.fillStyle = isApproved ? '#2A3B34' : isReturned ? '#BE123C' : '#7C4A03';
   ctx.fill();
-  ctx.strokeStyle = isApproved ? 'rgba(139,181,163,0.6)' : 'rgba(231,210,163,0.5)';
+  ctx.strokeStyle = isApproved
+    ? 'rgba(139,181,163,0.6)'
+    : isReturned
+      ? 'rgba(253,164,175,0.75)'
+      : 'rgba(231,210,163,0.5)';
   ctx.lineWidth = 1;
   ctx.stroke();
   ctx.fillStyle = '#FFFFFF';
@@ -787,17 +874,23 @@ export async function renderIncidentInvestigationCardBlob(
       title: 'مدير السلامة (الاعتماد النهائي)',
       name: isApproved
         ? inv.managerApprovedBy || report.managerApprovedBy || 'محمد العصيمي — مدير السلامة'
-        : 'بانتظار اعتماد مدير السلامة',
+        : isReturned
+          ? 'معاد للتصحيح من مدير السلامة'
+          : 'بانتظار اعتماد مدير السلامة',
       role: 'محمد العصيمي — مدير السلامة',
       time: isApproved
         ? inv.managerApprovedAt ||
           (report.managerApprovedAt
             ? formatMakkahTimestamp(report.managerApprovedAt, true)
             : '—')
-        : 'غير مختوم بعد',
-      sig: mgrSigImg,
+        : isReturned
+          ? report.managerReturnedAt
+            ? formatMakkahTimestamp(report.managerReturnedAt, true)
+            : 'معاد للتصحيح'
+          : 'غير مختوم بعد',
+      sig: isReturned ? null : mgrSigImg,
       stamped: isApproved,
-      accent: isApproved ? '#1F3A31' : '#7C4A03',
+      accent: isApproved ? '#1F3A31' : isReturned ? '#BE123C' : '#7C4A03',
     },
   ];
 

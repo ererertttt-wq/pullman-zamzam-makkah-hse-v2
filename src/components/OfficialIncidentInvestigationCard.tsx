@@ -7,6 +7,7 @@ import {
   Clock,
   FileSearch,
   MapPin,
+  RotateCcw,
   ShieldCheck,
   Stethoscope,
   UserCheck,
@@ -16,11 +17,13 @@ import type { HseReport } from '../types';
 import {
   formatInvestigationFloorLabelAr,
   formatInvestigationFullLocationAr,
+  getAreaManagerStatusLabelAr,
   getIncidentCategoryLabelAr,
   getPpeStatusLabelAr,
   getYesNoAr,
 } from '../utils/incidentInvestigationExport';
 import { formatMakkahTimestamp } from '../utils/makkahTime';
+import { isIncidentInvestigationReturned } from '../utils/supervisorReview';
 import { PullmanBrandMark } from './PullmanBrand';
 
 interface OfficialIncidentInvestigationCardProps {
@@ -40,6 +43,7 @@ export function OfficialIncidentInvestigationCard({
   const isPropertyDamageOnly = inv.incidentCategory === 'property_damage';
   const isApproved =
     report.status === 'approved' || Boolean(report.managerApprovedAt);
+  const isReturned = !isApproved && isIncidentInvestigationReturned(report);
   const hasSupervisorVerification = Boolean(
     inv.supervisorVerifiedBy || report.reviewedByName || report.supervisorStamp
   );
@@ -75,17 +79,35 @@ export function OfficialIncidentInvestigationCard({
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-white/25 bg-white/12 text-white text-[11px] font-extrabold">
                 حالة الحادثة: {getIncidentCategoryLabelAr(inv.incidentCategory)}
               </span>
+              {inv.incidentType && (
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg border border-white/25 bg-white/12 text-white text-[11px] font-extrabold">
+                  نوع الحادث: {inv.incidentType}
+                </span>
+              )}
+              {inv.linkedMedicalCaseId && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border border-[#8BB5A3]/70 bg-[#2A4B3E] text-[#E6F4EC] text-[11px] font-extrabold font-mono-tabular">
+                  <Stethoscope className="w-3.5 h-3.5 text-[#8BB5A3]" />
+                  <span>حالة إسعافية: {inv.linkedMedicalCaseId}</span>
+                </span>
+              )}
               <span
                 className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg border text-[11px] font-extrabold ${
                   isApproved
                     ? 'bg-[#2A3B34] border-[#8BB5A3]/60 text-white'
-                    : 'bg-[#7C4A03]/90 border-[#E7D2A3]/50 text-white'
+                    : isReturned
+                      ? 'bg-rose-700 border-rose-300/70 text-white'
+                      : 'bg-[#7C4A03]/90 border-[#E7D2A3]/50 text-white'
                 }`}
               >
                 {isApproved ? (
                   <>
                     <ShieldCheck className="w-3.5 h-3.5 text-[#B7D3C6]" />
                     <span>مختوم من المدير</span>
+                  </>
+                ) : isReturned ? (
+                  <>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>معاد للتصحيح</span>
                   </>
                 ) : (
                   <>
@@ -122,6 +144,26 @@ export function OfficialIncidentInvestigationCard({
       </header>
 
       <div className="p-4 sm:p-5 space-y-4">
+        {isReturned && (
+          <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-black text-rose-900 flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>معاد للتصحيح — ملاحظات مدير السلامة</span>
+              </p>
+              {report.managerReturnedAt && (
+                <span className="text-[11px] font-bold text-rose-700 font-mono-tabular">
+                  {formatMakkahTimestamp(report.managerReturnedAt, true)}
+                </span>
+              )}
+            </div>
+            <p className="text-xs font-bold text-rose-950 whitespace-pre-line leading-relaxed">
+              {report.managerNotes?.trim() ||
+                'أُعيد تقرير التحقيق من مدير السلامة للتصحيح واستكمال الملاحظات قبل إعادة الإرسال.'}
+            </p>
+          </div>
+        )}
+
         {/* Section 1: معلومات عامة عن الحادثة */}
         <section className="rounded-xl border border-[#D6DFDA] overflow-hidden">
           <div className="bg-[#EEF2F0] px-3.5 py-2 border-b border-[#D6DFDA] flex items-center gap-2">
@@ -147,6 +189,20 @@ export function OfficialIncidentInvestigationCard({
               label="القسم المسؤول عن المنطقة"
               value={inv.responsibleDepartment || '—'}
             />
+            {inv.incidentType && (
+              <div className="sm:col-span-1 lg:col-span-2">
+                <InfoBox label="نوع الحادث" value={inv.incidentType} />
+              </div>
+            )}
+            {inv.linkedMedicalCaseId && (
+              <div className="sm:col-span-1 lg:col-span-2">
+                <InfoBox
+                  label="الحالة الإسعافية المرتبطة"
+                  value={inv.linkedMedicalCaseId}
+                  highlight
+                />
+              </div>
+            )}
             <div className="sm:col-span-2 lg:col-span-4">
               <InfoBox
                 label="نوع الموقع / المرفق وتفاصيل الموقع الدقيق"
@@ -279,7 +335,7 @@ export function OfficialIncidentInvestigationCard({
               بيانات الشهود (إن وجد)
             </h3>
           </div>
-          <div className="p-3.5 text-xs">
+          <div className="p-3.5 text-xs space-y-3">
             {witnesses.length === 0 ? (
               <p className="text-slate-500 font-semibold">
                 لا يوجد شهود مسجلون لهذه الحادثة.
@@ -303,6 +359,44 @@ export function OfficialIncidentInvestigationCard({
                     </p>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {(inv.areaManagerStatus ||
+              inv.areaManagerName ||
+              inv.areaManagerRoleDept ||
+              inv.areaManagerStatement) && (
+              <div className="pt-3 border-t border-[#DCE3DF] space-y-2">
+                <p className="text-[11px] font-black text-[#1F3A31]">
+                  أقوال مسؤول المكان
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <InfoBox
+                    label="حالة التواجد / التواصل"
+                    value={getAreaManagerStatusLabelAr(inv.areaManagerStatus)}
+                    highlight
+                  />
+                  {inv.areaManagerStatus !== 'not_present' && (
+                    <>
+                      <InfoBox
+                        label="اسم مسؤول المكان"
+                        value={inv.areaManagerName || '—'}
+                      />
+                      <InfoBox
+                        label="القسم / الصفة"
+                        value={inv.areaManagerRoleDept || '—'}
+                      />
+                    </>
+                  )}
+                </div>
+                {inv.areaManagerStatus !== 'not_present' &&
+                  inv.areaManagerStatement && (
+                    <InfoBox
+                      label="إفادة مسؤول المكان"
+                      value={inv.areaManagerStatement}
+                      multiline
+                    />
+                  )}
               </div>
             )}
           </div>
@@ -500,7 +594,9 @@ export function OfficialIncidentInvestigationCard({
               className={`rounded-xl border p-3 space-y-1.5 ${
                 isApproved
                   ? 'border-[#1F3A31]/40 bg-[#F4F8F6]'
-                  : 'border-[#E7D2A3] bg-[#FEF9EC]/60'
+                  : isReturned
+                    ? 'border-rose-300 bg-rose-50/70'
+                    : 'border-[#E7D2A3] bg-[#FEF9EC]/60'
               }`}
             >
               <p className="text-[11px] font-black text-[#1F3A31]">
@@ -511,7 +607,9 @@ export function OfficialIncidentInvestigationCard({
                   ? inv.managerApprovedBy ||
                     report.managerApprovedBy ||
                     'محمد العصيمي — مدير السلامة'
-                  : 'بانتظار اعتماد مدير السلامة'}
+                  : isReturned
+                    ? 'معاد للتصحيح من مدير السلامة'
+                    : 'بانتظار اعتماد مدير السلامة'}
               </p>
               <p className="text-[11px] text-[#55645C]">
                 {isApproved
@@ -519,9 +617,11 @@ export function OfficialIncidentInvestigationCard({
                     (report.managerApprovedAt
                       ? formatMakkahTimestamp(report.managerApprovedAt, true)
                       : '—')
-                  : 'محمد العصيمي — مدير السلامة'}
+                  : isReturned && report.managerReturnedAt
+                    ? formatMakkahTimestamp(report.managerReturnedAt, true)
+                    : 'محمد العصيمي — مدير السلامة'}
               </p>
-              {(report.managerSignature || inv.managerSignature) ? (
+              {(report.managerSignature || inv.managerSignature) && !isReturned ? (
                 <div className="mt-1.5 rounded-lg bg-white border border-[#CED7D2] p-1.5 flex items-center justify-center h-16">
                   <img
                     src={report.managerSignature || inv.managerSignature}
@@ -533,6 +633,11 @@ export function OfficialIncidentInvestigationCard({
                 <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#1F3A31] text-white text-[11px] font-black">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#B7D3C6]" />
                   <span>معتمد ومختوم نهائياً من مدير السلامة</span>
+                </div>
+              ) : isReturned ? (
+                <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-extrabold">
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>معاد للتصحيح</span>
                 </div>
               ) : (
                 <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#FEF9EC] text-[#7C4A03] border border-[#E7D2A3] text-[11px] font-bold">

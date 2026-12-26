@@ -1,8 +1,15 @@
 import type { EscapeMapStatus, FloorRoomMapDoc, RoomMapEntry, RoomPhoneStatus } from '../types';
 
+export interface FloorDepartmentArea {
+  key: string;
+  labelAr: string;
+}
+
 export interface FloorRoomMapSpec {
   floor: string;
   rooms: string[];
+  guestRooms?: string[];
+  departmentArea?: FloorDepartmentArea;
   serviceLabelAr?: string;
   isServiceFloor?: boolean;
   roomLabelsAr?: Record<string, string>;
@@ -14,11 +21,33 @@ export interface ServiceFloorReference {
 }
 
 /**
+ * Official floor department / service areas for applicable guest floors (01–33).
+ * Uses safe ASCII keys (`DEPT-01`, etc.) for Firestore dot-notation `updateDoc`.
+ */
+export const GUEST_FLOOR_DEPARTMENT_AREAS: Record<string, FloorDepartmentArea> = {
+  '01': { key: 'DEPT-01', labelAr: 'قسم النظافة' },
+  '02': { key: 'DEPT-02', labelAr: 'قسم الصيانة' },
+  '26': { key: 'DEPT-26', labelAr: 'غرف المصاعد' },
+  '27': { key: 'DEPT-27', labelAr: 'المساج' },
+  '28': { key: 'DEPT-28', labelAr: 'النادي الرياضي' },
+  '29': { key: 'DEPT-29', labelAr: 'مستودع' },
+  '30': { key: 'DEPT-30', labelAr: 'مغسلة الفندق' },
+  '31': { key: 'DEPT-31', labelAr: 'غرف اجتماعات' },
+  '32': { key: 'DEPT-32', labelAr: 'مستودع' },
+  '33': { key: 'DEPT-33', labelAr: 'مستودع' },
+};
+
+/**
  * Official service floor labels for Pullman Zamzam Makkah.
  */
 export const OFFICIAL_FLOOR_SERVICE_LABELS: Record<string, string> = {
-  '01': 'قسم النظافة (Housekeeping)',
-  '02': 'قسم الصيانة (Engineering)',
+  P11: 'اللوبي، مطعم حديقة الشاي، قسم الاستقبال، قسم السلامة، المكتب التنفيذي',
+  P12: 'مطعم العنبر',
+  P13: 'مطعم الزهراء، مطبخ الحلواني',
+  M1: 'مطعم الياسمين، المطبخ الرئيسي، الروم سيرفس، قسم الآي تي، مكتب الأغذية والمشروبات، قسم الستيورد',
+  M2: 'أقسام الإدارات، المستودع الرئيسي، كافتيريا الموظفين، غرفة التدخين، استراحة السيدات، مغسلة ملابس الموظفين، لوكر الموظفين، مصلى',
+  '01': 'قسم النظافة',
+  '02': 'قسم الصيانة',
   '26': 'غرف المصاعد',
   '27': 'المساج',
   '28': 'النادي الرياضي',
@@ -27,23 +56,37 @@ export const OFFICIAL_FLOOR_SERVICE_LABELS: Record<string, string> = {
   '31': 'غرف اجتماعات',
   '32': 'مستودع',
   '33': 'مستودع',
-  M2: 'الإدارات، المستودع الرئيسي، كافتيريا الموظفين، غرفة التدخين، استراحة السيدات، مغسلة ملابس الموظفين، لوكر الموظفين، مصلى',
-  M1: 'مطعم الياسمين، المطبخ الرئيسي، الروم سيرفس، قسم الآي تي (IT)، مكتب الأغذية والمشروبات (F&B)، قسم الستيورد',
-  P13: 'مطعم الزهراء، مطبخ الحلواني',
-  P12: 'مطعم العنبر',
-  P11: 'اللوبي، مطعم حديقة الشاي، قسم الاستقبال، قسم السلامة، المكتب التنفيذي',
 };
 
 /**
- * Individual checkable facilities/outlets for administrative & service floors (M2, M1, P13, P11).
- * Uses safe ASCII keys (`M2-1`, etc.) for Firestore dot-notation `updateDoc` while showing exact Arabic labels.
+ * Individual checkable facilities/outlets for administrative & service floors (P11, P13, M1, M2).
+ * Uses safe ASCII keys (`P11-1`, etc.) for Firestore dot-notation `updateDoc` while showing exact Arabic labels.
  */
 const SERVICE_FLOOR_FACILITY_ITEMS: Record<
   string,
   Array<{ key: string; labelAr: string }>
 > = {
+  P11: [
+    { key: 'P11-1', labelAr: 'اللوبي' },
+    { key: 'P11-2', labelAr: 'مطعم حديقة الشاي' },
+    { key: 'P11-3', labelAr: 'قسم الاستقبال' },
+    { key: 'P11-4', labelAr: 'قسم السلامة' },
+    { key: 'P11-5', labelAr: 'المكتب التنفيذي' },
+  ],
+  P13: [
+    { key: 'P13-1', labelAr: 'مطعم الزهراء' },
+    { key: 'P13-2', labelAr: 'مطبخ الحلواني' },
+  ],
+  M1: [
+    { key: 'M1-1', labelAr: 'مطعم الياسمين' },
+    { key: 'M1-2', labelAr: 'المطبخ الرئيسي' },
+    { key: 'M1-3', labelAr: 'الروم سيرفس' },
+    { key: 'M1-4', labelAr: 'قسم الآي تي' },
+    { key: 'M1-5', labelAr: 'مكتب الأغذية والمشروبات' },
+    { key: 'M1-6', labelAr: 'قسم الستيورد' },
+  ],
   M2: [
-    { key: 'M2-1', labelAr: 'الإدارات' },
+    { key: 'M2-1', labelAr: 'أقسام الإدارات' },
     { key: 'M2-2', labelAr: 'المستودع الرئيسي' },
     { key: 'M2-3', labelAr: 'كافتيريا الموظفين' },
     { key: 'M2-4', labelAr: 'غرفة التدخين' },
@@ -52,36 +95,18 @@ const SERVICE_FLOOR_FACILITY_ITEMS: Record<
     { key: 'M2-7', labelAr: 'لوكر الموظفين' },
     { key: 'M2-8', labelAr: 'مصلى' },
   ],
-  M1: [
-    { key: 'M1-1', labelAr: 'مطعم الياسمين' },
-    { key: 'M1-2', labelAr: 'المطبخ الرئيسي' },
-    { key: 'M1-3', labelAr: 'الروم سيرفس' },
-    { key: 'M1-4', labelAr: 'قسم الآي تي (IT)' },
-    { key: 'M1-5', labelAr: 'مكتب الأغذية والمشروبات (F&B)' },
-    { key: 'M1-6', labelAr: 'قسم الستيورد' },
-  ],
-  P13: [
-    { key: 'P13-1', labelAr: 'مطعم الزهراء' },
-    { key: 'P13-2', labelAr: 'مطبخ الحلواني' },
-  ],
-  P11: [
-    { key: 'P11-1', labelAr: 'اللوبي' },
-    { key: 'P11-2', labelAr: 'مطعم حديقة الشاي' },
-    { key: 'P11-3', labelAr: 'قسم الاستقبال' },
-    { key: 'P11-4', labelAr: 'قسم السلامة' },
-    { key: 'P11-5', labelAr: 'المكتب التنفيذي' },
-  ],
 };
 
 /**
- * Service & Podium / Mezzanine floors reference strip shown inside the Escape Map view.
+ * Service & Podium / Mezzanine floors reference strip shown inside the Escape Map view
+ * in exact unified hotel order (P11, P12, P13, M1, M2).
  */
 export const SERVICE_PODIUM_MEZZANINE_FLOORS: ServiceFloorReference[] = [
-  { floor: 'M2', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.M2 },
-  { floor: 'M1', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.M1 },
-  { floor: 'P13', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P13 },
-  { floor: 'P12', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P12 },
   { floor: 'P11', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P11 },
+  { floor: 'P12', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P12 },
+  { floor: 'P13', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P13 },
+  { floor: 'M1', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.M1 },
+  { floor: 'M2', labelAr: OFFICIAL_FLOOR_SERVICE_LABELS.M2 },
 ];
 
 /**
@@ -101,21 +126,14 @@ const EXCLUDED_NON_EXISTENT_ROOMS: Record<string, ReadonlySet<string>> = {
 };
 
 /**
- * Generates exact valid room numbers for a given floor:
+ * Generates exact valid guest room numbers ONLY for numeric floors 01–33:
  * - Floors 01–17: X01–X48 (excluding non-existent rooms on F01, F02, F03, F08, F14)
  * - Floors 18–23: X01–X37 (e.g., 1801–1837)
  * - Floors 24–32: X01–X30 (e.g., 2401–2430)
  * - Floor 33: 3301–3329
- * - Floor P12: 1–14 (evacuation map points)
  */
-export function getRoomNumbersForFloor(floor: string): string[] {
+export function getGuestRoomNumbersForFloor(floor: string): string[] {
   const clean = floor.trim().toUpperCase();
-  if (clean === 'P12') {
-    return Array.from({ length: 14 }, (_, idx) => String(idx + 1));
-  }
-  if (SERVICE_FLOOR_FACILITY_ITEMS[clean]) {
-    return SERVICE_FLOOR_FACILITY_ITEMS[clean].map((item) => item.key);
-  }
   const num = Number.parseInt(clean, 10);
   if (!Number.isFinite(num) || num < 1 || num > 33) {
     return [];
@@ -136,50 +154,97 @@ export function getRoomNumbersForFloor(floor: string): string[] {
 }
 
 /**
- * Ordered list of all 34 room-map guest/P12 floors (`P12` + `01`–`33`).
+ * Generates all checkable keys for a given floor:
+ * - P11, P13, M1, M2: admin/service area keys (NO guest rooms)
+ * - P12: 1–14 (evacuation map points in مطعم العنبر — NO guest rooms)
+ * - Floors 01–33: exact valid guest room numbers + optional floor department/service area key (`DEPT-XX`)
+ */
+export function getRoomNumbersForFloor(floor: string): string[] {
+  const clean = floor.trim().toUpperCase();
+  if (clean === 'P12') {
+    return Array.from({ length: 14 }, (_, idx) => String(idx + 1));
+  }
+  if (SERVICE_FLOOR_FACILITY_ITEMS[clean]) {
+    return SERVICE_FLOOR_FACILITY_ITEMS[clean].map((item) => item.key);
+  }
+  const guestRooms = getGuestRoomNumbersForFloor(clean);
+  if (guestRooms.length === 0) return [];
+  const floorKey = String(Number.parseInt(clean, 10)).padStart(2, '0');
+  const dept = GUEST_FLOOR_DEPARTMENT_AREAS[floorKey];
+  return dept ? [...guestRooms, dept.key] : guestRooms;
+}
+
+function buildServiceFloorSpec(fl: 'P11' | 'P13' | 'M1' | 'M2'): FloorRoomMapSpec {
+  const items = SERVICE_FLOOR_FACILITY_ITEMS[fl];
+  return {
+    floor: fl,
+    rooms: items.map((item) => item.key),
+    guestRooms: [],
+    serviceLabelAr: OFFICIAL_FLOOR_SERVICE_LABELS[fl],
+    isServiceFloor: true,
+    roomLabelsAr: Object.fromEntries(items.map((item) => [item.key, item.labelAr])),
+  };
+}
+
+/**
+ * Clickable service/admin floor specs (`P11`, `P13`, `M1`, `M2`) with outlet checklists.
+ */
+export const SERVICE_ESCAPE_MAP_FLOOR_SPECS: FloorRoomMapSpec[] = (
+  ['P11', 'P13', 'M1', 'M2'] as const
+).map(buildServiceFloorSpec);
+
+/**
+ * Unified ordered list of ALL 38 hotel floors in exact official order:
+ * `P11`, `P12`, `P13`, `M1`, `M2`, then `01` through `33`.
  */
 export const ESCAPE_MAP_FLOOR_SPECS: FloorRoomMapSpec[] = [
+  buildServiceFloorSpec('P11'),
   {
     floor: 'P12',
     rooms: getRoomNumbersForFloor('P12'),
+    guestRooms: [],
     serviceLabelAr: OFFICIAL_FLOOR_SERVICE_LABELS.P12,
     roomLabelsAr: Object.fromEntries(
       getRoomNumbersForFloor('P12').map((num) => [num, `نقطة خريطة ${num}`])
     ),
   },
+  buildServiceFloorSpec('P13'),
+  buildServiceFloorSpec('M1'),
+  buildServiceFloorSpec('M2'),
   ...Array.from({ length: 33 }, (_, i) => {
     const fl = String(i + 1).padStart(2, '0');
+    const guestRooms = getGuestRoomNumbersForFloor(fl);
+    const dept = GUEST_FLOOR_DEPARTMENT_AREAS[fl];
     return {
       floor: fl,
-      rooms: getRoomNumbersForFloor(fl),
+      rooms: dept ? [...guestRooms, dept.key] : guestRooms,
+      guestRooms,
+      departmentArea: dept,
       serviceLabelAr: OFFICIAL_FLOOR_SERVICE_LABELS[fl],
+      roomLabelsAr: dept ? { [dept.key]: dept.labelAr } : undefined,
     };
   }),
 ];
 
-/**
- * Clickable service/admin floor specs (`M2`, `M1`, `P13`, `P11`) with outlet checklists.
- */
-export const SERVICE_ESCAPE_MAP_FLOOR_SPECS: FloorRoomMapSpec[] = (
-  ['M2', 'M1', 'P13', 'P11'] as const
-).map((fl) => {
-  const items = SERVICE_FLOOR_FACILITY_ITEMS[fl];
-  return {
-    floor: fl,
-    rooms: items.map((item) => item.key),
-    serviceLabelAr: OFFICIAL_FLOOR_SERVICE_LABELS[fl],
-    isServiceFloor: true,
-    roomLabelsAr: Object.fromEntries(items.map((item) => [item.key, item.labelAr])),
-  };
-});
-
 export const ESCAPE_MAP_FLOOR_SPEC_BY_ID: Record<string, FloorRoomMapSpec> =
   Object.fromEntries(
-    [...ESCAPE_MAP_FLOOR_SPECS, ...SERVICE_ESCAPE_MAP_FLOOR_SPECS].map((spec) => [
-      spec.floor,
-      spec,
-    ])
+    ESCAPE_MAP_FLOOR_SPECS.map((spec) => [spec.floor, spec])
   );
+
+export function isNonGuestFloorId(floor: string): boolean {
+  const clean = floor.trim().toUpperCase();
+  return (
+    clean === 'P11' ||
+    clean === 'P12' ||
+    clean === 'P13' ||
+    clean === 'M1' ||
+    clean === 'M2'
+  );
+}
+
+export function isDepartmentAreaKey(roomKey: string): boolean {
+  return roomKey.trim().toUpperCase().startsWith('DEPT-');
+}
 
 export function getRoomOrFacilityDisplayLabel(
   floor: string,
@@ -196,6 +261,7 @@ export function isRoomEntryCompleted(entry?: RoomMapEntry | null): boolean {
 
 export function isRoomEntryIssue(entry?: RoomMapEntry | null): boolean {
   if (!entry) return false;
+  // Preserve historical 'battery' entries as readable issues without offering a new battery button
   return entry.map === 'battery' || entry.map === 'X' || entry.phone === 'X';
 }
 
@@ -276,12 +342,14 @@ export function buildRoomMapSummaryNote(
   const isService = Boolean(
     ESCAPE_MAP_FLOOR_SPEC_BY_ID[cleanFloor]?.isServiceFloor
   );
-  const unitLabel = isP12 ? 'نقطة' : isService ? 'موقع' : 'غرفة';
+  const allDept =
+    roomNumbers.length > 0 && roomNumbers.every((rm) => isDepartmentAreaKey(rm));
+  const unitLabel = isP12 ? 'نقطة' : isService || allDept ? 'موقع' : 'غرفة';
   const listHeading = isP12
     ? 'نقاط الخريطة المفحوصة'
-    : isService
+    : isService || allDept
       ? 'المواقع المفحوصة'
-      : 'الغرف المفحوصة';
+      : 'الغرف والمواقع المفحوصة';
 
   const parts: string[] = [
     `تم فحص خريطة الهروب والهاتف — الطابق ${floor} (${roomNumbers.length} ${unitLabel}):`,
@@ -333,10 +401,10 @@ export function buildFloorRoomMapTaskCopy(params: {
         ? `فحص خرائط وهواتف المرافق — الطابق ${cleanFloor}`
         : `فحص خرائط وهواتف الغرف — الطابق ${cleanFloor}`;
     const instructionPrompt = isP12
-      ? 'المطلوب: اختيار نقاط الخريطة التي تم فحصها في مطعم العنبر (P12) وتحديد حالة خريطة الهروب (OK / بطارية / X) والهاتف (OK / X) ثم تأكيد الإنجاز.'
+      ? 'المطلوب: اختيار نقاط الخريطة التي تم فحصها في مطعم العنبر (P12) وتحديد حالة خريطة الهروب (OK / X) والهاتف (OK / X) ثم تأكيد الإنجاز.'
       : isService
-        ? 'المطلوب: اختيار المرافق/المواقع التي تم فحصها في الطابق وتحديد حالة خريطة الهروب (OK / بطارية / X) والهاتف (OK / X) ثم تأكيد الإنجاز.'
-        : 'المطلوب: اختيار أو إدخال أرقام الغرف التي تم فحصها في الطابق وتحديد حالة خريطة الهروب (OK / بطارية / X) والهاتف (OK / X) ثم تأكيد الإنجاز.';
+        ? 'المطلوب: اختيار الأقسام والمواقع التي تم فحصها في الطابق وتحديد حالة خريطة الهروب (OK / X) والهاتف (OK / X) ثم تأكيد الإنجاز.'
+        : 'المطلوب: اختيار أو إدخال أرقام الغرف أو القسم الذي تم فحصه في الطابق وتحديد حالة خريطة الهروب (OK / X) والهاتف (OK / X) ثم تأكيد الإنجاز.';
     return {
       title,
       area,
@@ -354,12 +422,14 @@ export function buildFloorRoomMapTaskCopy(params: {
   return {
     title: isP12
       ? `فحص نقاط خريطة الهروب والهاتف — الطابق ${cleanFloor} (${orderedSelected.length} ${unitWord})`
-      : `فحص خرائط وهواتف الغرف — الطابق ${cleanFloor} (${orderedSelected.length} ${unitWord})`,
+      : isService
+        ? `فحص خرائط وهواتف المرافق — الطابق ${cleanFloor} (${orderedSelected.length} ${unitWord})`
+        : `فحص خرائط وهواتف الغرف — الطابق ${cleanFloor} (${orderedSelected.length} ${unitWord})`,
     area,
     instructions: [
       `الطابق: ${cleanFloor}${serviceSuffix}`,
-      `${isP12 ? 'نقاط خريطة الهروب المكلّف بفحصها' : isService ? 'المواقع/المرافق المكلّف بفحصها' : 'الغرف المكلّف بفحصها'} (${orderedSelected.length} ${unitWord}): ${orderedLabels.join('، ')}`,
-      'المطلوب: فحص خريطة الهروب (OK / بطارية / X) وفحص الهاتف (OK / X) لكل موقع ثم تأكيد الإنجاز.',
+      `${isP12 ? 'نقاط خريطة الهروب المكلّف بفحصها' : isService ? 'المواقع/الأقسام المكلّف بفحصها' : 'الغرف والمواقع المكلّف بفحصها'} (${orderedSelected.length} ${unitWord}): ${orderedLabels.join('، ')}`,
+      'المطلوب: فحص خريطة الهروب (OK / X) وفحص الهاتف (OK / X) لكل موقع ثم تأكيد الإنجاز.',
     ].join('\n'),
     roomNumbers: orderedSelected,
   };

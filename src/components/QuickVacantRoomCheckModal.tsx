@@ -1,7 +1,9 @@
 import { CheckCircle2, DoorOpen, Loader2, Plus, Send, X } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { subscribeFloorRoomMapCheck } from '../services/firestoreSync';
 import type {
   EscapeMapStatus,
+  FloorRoomMapDoc,
   Language,
   RoomPhoneStatus,
   UserAccount,
@@ -9,8 +11,14 @@ import type {
 import { detectActiveShift, getMakkahTodayDateStr } from '../utils/makkahTime';
 import {
   buildFloorRoomMapTaskCopy,
+  ESCAPE_MAP_FLOOR_SPEC_BY_ID,
   ESCAPE_MAP_FLOOR_SPECS,
   getRoomNumbersForFloor,
+  getRoomOrFacilityDisplayLabel,
+  isDepartmentAreaKey,
+  isNonGuestFloorId,
+  isRoomEntryCompleted,
+  isRoomEntryIssue,
 } from '../utils/roomMapConfig';
 import type { TaskUpsertPayload } from '../views/TasksView';
 
@@ -32,6 +40,7 @@ interface QuickVacantRoomCheckModalProps {
 }
 
 const QUICK_VACANT_NOTE_CHIP = 'غرفة شاغرة — تم الفحص';
+const QUICK_CHECKED_NOTE_CHIP = 'تم الفحص';
 const SUBMIT_TIMEOUT_MS = 15_000;
 
 export function QuickVacantRoomCheckModal({
@@ -60,8 +69,27 @@ export function QuickVacantRoomCheckModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [liveFloorDoc, setLiveFloorDoc] = useState<FloorRoomMapDoc | null>(
+    null
+  );
+  const [showCompletedRooms, setShowCompletedRooms] = useState(false);
 
+  const activeSpec = ESCAPE_MAP_FLOOR_SPEC_BY_ID[selectedFloor];
   const isP12 = selectedFloor === 'P12';
+  const isServiceFloor = Boolean(activeSpec?.isServiceFloor);
+  const isNonGuestFloor = isNonGuestFloorId(selectedFloor);
+  const floorDepartmentArea = activeSpec?.departmentArea;
+
+  // Live single-document Firestore listener for the currently selected floor
+  useEffect(() => {
+    setLiveFloorDoc(null);
+    const unsubscribe = subscribeFloorRoomMapCheck(selectedFloor, (docVal) => {
+      setLiveFloorDoc(docVal);
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [selectedFloor]);
 
   const validRooms = useMemo(
     () => getRoomNumbersForFloor(selectedFloor),
@@ -70,25 +98,112 @@ export function QuickVacantRoomCheckModal({
 
   const validRoomsSet = useMemo(() => new Set(validRooms), [validRooms]);
 
+  const completedOkRoomsSet = useMemo(() => {
+    const roomsMap = liveFloorDoc?.rooms || {};
+    const set = new Set<string>();
+    for (const rm of validRooms) {
+      const entry = roomsMap[rm];
+      if (isRoomEntryCompleted(entry) && !isRoomEntryIssue(entry)) {
+        set.add(rm);
+      }
+    }
+    return set;
+  }, [liveFloorDoc, validRooms]);
+
+  const remainingCount = validRooms.length - completedOkRoomsSet.size;
+
+  // Automatically prune rooms that another supervisor just completed & approved in real time
+  useEffect(() => {
+    if (completedOkRoomsSet.size === 0) return;
+    setSelectedRooms((prev) => {
+      const keys = Object.keys(prev);
+      const hasCompleted = keys.some((k) => completedOkRoomsSet.has(k));
+      if (!hasCompleted) return prev;
+      const next: typeof prev = {};
+      for (const k of keys) {
+        if (!completedOkRoomsSet.has(k)) {
+          next[k] = prev[k];
+        }
+      }
+      return next;
+    });
+  }, [completedOkRoomsSet]);
+
+  const guestOnlyRooms = useMemo(
+    () =>
+      isServiceFloor || isP12
+        ? validRooms
+        : validRooms.filter((rm) => !isDepartmentAreaKey(rm)),
+    [validRooms, isServiceFloor, isP12]
+  );
+
   const filteredRoomButtons = useMemo(() => {
     const q = roomQuery.trim().toLowerCase();
-    if (!q) return validRooms;
-    return validRooms.filter((rm) => rm.toLowerCase().includes(q));
-  }, [validRooms, roomQuery]);
+    return guestOnlyRooms.filter((rm) => {
+      if (!showCompletedRooms && completedOkRoomsSet.has(rm)) return false;
+      if (q) {
+        const label = getRoomOrFacilityDisplayLabel(selectedFloor, rm).toLowerCase();
+        if (!rm.toLowerCase().includes(q) && !label.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [guestOnlyRooms, roomQuery, showCompletedRooms, completedOkRoomsSet, selectedFloor]);
 
   const selectedRoomKeys = useMemo(
     () => validRooms.filter((rm) => Boolean(selectedRooms[rm])),
     [validRooms, selectedRooms]
   );
 
+  const onlyDepartmentSelected =
+    selectedRoomKeys.length > 0 &&
+    selectedRoomKeys.every((rm) => isDepartmentAreaKey(rm));
+  const useLocationCheckedNote = isNonGuestFloor || onlyDepartmentSelected;
+  const activeDefaultNoteChip = useLocationCheckedNote
+    ? QUICK_CHECKED_NOTE_CHIP
+    : QUICK_VACANT_NOTE_CHIP;
+
+  // Keep default note chip synced when switching between guest rooms and department/office areas
+  useEffect(() => {
+    setNote((prev) => {
+      const trimmed = prev.trim();
+      if (
+        useLocationCheckedNote &&
+        (trimmed === '' || trimmed === QUICK_VACANT_NOTE_CHIP)
+      ) {
+        return QUICK_CHECKED_NOTE_CHIP;
+      }
+      if (
+        !useLocationCheckedNote &&
+        (trimmed === '' || trimmed === QUICK_CHECKED_NOTE_CHIP)
+      ) {
+        return QUICK_VACANT_NOTE_CHIP;
+      }
+      return prev;
+    });
+  }, [useLocationCheckedNote]);
+
   const handleFloorChange = (nextFloor: string) => {
     setSelectedFloor(nextFloor);
     setSelectedRooms({});
     setRoomQuery('');
+    setShowCompletedRooms(false);
     setErrorMsg(null);
+    const nextIsNonGuest = isNonGuestFloorId(nextFloor);
+    setNote((prev) => {
+      const trimmed = prev.trim();
+      if (
+        trimmed === '' ||
+        trimmed === QUICK_VACANT_NOTE_CHIP ||
+        trimmed === QUICK_CHECKED_NOTE_CHIP
+      ) {
+        return nextIsNonGuest ? QUICK_CHECKED_NOTE_CHIP : QUICK_VACANT_NOTE_CHIP;
+      }
+      return prev;
+    });
   };
 
   const toggleRoom = (roomNo: string) => {
+    if (completedOkRoomsSet.has(roomNo)) return;
     setSelectedRooms((prev) => {
       if (prev[roomNo]) {
         const next = { ...prev };
@@ -103,20 +218,44 @@ export function QuickVacantRoomCheckModal({
     setErrorMsg(null);
   };
 
+  const resolveTokenToKey = (tok: string): string | null => {
+    if (validRoomsSet.has(tok)) return tok;
+    const lower = tok.toLowerCase();
+    const byLabel = validRooms.find(
+      (rm) => getRoomOrFacilityDisplayLabel(selectedFloor, rm).toLowerCase() === lower
+    );
+    if (byLabel) return byLabel;
+    const byPartial = validRooms.find((rm) =>
+      getRoomOrFacilityDisplayLabel(selectedFloor, rm).toLowerCase().includes(lower)
+    );
+    return byPartial || null;
+  };
+
   const handleQuickAddInput = () => {
-    const tokens = roomQuery
-      .split(/[\s,،]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const rawTrimmed = roomQuery.trim();
+    if (!rawTrimmed) return;
+
+    const directMatch = resolveTokenToKey(rawTrimmed);
+    const tokens =
+      directMatch && isServiceFloor
+        ? [rawTrimmed]
+        : rawTrimmed
+            .split(/[\s,،]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
     if (tokens.length === 0) return;
 
     const matched: string[] = [];
+    const alreadyDone: string[] = [];
     const invalid: string[] = [];
     for (const tok of tokens) {
-      if (validRoomsSet.has(tok)) {
-        matched.push(tok);
-      } else {
+      const resolvedKey = resolveTokenToKey(tok);
+      if (!resolvedKey) {
         invalid.push(tok);
+      } else if (completedOkRoomsSet.has(resolvedKey)) {
+        alreadyDone.push(getRoomOrFacilityDisplayLabel(selectedFloor, resolvedKey));
+      } else if (!matched.includes(resolvedKey)) {
+        matched.push(resolvedKey);
       }
     }
 
@@ -134,15 +273,36 @@ export function QuickVacantRoomCheckModal({
       setErrorMsg(null);
     }
 
+    if (alreadyDone.length > 0 && matched.length === 0) {
+      setErrorMsg(
+        lang === 'ar'
+          ? isP12
+            ? `النقطة (${alreadyDone.join('، ')}) تم فحصها مسبقاً في الطابق ${selectedFloor} ولا تحتاج لإعادة فحص.`
+            : isServiceFloor
+              ? `الموقع (${alreadyDone.join('، ')}) تم فحصه مسبقاً في الطابق ${selectedFloor} ولا يحتاج لإعادة فحص.`
+              : `الغرفة (${alreadyDone.join('، ')}) تم فحصها مسبقاً في الطابق ${selectedFloor} ولا تحتاج لإعادة فحص.`
+          : isP12
+            ? `Map point (${alreadyDone.join(', ')}) is already checked on Floor ${selectedFloor}.`
+            : isServiceFloor
+              ? `Area (${alreadyDone.join(', ')}) is already checked on Floor ${selectedFloor}.`
+              : `Room (${alreadyDone.join(', ')}) is already checked on Floor ${selectedFloor}.`
+      );
+      return;
+    }
+
     if (invalid.length > 0 && matched.length === 0) {
       setErrorMsg(
         lang === 'ar'
           ? isP12
             ? `رقم النقطة (${invalid.join('، ')}) غير موجود في الطابق ${selectedFloor}.`
-            : `رقم الغرفة (${invalid.join('، ')}) غير موجود في الطابق ${selectedFloor}.`
+            : isServiceFloor
+              ? `الموقع (${invalid.join('، ')}) غير موجود في الطابق ${selectedFloor}.`
+              : `رقم الغرفة (${invalid.join('، ')}) غير موجود في الطابق ${selectedFloor}.`
           : isP12
             ? `Map point (${invalid.join(', ')}) is not valid on Floor ${selectedFloor}.`
-            : `Room (${invalid.join(', ')}) is not valid on Floor ${selectedFloor}.`
+            : isServiceFloor
+              ? `Area (${invalid.join(', ')}) is not valid on Floor ${selectedFloor}.`
+              : `Room (${invalid.join(', ')}) is not valid on Floor ${selectedFloor}.`
       );
     }
   };
@@ -188,7 +348,7 @@ export function QuickVacantRoomCheckModal({
       const tokens = roomQuery
         .split(/[\s,،]+/)
         .map((s) => s.trim())
-        .filter((tok) => validRoomsSet.has(tok));
+        .filter((tok) => validRoomsSet.has(tok) && !completedOkRoomsSet.has(tok));
       for (const rm of tokens) {
         finalUpdates[rm] = { map: defaultMapStatus, phone: defaultPhoneStatus };
       }
@@ -199,10 +359,14 @@ export function QuickVacantRoomCheckModal({
         lang === 'ar'
           ? isP12
             ? 'يرجى اختيار نقطة خريطة واحدة على الأقل قبل الإرسال.'
-            : 'يرجى اختيار غرفة شاغرة واحدة على الأقل قبل الإرسال.'
+            : isServiceFloor
+              ? 'يرجى اختيار قسم أو موقع واحد على الأقل قبل الإرسال.'
+              : 'يرجى اختيار غرفة أو موقع واحد على الأقل قبل الإرسال.'
           : isP12
             ? 'Please select at least one map point before submitting.'
-            : 'Please select at least one vacant room before submitting.'
+            : isServiceFloor
+              ? 'Please select at least one area/office before submitting.'
+              : 'Please select at least one room or area before submitting.'
       );
       return;
     }
@@ -242,7 +406,7 @@ export function QuickVacantRoomCheckModal({
         setRoomQuery('');
         setDefaultMapStatus('OK');
         setDefaultPhoneStatus('OK');
-        setNote(QUICK_VACANT_NOTE_CHIP);
+        setNote(isNonGuestFloor ? QUICK_CHECKED_NOTE_CHIP : QUICK_VACANT_NOTE_CHIP);
         setErrorMsg(null);
       } else if (res.error) {
         setErrorMsg(res.error);
@@ -267,6 +431,16 @@ export function QuickVacantRoomCheckModal({
         lang === 'ar'
           ? 'يرجى اختيار الموظف المكلّف أولاً.'
           : 'Please select an assigned employee first.'
+      );
+      return;
+    }
+    if (remainingCount === 0) {
+      setErrorMsg(
+        lang === 'ar'
+          ? isP12
+            ? `جميع نقاط الطابق ${selectedFloor} مفحوصة ومكتملة بالفعل — لا توجد نقاط متبقية للإسناد.`
+            : `جميع غرف الطابق ${selectedFloor} مفحوصة ومكتملة بالفعل — لا توجد غرف متبقية للإسناد.`
+          : `All rooms on Floor ${selectedFloor} are already checked — nothing remaining to dispatch.`
       );
       return;
     }
@@ -379,24 +553,36 @@ export function QuickVacantRoomCheckModal({
           {/* 1. Floor Selector */}
           <div>
             <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-              {lang === 'ar' ? 'اختر الطابق (01–33 + P12) *' : 'Select Floor (01–33 + P12) *'}
+              {lang === 'ar'
+                ? 'اختر الطابق (P11–M2 · 01–33) *'
+                : 'Select Floor (P11–M2 · 01–33) *'}
             </label>
             <select
               value={selectedFloor}
               onChange={(e) => handleFloorChange(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
             >
-              {ESCAPE_MAP_FLOOR_SPECS.map((spec) => (
-                <option key={spec.floor} value={spec.floor}>
-                  {lang === 'ar'
-                    ? spec.floor === 'P12'
-                      ? `الطابق ${spec.floor}${spec.serviceLabelAr ? ` — ${spec.serviceLabelAr}` : ''} (نقاط خريطة ${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`
-                      : `الطابق ${spec.floor}${spec.serviceLabelAr ? ` — ${spec.serviceLabelAr}` : ''} (${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`
-                    : spec.floor === 'P12'
-                      ? `Floor ${spec.floor} (Map Points ${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`
-                      : `Floor ${spec.floor} (${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`}
-                </option>
-              ))}
+              {ESCAPE_MAP_FLOOR_SPECS.map((spec) => {
+                const guestList =
+                  spec.guestRooms && spec.guestRooms.length > 0
+                    ? spec.guestRooms
+                    : spec.rooms;
+                return (
+                  <option key={spec.floor} value={spec.floor}>
+                    {lang === 'ar'
+                      ? spec.floor === 'P12'
+                        ? `الطابق ${spec.floor} — ${spec.serviceLabelAr || 'مطعم العنبر'} (نقاط خريطة ${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`
+                        : spec.isServiceFloor
+                          ? `الطابق ${spec.floor} — ${spec.serviceLabelAr || ''} (${spec.rooms.length} موقع)`
+                          : `الطابق ${spec.floor}${spec.serviceLabelAr ? ` — ${spec.serviceLabelAr}` : ''} (${guestList[0]}–${guestList[guestList.length - 1]})`
+                      : spec.floor === 'P12'
+                        ? `Floor ${spec.floor} — Al Anbar (Map Points ${spec.rooms[0]}–${spec.rooms[spec.rooms.length - 1]})`
+                        : spec.isServiceFloor
+                          ? `Floor ${spec.floor} (${spec.rooms.length} areas)`
+                          : `Floor ${spec.floor} (${guestList[0]}–${guestList[guestList.length - 1]})`}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -426,94 +612,215 @@ export function QuickVacantRoomCheckModal({
                   ))}
                 </select>
               </div>
-              <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-xs font-semibold text-[#3B443B] leading-relaxed">
-                {lang === 'ar'
-                  ? `سيتم إرسال مهمة فحص للطابق ${selectedFloor} فقط دون الحاجة لتحديد أرقام الغرف مسبقاً؛ وسيقوم الموظف المكلّف باختيار الغرف التي أنجز فحصها عند تأكيد الإنجاز.`
-                  : `Dispatches a Floor ${selectedFloor} inspection task without pre-selecting rooms; the employee will pick the exact checked rooms on completion.`}
+              <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-xs font-semibold text-[#3B443B] leading-relaxed space-y-1.5">
+                <p>
+                  {lang === 'ar'
+                    ? `سيتم إرسال مهمة فحص للطابق ${selectedFloor} فقط دون الحاجة لتحديد أرقام الغرف مسبقاً؛ وسيقوم الموظف المكلّف باختيار الغرف المتبقية التي أنجز فحصها (تُخفى الغرف المنجزة مسبقاً تلقائياً).`
+                    : `Dispatches a Floor ${selectedFloor} inspection task without pre-selecting rooms; already-completed rooms are auto-hidden to avoid duplicate sweeps.`}
+                </p>
+                <p
+                  className={`font-extrabold ${
+                    remainingCount === 0 ? 'text-emerald-700' : 'text-[#166534]'
+                  }`}
+                >
+                  {remainingCount === 0
+                    ? lang === 'ar'
+                      ? `✓ اكتمل فحص جميع غرف الطابق ${selectedFloor} بالكامل (${completedOkRoomsSet.size}/${validRooms.length}).`
+                      : `✓ Floor ${selectedFloor} is completely checked (${completedOkRoomsSet.size}/${validRooms.length}).`
+                    : lang === 'ar'
+                      ? `المتبقي حالياً: ${remainingCount} · المنجز: ${completedOkRoomsSet.size} من ${validRooms.length}`
+                      : `Remaining: ${remainingCount} · Completed: ${completedOkRoomsSet.size}/${validRooms.length}`}
+                </p>
               </div>
             </div>
           ) : (
             <>
 
-          {/* 2. Room Number Quick Input & Picker Grid */}
+          {/* 2. Room / Area Quick Input & Picker Grid */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-extrabold text-[#3B443B]">
                 {lang === 'ar'
                   ? isP12
-                    ? 'اختر رقم نقطة الخريطة (نقطة أو أكثر) *'
-                    : 'اختر رقم الغرفة الشاغرة (غرفة أو أكثر) *'
+                    ? 'اختر رقم نقطة الخريطة — مطعم العنبر (نقطة أو أكثر) *'
+                    : isServiceFloor
+                      ? `اختر القسم أو المكتب — الطابق ${selectedFloor} *`
+                      : 'اختر رقم الغرفة الشاغرة أو القسم (واحد أو أكثر) *'
                   : isP12
                     ? 'Select Map Point(s) *'
-                    : 'Select Vacant Room(s) *'}
+                    : isServiceFloor
+                      ? `Select Department / Area — Floor ${selectedFloor} *`
+                      : 'Select Room(s) or Floor Department *'}
               </label>
               {selectedRoomKeys.length > 0 && (
                 <span className="px-2 py-0.5 rounded-md bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold font-mono-tabular">
                   {lang === 'ar'
-                    ? `${selectedRoomKeys.length} ${isP12 ? 'نقطة محددة' : 'محدد'}`
+                    ? `${selectedRoomKeys.length} ${isP12 ? 'نقطة محددة' : isServiceFloor ? 'موقع محدد' : 'محدد'}`
                     : `${selectedRoomKeys.length} selected`}
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                inputMode="numeric"
-                value={roomQuery}
-                onChange={(e) => {
-                  setRoomQuery(e.target.value);
-                  if (errorMsg) setErrorMsg(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleQuickAddInput();
+            {!isServiceFloor && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={roomQuery}
+                  onChange={(e) => {
+                    setRoomQuery(e.target.value);
+                    if (errorMsg) setErrorMsg(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleQuickAddInput();
+                    }
+                  }}
+                  placeholder={
+                    lang === 'ar'
+                      ? isP12
+                        ? `ابحث أو اكتب رقم النقطة (مثال: ${validRooms[0] || '1'})`
+                        : `ابحث أو اكتب رقم الغرفة (مثال: ${guestOnlyRooms[0] || '3304'})`
+                      : isP12
+                        ? `Type point number (e.g., ${validRooms[0] || '1'})`
+                        : `Type room number (e.g., ${guestOnlyRooms[0] || '3304'})`
                   }
-                }}
-                placeholder={
-                  lang === 'ar'
-                    ? isP12
-                      ? `ابحث أو اكتب رقم النقطة (مثال: ${validRooms[0] || '1'})`
-                      : `ابحث أو اكتب رقم الغرفة (مثال: ${validRooms[0] || '3304'})`
-                    : isP12
-                      ? `Type point number (e.g., ${validRooms[0] || '1'})`
-                      : `Type room number (e.g., ${validRooms[0] || '3304'})`
-                }
-                className="flex-1 px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-sm font-semibold text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-              />
-              <button
-                type="button"
-                onClick={handleQuickAddInput}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold cursor-pointer touch-manipulation shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{lang === 'ar' ? 'إضافة' : 'Add'}</span>
-              </button>
-            </div>
+                  className="flex-1 px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-sm font-semibold text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                />
+                <button
+                  type="button"
+                  onClick={handleQuickAddInput}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold cursor-pointer touch-manipulation shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'إضافة' : 'Add'}</span>
+                </button>
+              </div>
+            )}
 
-            <div className="max-h-36 overflow-y-auto overscroll-contain p-2 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] grid grid-cols-5 sm:grid-cols-6 gap-1.5">
-              {filteredRoomButtons.map((rm) => {
-                const isPicked = Boolean(selectedRooms[rm]);
+            {/* Quick Selectable Floor Department / Service Area Button for Applicable Guest Floors (01, 02, 26–33) */}
+            {floorDepartmentArea && !isServiceFloor && !isP12 && (
+              (() => {
+                const deptKey = floorDepartmentArea.key;
+                const isDeptPicked = Boolean(selectedRooms[deptKey]);
+                const isDeptDone = completedOkRoomsSet.has(deptKey);
+                const savedMeta = liveFloorDoc?.rooms?.[deptKey];
                 return (
-                  <button
-                    key={rm}
-                    type="button"
-                    onClick={() => toggleRoom(rm)}
-                    className={`py-1.5 px-1 rounded-lg text-xs font-mono-tabular font-extrabold border transition cursor-pointer touch-manipulation ${
-                      isPicked
-                        ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
-                        : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B]'
-                    }`}
-                  >
-                    {rm}
-                  </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-[#D8DFD8] bg-[#EEF2EE]">
+                    <span className="text-[11px] font-extrabold text-[#3B443B]">
+                      {lang === 'ar'
+                        ? `مرفق / قسم الطابق ${selectedFloor}:`
+                        : `Floor ${selectedFloor} Department / Area:`}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={isDeptDone}
+                      title={
+                        isDeptDone
+                          ? lang === 'ar'
+                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
+                            : 'Already checked'
+                          : undefined
+                      }
+                      onClick={() => toggleRoom(deptKey)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition touch-manipulation ${
+                        isDeptDone
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-80 cursor-not-allowed'
+                          : isDeptPicked
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
+                            : 'bg-white text-[#3B443B] border-[#3B443B]/40 hover:border-[#3B443B] cursor-pointer'
+                      }`}
+                    >
+                      {isDeptDone
+                        ? `✓ ${floorDepartmentArea.labelAr}`
+                        : floorDepartmentArea.labelAr}
+                    </button>
+                  </div>
                 );
-              })}
-            </div>
+              })()
+            )}
+
+            {completedOkRoomsSet.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900">
+                <span>
+                  {lang === 'ar'
+                    ? `المتبقية: ${remainingCount} · تم إخفاء ${completedOkRoomsSet.size} ${isP12 ? 'نقطة منجزة' : isServiceFloor ? 'موقع منجز' : 'غرفة/موقع منجز'} تلقائياً`
+                    : `Remaining: ${remainingCount} · ${completedOkRoomsSet.size} completed auto-hidden`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowCompletedRooms((prev) => !prev)}
+                  className="text-emerald-800 underline hover:text-emerald-950 font-extrabold cursor-pointer"
+                >
+                  {showCompletedRooms
+                    ? lang === 'ar'
+                      ? 'إخفاء المنجزة'
+                      : 'Hide done'
+                    : lang === 'ar'
+                      ? `إظهار المنجزة (${completedOkRoomsSet.size})`
+                      : `Show done (${completedOkRoomsSet.size})`}
+                </button>
+              </div>
+            )}
+
+            {filteredRoomButtons.length === 0 ? (
+              <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/70 text-center text-xs font-extrabold text-emerald-900">
+                {remainingCount === 0 && !roomQuery.trim()
+                  ? lang === 'ar'
+                    ? `✓ جميع ${isP12 ? 'نقاط' : isServiceFloor ? 'أقسام ومواقع' : 'غرف'} الطابق ${selectedFloor} مفحوصة ومكتملة بالفعل.`
+                    : `✓ All ${isP12 ? 'points' : isServiceFloor ? 'areas' : 'rooms'} on Floor ${selectedFloor} are already checked.`
+                  : lang === 'ar'
+                    ? 'لا توجد نتائج متبقية مطابقة للبحث.'
+                    : 'No remaining items match your search.'}
+              </div>
+            ) : (
+              <div
+                className={`max-h-40 overflow-y-auto overscroll-contain p-2 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] grid gap-1.5 ${
+                  isServiceFloor
+                    ? 'grid-cols-2 sm:grid-cols-3'
+                    : 'grid-cols-5 sm:grid-cols-6'
+                }`}
+              >
+                {filteredRoomButtons.map((rm) => {
+                  const isPicked = Boolean(selectedRooms[rm]);
+                  const isDoneOk = completedOkRoomsSet.has(rm);
+                  const savedMeta = liveFloorDoc?.rooms?.[rm];
+                  const btnLabel = isServiceFloor
+                    ? getRoomOrFacilityDisplayLabel(selectedFloor, rm)
+                    : rm;
+                  return (
+                    <button
+                      key={rm}
+                      type="button"
+                      disabled={isDoneOk}
+                      title={
+                        isDoneOk
+                          ? lang === 'ar'
+                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
+                            : 'Already checked'
+                          : undefined
+                      }
+                      onClick={() => toggleRoom(rm)}
+                      className={`py-1.5 px-2 rounded-lg text-xs font-extrabold border transition touch-manipulation ${
+                        isServiceFloor ? 'text-center leading-snug' : 'font-mono-tabular px-1'
+                      } ${
+                        isDoneOk
+                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-75 cursor-not-allowed'
+                          : isPicked
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
+                            : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B] cursor-pointer'
+                      }`}
+                    >
+                      {isDoneOk ? `✓ ${btnLabel}` : btnLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          {/* 3. Fast Status Chips (Pre-selected to OK) */}
+          {/* 3. Fast Status Chips (Pre-selected to OK — ONLY OK and X) */}
           <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] space-y-3">
             <p className="text-xs font-extrabold text-[#3B443B]">
               {lang === 'ar'
@@ -529,7 +836,6 @@ export function QuickVacantRoomCheckModal({
                   {(
                     [
                       { id: 'OK', label: 'OK' },
-                      { id: 'battery', label: 'بطارية' },
                       { id: 'X', label: 'X' },
                     ] as const
                   ).map((opt) => {
@@ -537,9 +843,7 @@ export function QuickVacantRoomCheckModal({
                     const activeCls =
                       opt.id === 'OK'
                         ? 'bg-emerald-600 text-white border-emerald-600'
-                        : opt.id === 'battery'
-                          ? 'bg-amber-500 text-white border-amber-500'
-                          : 'bg-rose-600 text-white border-rose-600';
+                        : 'bg-rose-600 text-white border-rose-600';
                     return (
                       <button
                         key={opt.id}
@@ -561,10 +865,10 @@ export function QuickVacantRoomCheckModal({
               <div className="space-y-1.5">
                 <span className="block text-[11px] font-bold text-[#4B5563]">
                   {lang === 'ar'
-                    ? isP12
+                    ? useLocationCheckedNote
                       ? 'تلفون الموقع'
                       : 'تلفون الغرفة'
-                    : isP12
+                    : useLocationCheckedNote
                       ? 'Location Phone'
                       : 'Room Phone'}
                 </span>
@@ -600,18 +904,22 @@ export function QuickVacantRoomCheckModal({
             </div>
           </div>
 
-          {/* Per-Room Individual Overrides when multiple rooms are selected */}
+          {/* Per-Room / Area Individual Overrides when selected */}
           {selectedRoomKeys.length > 0 && (
             <div className="rounded-xl border border-[#D8DFD8] overflow-hidden divide-y divide-[#E4E9E4]">
-              <div className="grid grid-cols-[72px_1fr_84px_28px] items-center gap-1.5 px-3 py-2 bg-[#EEF2EE] text-[11px] font-extrabold text-[#3B443B]">
+              <div className="grid grid-cols-[minmax(88px,1fr)_84px_84px_28px] items-center gap-1.5 px-3 py-2 bg-[#EEF2EE] text-[11px] font-extrabold text-[#3B443B]">
                 <span>
                   {isP12
                     ? lang === 'ar'
                       ? 'نقطة خريطة'
                       : 'Point'
-                    : lang === 'ar'
-                      ? 'الغرفة'
-                      : 'Room'}
+                    : isServiceFloor
+                      ? lang === 'ar'
+                        ? 'القسم / الموقع'
+                        : 'Area'
+                      : lang === 'ar'
+                        ? 'الغرفة / القسم'
+                        : 'Room / Area'}
                 </span>
                 <span>{lang === 'ar' ? 'خريطة' : 'Map'}</span>
                 <span>{lang === 'ar' ? 'تلفون' : 'Phone'}</span>
@@ -620,19 +928,19 @@ export function QuickVacantRoomCheckModal({
               {selectedRoomKeys.map((rm) => {
                 const entry = selectedRooms[rm];
                 if (!entry) return null;
+                const rowLabel = getRoomOrFacilityDisplayLabel(selectedFloor, rm);
                 return (
                   <div
                     key={rm}
-                    className="grid grid-cols-[72px_1fr_84px_28px] items-center gap-1.5 px-3 py-2 bg-white"
+                    className="grid grid-cols-[minmax(88px,1fr)_84px_84px_28px] items-center gap-1.5 px-3 py-2 bg-white"
                   >
-                    <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D]">
-                      {isP12 ? (lang === 'ar' ? `نقطة ${rm}` : `Pt ${rm}`) : rm}
+                    <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D] truncate">
+                      {rowLabel}
                     </span>
                     <div className="flex items-center gap-1">
                       {(
                         [
                           { id: 'OK', label: 'OK' },
-                          { id: 'battery', label: 'بطارية' },
                           { id: 'X', label: 'X' },
                         ] as const
                       ).map((opt) => {
@@ -640,9 +948,7 @@ export function QuickVacantRoomCheckModal({
                         const activeCls =
                           opt.id === 'OK'
                             ? 'bg-emerald-600 text-white border-emerald-600'
-                            : opt.id === 'battery'
-                              ? 'bg-amber-500 text-white border-amber-500'
-                              : 'bg-rose-600 text-white border-rose-600';
+                            : 'bg-rose-600 text-white border-rose-600';
                         return (
                           <button
                             key={opt.id}
@@ -700,7 +1006,7 @@ export function QuickVacantRoomCheckModal({
                     <button
                       type="button"
                       onClick={() => toggleRoom(rm)}
-                      aria-label={`Remove ${rm}`}
+                      aria-label={`Remove ${rowLabel}`}
                       className="p-1 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer touch-manipulation"
                     >
                       <X className="w-3.5 h-3.5" />
@@ -719,21 +1025,21 @@ export function QuickVacantRoomCheckModal({
               </label>
               <button
                 type="button"
-                onClick={() => setNote(QUICK_VACANT_NOTE_CHIP)}
+                onClick={() => setNote(activeDefaultNoteChip)}
                 className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer touch-manipulation ${
-                  note.trim() === QUICK_VACANT_NOTE_CHIP
+                  note.trim() === activeDefaultNoteChip
                     ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B]'
                     : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:bg-[#EEF2EE]'
                 }`}
               >
-                {QUICK_VACANT_NOTE_CHIP}
+                {activeDefaultNoteChip}
               </button>
             </div>
             <input
               type="text"
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder={QUICK_VACANT_NOTE_CHIP}
+              placeholder={activeDefaultNoteChip}
               className="w-full px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-semibold text-[#1B241D] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
             />
           </div>

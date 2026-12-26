@@ -165,6 +165,15 @@ export function NotificationsModal({
     if (isMedicalNotice || n.isGlobalEmergency) {
       return isExclusiveMgr;
     }
+    if (n.targetRoute === 'tasks') {
+      const strictTaskTargets = [
+        ...(Array.isArray(n.recipientIds) ? n.recipientIds : []),
+        n.targetUserId,
+        ...(Array.isArray(n.targetUserIds) ? n.targetUserIds : []),
+      ].filter(Boolean);
+      if (strictTaskTargets.length === 0) return false;
+      return matchesEmployeeIdentifier(strictTaskTargets, currentUser);
+    }
     if (Array.isArray(n.recipientIds) && n.recipientIds.length > 0) {
       return matchesEmployeeIdentifier(n.recipientIds, currentUser);
     }

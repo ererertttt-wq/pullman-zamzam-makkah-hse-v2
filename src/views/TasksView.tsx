@@ -46,9 +46,10 @@ import {
   normalizeInput,
   resolveTaskAssigneeUserIds,
 } from '../storage';
-import { loadFloorRoomMapCheckFromFirestore } from '../services/firestoreSync';
+import { subscribeFloorRoomMapCheck } from '../services/firestoreSync';
 import {
   type EscapeMapStatus,
+  type FloorRoomMapDoc,
   type HotelAreaOption,
   type HseReport,
   type HseTask,
@@ -78,6 +79,8 @@ import {
   buildRoomMapSummaryNote,
   getRoomNumbersForFloor,
   getRoomOrFacilityDisplayLabel,
+  isRoomEntryCompleted,
+  isRoomEntryIssue,
 } from '../utils/roomMapConfig';
 import {
   getDeduplicatedShiftEntries,
@@ -833,19 +836,25 @@ export function TasksView({
     Record<string, { map?: EscapeMapStatus; phone?: RoomPhoneStatus }>
   >({});
   const [taskRoomQuery, setTaskRoomQuery] = useState('');
+  const [liveTaskFloorDoc, setLiveTaskFloorDoc] =
+    useState<FloorRoomMapDoc | null>(null);
+  const [showCompletedTaskRooms, setShowCompletedTaskRooms] = useState(false);
 
   useEffect(() => {
     setTaskRoomQuery('');
+    setShowCompletedTaskRooms(false);
+    setLiveTaskFloorDoc(null);
     const meta = completingTask?.roomMapCheckTask;
     if (!meta) {
       setRoomCheckDraft({});
       return;
     }
+
+    const seeded: Record<
+      string,
+      { map?: EscapeMapStatus; phone?: RoomPhoneStatus }
+    > = {};
     if (meta.roomNumbers.length === 0) {
-      const seeded: Record<
-        string,
-        { map?: EscapeMapStatus; phone?: RoomPhoneStatus }
-      > = {};
       if (meta.completedResults) {
         for (const [rm, res] of Object.entries(meta.completedResults)) {
           if (res?.map && res?.phone) {
@@ -853,41 +862,62 @@ export function TasksView({
           }
         }
       }
-      setRoomCheckDraft(seeded);
-      return;
-    }
-    const seeded: Record<
-      string,
-      { map?: EscapeMapStatus; phone?: RoomPhoneStatus }
-    > = {};
-    for (const rm of meta.roomNumbers) {
-      const existing = meta.completedResults?.[rm];
-      if (existing) {
-        seeded[rm] = { map: existing.map, phone: existing.phone };
+    } else {
+      for (const rm of meta.roomNumbers) {
+        const existing = meta.completedResults?.[rm];
+        if (existing) {
+          seeded[rm] = { map: existing.map, phone: existing.phone };
+        }
       }
     }
     setRoomCheckDraft(seeded);
 
-    let cancelled = false;
-    void loadFloorRoomMapCheckFromFirestore(meta.floor).then((floorDoc) => {
-      if (cancelled || !floorDoc) return;
-      setRoomCheckDraft((prev) => {
-        const next = { ...prev };
-        for (const rm of meta.roomNumbers) {
-          if (next[rm]?.map && next[rm]?.phone) continue;
-          const saved = floorDoc.rooms?.[rm];
-          if (saved) {
-            next[rm] = {
-              map: next[rm]?.map || saved.map,
-              phone: next[rm]?.phone || saved.phone,
-            };
+    // Real-time single-floor listener while the completion modal is open
+    const unsubscribe = subscribeFloorRoomMapCheck(meta.floor, (floorDoc) => {
+      setLiveTaskFloorDoc(floorDoc);
+      if (!floorDoc) return;
+
+      if (meta.roomNumbers.length === 0) {
+        // Floor-only patrol: prune rooms newly completed & approved by another supervisor
+        // unless they were already part of this task's own saved results.
+        setRoomCheckDraft((prev) => {
+          const keys = Object.keys(prev);
+          if (keys.length === 0) return prev;
+          let changed = false;
+          const next = { ...prev };
+          for (const rm of keys) {
+            if (meta.completedResults?.[rm]) continue;
+            const saved = floorDoc.rooms?.[rm];
+            if (isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved)) {
+              delete next[rm];
+              changed = true;
+            }
           }
-        }
-        return next;
-      });
+          return changed ? next : prev;
+        });
+      } else {
+        // Pre-assigned rooms: pre-fill live statuses for rooms already completed
+        setRoomCheckDraft((prev) => {
+          const next = { ...prev };
+          let changed = false;
+          for (const rm of meta.roomNumbers) {
+            if (next[rm]?.map && next[rm]?.phone) continue;
+            const saved = floorDoc.rooms?.[rm];
+            if (saved) {
+              next[rm] = {
+                map: next[rm]?.map || saved.map,
+                phone: next[rm]?.phone || saved.phone,
+              };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
     });
+
     return () => {
-      cancelled = true;
+      unsubscribe();
     };
   }, [completingTask]);
   const [appreciationBanner, setAppreciationBanner] = useState<{
@@ -1503,10 +1533,16 @@ export function TasksView({
         }
 
         if (Object.keys(finalizedResults).length === 0 && taskRoomQuery.trim()) {
+          const liveRoomsMap = liveTaskFloorDoc?.rooms || {};
           const typedTokens = taskRoomQuery
             .split(/[\s,،]+/)
             .map((s) => s.trim())
-            .filter((tok) => validSet.has(tok));
+            .filter((tok) => {
+              if (!validSet.has(tok)) return false;
+              if (roomMeta.completedResults?.[tok]) return true;
+              const saved = liveRoomsMap[tok];
+              return !(isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved));
+            });
           for (const rm of typedTokens) {
             finalizedResults[rm] = { map: 'OK', phone: 'OK' };
           }
@@ -4113,19 +4149,36 @@ export function TasksView({
                   const isFloorOnlyMode = meta.roomNumbers.length === 0;
                   const validFloorRooms = getRoomNumbersForFloor(meta.floor);
                   const validRoomsSet = new Set(validFloorRooms);
+                  const liveRoomsMap = liveTaskFloorDoc?.rooms || {};
+                  const completedOkTaskRoomsSet = new Set<string>(
+                    validFloorRooms.filter((rm) => {
+                      if (meta.completedResults?.[rm]) return false;
+                      const saved = liveRoomsMap[rm];
+                      return (
+                        isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved)
+                      );
+                    })
+                  );
+                  const remainingFloorRoomsCount =
+                    validFloorRooms.length - completedOkTaskRoomsSet.size;
                   const queryClean = taskRoomQuery.trim().toLowerCase();
-                  const filteredPickerRooms = queryClean
-                    ? validFloorRooms.filter((rm) => {
-                        const label = getRoomOrFacilityDisplayLabel(
-                          meta.floor,
-                          rm
-                        ).toLowerCase();
-                        return (
-                          rm.toLowerCase().includes(queryClean) ||
-                          label.includes(queryClean)
-                        );
-                      })
-                    : validFloorRooms;
+                  const filteredPickerRooms = validFloorRooms.filter((rm) => {
+                    if (
+                      !showCompletedTaskRooms &&
+                      completedOkTaskRoomsSet.has(rm)
+                    ) {
+                      return false;
+                    }
+                    if (!queryClean) return true;
+                    const label = getRoomOrFacilityDisplayLabel(
+                      meta.floor,
+                      rm
+                    ).toLowerCase();
+                    return (
+                      rm.toLowerCase().includes(queryClean) ||
+                      label.includes(queryClean)
+                    );
+                  });
                   const activeRoomRows = isFloorOnlyMode
                     ? validFloorRooms.filter((rm) => Boolean(roomCheckDraft[rm]))
                     : meta.roomNumbers;
@@ -4136,7 +4189,13 @@ export function TasksView({
                       .map((s) => s.trim())
                       .filter(Boolean);
                     if (tokens.length === 0) return;
-                    const matched = tokens.filter((t) => validRoomsSet.has(t));
+                    const matched = tokens.filter(
+                      (t) =>
+                        validRoomsSet.has(t) && !completedOkTaskRoomsSet.has(t)
+                    );
+                    const alreadyDone = tokens.filter((t) =>
+                      completedOkTaskRoomsSet.has(t)
+                    );
                     const invalid = tokens.filter((t) => !validRoomsSet.has(t));
                     if (matched.length > 0) {
                       setRoomCheckDraft((prev) => {
@@ -4150,6 +4209,18 @@ export function TasksView({
                       });
                       setTaskRoomQuery('');
                       setModalError(null);
+                    }
+                    if (alreadyDone.length > 0 && matched.length === 0) {
+                      setModalError(
+                        lang === 'ar'
+                          ? isP12Floor
+                            ? `النقطة (${alreadyDone.join('، ')}) تم فحصها مسبقاً في الطابق ${meta.floor}.`
+                            : `الغرفة (${alreadyDone.join('، ')}) تم فحصها مسبقاً في الطابق ${meta.floor}.`
+                          : isP12Floor
+                            ? `Map point (${alreadyDone.join(', ')}) is already checked on Floor ${meta.floor}.`
+                            : `Room (${alreadyDone.join(', ')}) is already checked on Floor ${meta.floor}.`
+                      );
+                      return;
                     }
                     if (invalid.length > 0 && matched.length === 0) {
                       setModalError(
@@ -4188,6 +4259,31 @@ export function TasksView({
                               )}
                             </div>
 
+                            {completedOkTaskRoomsSet.size > 0 && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-900">
+                                <span>
+                                  {lang === 'ar'
+                                    ? `المتبقية: ${remainingFloorRoomsCount} · تم إخفاء ${completedOkTaskRoomsSet.size} ${isP12Floor ? 'نقطة منجزة' : 'غرفة منجزة'} تلقائياً`
+                                    : `Remaining: ${remainingFloorRoomsCount} · ${completedOkTaskRoomsSet.size} completed auto-hidden`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setShowCompletedTaskRooms((prev) => !prev)
+                                  }
+                                  className="text-emerald-800 underline font-extrabold cursor-pointer"
+                                >
+                                  {showCompletedTaskRooms
+                                    ? lang === 'ar'
+                                      ? 'إخفاء المنجزة'
+                                      : 'Hide done'
+                                    : lang === 'ar'
+                                      ? `إظهار المنجزة (${completedOkTaskRoomsSet.size})`
+                                      : `Show done (${completedOkTaskRoomsSet.size})`}
+                                </button>
+                              </div>
+                            )}
+
                             <div className="flex items-center gap-2">
                               <input
                                 type="text"
@@ -4224,38 +4320,68 @@ export function TasksView({
                               </button>
                             </div>
 
-                            <div className="max-h-36 overflow-y-auto overscroll-contain p-2 rounded-xl border border-[#D8DFD8] bg-white grid grid-cols-5 sm:grid-cols-6 gap-1.5">
-                              {filteredPickerRooms.map((rm) => {
-                                const isPicked = Boolean(roomCheckDraft[rm]);
-                                return (
-                                  <button
-                                    key={rm}
-                                    type="button"
-                                    onClick={() => {
-                                      setRoomCheckDraft((prev) => {
-                                        if (prev[rm]) {
-                                          const next = { ...prev };
-                                          delete next[rm];
-                                          return next;
-                                        }
-                                        return {
-                                          ...prev,
-                                          [rm]: { map: 'OK', phone: 'OK' },
-                                        };
-                                      });
-                                      setModalError(null);
-                                    }}
-                                    className={`py-1.5 px-1 rounded-lg text-xs font-mono-tabular font-extrabold border transition cursor-pointer touch-manipulation ${
-                                      isPicked
-                                        ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
-                                        : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B]'
-                                    }`}
-                                  >
-                                    {rm}
-                                  </button>
-                                );
-                              })}
-                            </div>
+                            {filteredPickerRooms.length === 0 ? (
+                              <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-center text-xs font-extrabold text-emerald-900">
+                                {remainingFloorRoomsCount === 0 && !queryClean
+                                  ? lang === 'ar'
+                                    ? `✓ جميع ${isP12Floor ? 'نقاط' : 'غرف'} الطابق ${meta.floor} مفحوصة ومكتملة بالفعل.`
+                                    : `✓ All ${isP12Floor ? 'points' : 'rooms'} on Floor ${meta.floor} are already checked.`
+                                  : lang === 'ar'
+                                    ? 'لا توجد غرف متبقية مطابقة للبحث.'
+                                    : 'No remaining rooms match your search.'}
+                              </div>
+                            ) : (
+                              <div className="max-h-36 overflow-y-auto overscroll-contain p-2 rounded-xl border border-[#D8DFD8] bg-white grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                                {filteredPickerRooms.map((rm) => {
+                                  const isPicked = Boolean(roomCheckDraft[rm]);
+                                  const isDoneOk =
+                                    completedOkTaskRoomsSet.has(rm);
+                                  const savedMeta = liveRoomsMap[rm];
+                                  const itemLabel = getRoomOrFacilityDisplayLabel(
+                                    meta.floor,
+                                    rm
+                                  );
+                                  return (
+                                    <button
+                                      key={rm}
+                                      type="button"
+                                      disabled={isDoneOk}
+                                      title={
+                                        isDoneOk
+                                          ? lang === 'ar'
+                                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
+                                            : 'Already checked'
+                                          : undefined
+                                      }
+                                      onClick={() => {
+                                        if (isDoneOk) return;
+                                        setRoomCheckDraft((prev) => {
+                                          if (prev[rm]) {
+                                            const next = { ...prev };
+                                            delete next[rm];
+                                            return next;
+                                          }
+                                          return {
+                                            ...prev,
+                                            [rm]: { map: 'OK', phone: 'OK' },
+                                          };
+                                        });
+                                        setModalError(null);
+                                      }}
+                                      className={`py-1.5 px-1.5 rounded-lg text-xs font-mono-tabular font-extrabold border transition touch-manipulation truncate ${
+                                        isDoneOk
+                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-75 cursor-not-allowed'
+                                          : isPicked
+                                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
+                                            : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B] cursor-pointer'
+                                      }`}
+                                    >
+                                      {isDoneOk ? `✓ ${itemLabel}` : itemLabel}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
                           </div>
                         </>
                       ) : (
@@ -4321,6 +4447,11 @@ export function TasksView({
                           </div>
                           {activeRoomRows.map((rm) => {
                             const entry = roomCheckDraft[rm] || {};
+                            const savedLive = liveRoomsMap[rm];
+                            const alreadyDoneLive =
+                              !isFloorOnlyMode &&
+                              isRoomEntryCompleted(savedLive) &&
+                              !isRoomEntryIssue(savedLive);
                             const displayLabel = getRoomOrFacilityDisplayLabel(
                               meta.floor,
                               rm
@@ -4332,16 +4463,26 @@ export function TasksView({
                                   isFloorOnlyMode
                                     ? 'grid-cols-[minmax(68px,1fr)_auto_auto_24px]'
                                     : 'grid-cols-[minmax(68px,1fr)_auto_auto]'
-                                } items-center gap-2 px-3 py-2 bg-white`}
+                                } items-center gap-2 px-3 py-2 ${
+                                  alreadyDoneLive ? 'bg-emerald-50/50' : 'bg-white'
+                                }`}
                               >
-                                <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D]">
-                                  {displayLabel}
-                                </span>
+                                <div className="min-w-0">
+                                  <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D]">
+                                    {displayLabel}
+                                  </span>
+                                  {alreadyDoneLive && (
+                                    <span className="block text-[10px] font-bold text-emerald-700 truncate">
+                                      {lang === 'ar'
+                                        ? `✓ منجز مسبقاً${savedLive?.approvedByName || savedLive?.checkedByName ? ` (${(savedLive.approvedByName || savedLive.checkedByName || '').split('|')[0].trim()})` : ''}`
+                                        : '✓ Already checked'}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="flex items-center gap-1">
                                   {(
                                     [
                                       { id: 'OK', label: 'OK' },
-                                      { id: 'battery', label: 'بطارية' },
                                       { id: 'X', label: 'X' },
                                     ] as const
                                   ).map((opt) => {
@@ -4349,9 +4490,7 @@ export function TasksView({
                                     const activeCls =
                                       opt.id === 'OK'
                                         ? 'bg-emerald-600 text-white border-emerald-600'
-                                        : opt.id === 'battery'
-                                          ? 'bg-amber-500 text-white border-amber-500'
-                                          : 'bg-rose-600 text-white border-rose-600';
+                                        : 'bg-rose-600 text-white border-rose-600';
                                     return (
                                       <button
                                         key={opt.id}
@@ -4376,6 +4515,11 @@ export function TasksView({
                                       </button>
                                     );
                                   })}
+                                  {entry.map === 'battery' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold">
+                                      {lang === 'ar' ? 'بطارية (سابق)' : 'Legacy'}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex items-center gap-1">
                                   {(

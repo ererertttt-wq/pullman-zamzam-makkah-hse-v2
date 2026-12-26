@@ -1,5 +1,6 @@
 import {
   Download,
+  Edit3,
   FileDown,
   Lock,
   Mail,
@@ -12,7 +13,10 @@ import { useState } from 'react';
 import type { HseReport, Language } from '../types';
 import { downloadIncidentInvestigationPng } from '../utils/incidentInvestigationExport';
 import { isRecordLockedAfterApproval } from '../utils/permissions';
-import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
+import {
+  isDirectSupervisorApprovedRoutineReport,
+  isIncidentInvestigationReturned,
+} from '../utils/supervisorReview';
 import { downloadReportCardPng } from '../utils/reportExport';
 import {
   ManagerSealedBadge,
@@ -29,6 +33,8 @@ interface ReportDetailModalProps {
   report: HseReport | null;
   canUnlock?: boolean;
   onUnlockReport?: (reportId: string) => void;
+  canEditReturnedInvestigation?: boolean;
+  onEditReturnedInvestigation?: (report: HseReport) => void;
   onClose: () => void;
   onPrint: (reportId: string) => void;
   onSaveReportFile: (report: HseReport) => void;
@@ -42,6 +48,8 @@ export function ReportDetailModal({
   report,
   canUnlock = false,
   onUnlockReport,
+  canEditReturnedInvestigation = false,
+  onEditReturnedInvestigation,
   onClose,
   onPrint,
   onSaveReportFile,
@@ -52,7 +60,9 @@ export function ReportDetailModal({
   const [exportingPng, setExportingPng] = useState(false);
 
   if (!report) return null;
-  const isLocked = isRecordLockedAfterApproval(report);
+  const isReturnedInvestigation =
+    Boolean(report.investigationData) && isIncidentInvestigationReturned(report);
+  const isLocked = !isReturnedInvestigation && isRecordLockedAfterApproval(report);
   const isRoutineDirectApproved = isDirectSupervisorApprovedRoutineReport(report);
 
   const handleSavePng = async () => {
@@ -160,6 +170,18 @@ export function ReportDetailModal({
 
         {/* Unified Export & Print Footer */}
         <div className="px-5 py-3.5 border-t border-[#D5DDD6] bg-white flex flex-wrap items-center justify-end gap-2">
+          {isReturnedInvestigation &&
+            canEditReturnedInvestigation &&
+            onEditReturnedInvestigation && (
+              <button
+                type="button"
+                onClick={() => onEditReturnedInvestigation(report)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 text-white text-xs font-black cursor-pointer me-auto"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span>تعديل وإعادة إرسال</span>
+              </button>
+            )}
           <button
             type="button"
             onClick={onClose}

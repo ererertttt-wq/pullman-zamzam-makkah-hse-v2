@@ -327,6 +327,8 @@ export interface HseReport {
   managerNotes?: string;
   managerApprovedBy?: string;
   managerApprovedAt?: string;
+  managerReturnedAt?: string;
+  managerReturnedBy?: string;
   locked?: boolean;
   unlockedById?: string;
   unlockedByName?: string;
@@ -361,6 +363,11 @@ export type IncidentInvestigationCategory =
 
 export type IncidentPpeStatus = 'yes' | 'no' | 'not_applicable';
 
+export type IncidentAreaManagerStatus =
+  | 'present_on_site'
+  | 'contacted_by_phone'
+  | 'not_present';
+
 export interface IncidentWitnessEntry {
   name: string;
   phone: string;
@@ -374,7 +381,10 @@ export interface IncidentInvestigationData {
   /** Section 1: معلومات عامة عن الحادثة */
   incidentDate: string; // YYYY-MM-DD (Asia/Riyadh)
   incidentTime: string; // HH:mm (Asia/Riyadh)
+  incidentType?: string; // نوع الحادث
+  linkedMedicalCaseId?: string; // ربط بحالة إسعافية (اختياري)
   facilityType?: string; // نوع الموقع / المرفق
+  locationZone?: 'Zone 1' | 'Zone 2'; // Zone للغرف الفنية
   incidentLocation: string;
   responsibleDepartment: string;
 
@@ -401,6 +411,11 @@ export interface IncidentInvestigationData {
 
   /** Section 3: بيانات الشهود (إن وجد) — up to 3 witnesses */
   witnesses: IncidentWitnessEntry[];
+  /** Section 3 (optional): أقوال مسؤول المكان */
+  areaManagerStatus?: IncidentAreaManagerStatus;
+  areaManagerName?: string;
+  areaManagerRoleDept?: string;
+  areaManagerStatement?: string;
 
   /** Section 4: وصف الحادث والأدلة */
   detailedDescription: string;
@@ -449,6 +464,9 @@ export interface RoomMapEntry {
   checkedAtRiyadh?: string;
   checkedById?: string;
   checkedByName?: string;
+  approvedById?: string;
+  approvedByName?: string;
+  approvedAt?: string;
   taskId?: string;
   note?: string;
   source?: 'vacant_quick_check' | 'task' | 'supervisor';
