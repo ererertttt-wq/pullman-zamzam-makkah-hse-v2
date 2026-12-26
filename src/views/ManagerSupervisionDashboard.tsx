@@ -389,8 +389,8 @@ export function ManagerSupervisionDashboard({
       ),
       makeAreaZone(
         'lobby_parking',
-        'البهو والمداخل والمواقف',
-        'Lobby, Entrances & Parking',
+        'البهو والمداخل',
+        'Lobby & Entrances',
         ['بهو', 'مدخل', 'استقبال', 'موقف', 'مواقف', 'lobby', 'entrance', 'parking', 'reception'],
         targetFactor,
         'M1'

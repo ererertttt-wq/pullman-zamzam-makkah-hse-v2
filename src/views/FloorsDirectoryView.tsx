@@ -547,7 +547,7 @@ export function FloorsDirectoryView({
                 { id: 'all', ar: 'جميع الطوابق', en: 'All' },
                 { id: 'remaining', ar: 'المتبقية', en: 'Remaining' },
                 { id: 'inspected', ar: 'المفتشة ✓', en: 'Inspected ✓' },
-                { id: 'p', ar: 'السفلية P', en: 'Parking P' },
+                { id: 'p', ar: 'السفلية P', en: 'Podium (P)' },
                 { id: 'm', ar: 'الميزانين M', en: 'Mezzanine M' },
                 { id: 'guest', ar: 'غرف النزلاء 01–33', en: 'Guest Rooms' },
                 { id: 'active', ar: 'ذات بلاغات نشطة', en: 'With Activity' },

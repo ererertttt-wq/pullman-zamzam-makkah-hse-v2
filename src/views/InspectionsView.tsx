@@ -34,7 +34,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import { DeliveryChannelBadge } from '../components/DeliveryChannelField';
+import {
+  DeliveryChannelBadge,
+  DeliveryChannelSelector,
+} from '../components/DeliveryChannelField';
 import {
   ManagerBatchActionBar,
   ManagerBatchConfirmModal,
@@ -46,14 +49,8 @@ import {
   PullmanLogTablePrintPortal,
   type PrintLogRow,
 } from '../components/PullmanLogTablePrintPortal';
-import {
-  ADMIN_DEPARTMENT_OPTIONS,
-  ADMIN_OFFICE_FLOORS,
-  FLOOR_ZONES,
-  HOTEL_AREAS,
-  type InspectionTemplate,
-} from '../constants';
-import { localizeZoneLabel } from '../i18n';
+import { StructuredHotelLocationPicker } from '../components/StructuredHotelLocationPicker';
+import { HOTEL_AREAS, type InspectionTemplate } from '../constants';
 import type {
   HotelAreaOption,
   HseReport,
@@ -65,15 +62,18 @@ import type {
   UnifiedWorkflowPayload,
   UserAccount,
 } from '../types';
-import { getDefaultInspectionTemplatesConfig } from '../utils/inspectionTemplatesConfig';
 import {
-  buildOrderedFieldFloors,
-  formatOfficialFieldFloorOption,
-} from '../utils/officialFloorDirectory';
+  type StructuredHotelLocationValue,
+  formatStructuredHotelLocation,
+  getDefaultLocationForTourTemplate,
+  isTechnicalRoomArea,
+  resolveStructuredAreaName,
+  stripParkingHotelAreas,
+  validateStructuredHotelLocation,
+} from '../utils/hotelLocationConfig';
+import { getDefaultInspectionTemplatesConfig } from '../utils/inspectionTemplatesConfig';
 import { isRecordLockedAfterApproval } from '../utils/permissions';
 import { downloadReportCardPng } from '../utils/reportExport';
-
-const CUSTOM_DEPARTMENT_VALUE = '__custom__';
 
 const DEFAULT_INSPECTION_QUICK_ACTIONS_AR: string[] = [
   'تمت إزالة الخطر وتأمين الموقع فوراً',
@@ -96,19 +96,12 @@ const INSPECTION_QUICK_ACTIONS_BY_TEMPLATE: Record<string, string[]> = {
     'تم إشعار الصيانة الهندسية لإصلاح القفل أو الهاتف أو التسرب',
     'تم إيقاف تسكين الغرفة مؤقتاً لحين استكمال الإصلاح',
   ],
-  admin_offices: [
-    'تم إزالة الورقيات والكراتين وتأمين مسار الخروج فوراً',
-    'تم تنظيم الكابلات وفصل التوصيلات المحملة فوق طاقتها',
-    'تم توفير أو تحديث خريطة الهروب أو طفاية الحريق بالموقع',
-    'تم توجيه مسؤول القسم بالمعالجة الفورية والمتابعة',
-    'تم الإبلاغ وفتح بلاغ صيانة للمتابعة لحين الإصلاح',
-  ],
-  mep_rooms: [
-    'تم إخلاء الغرفة فوراً من جميع المواد القابلة للاشتعال والكراتين',
-    'تم إحكام إغلاق وقفل باب غرفة الكهرباء والرايزر فوراً',
-    'تم إشعار الصيانة الهندسية وشركة البرج لفحص نظام FM-200 أو اللوحة',
-    'تم تطويق الموقع ووضع لوحة تحذيرية ومنع الدخول',
-    'تم الإبلاغ العاجل والمتابعة لحين المعالجة الكاملة',
+  kitchens_restaurants: [
+    'تم تنظيف وتجفيف الزيوت والانسكابات وتأمين الأرضية فوراً',
+    'تم إزالة العوائق عن ممرات المطبخ ومخارج الطوارئ والطفايات',
+    'تم نقل المواد الكيميائية بعيداً عن الأغذية ومصادر الحرارة',
+    'تم توجيه الطاقم بالالتزام بأحذية السلامة وتجهيز حقيبة الإسعافات',
+    'تم إشعار المطبخ والصيانة الهندسية للمتابعة والإصلاح',
   ],
   warehouse: [
     'تم خفض تكدس البضائع واستعادة مسافة الأمان أسفل المرشات فوراً',
@@ -117,19 +110,13 @@ const INSPECTION_QUICK_ACTIONS_BY_TEMPLATE: Record<string, string[]> = {
     'تم تنظيف وتجفيف الانسكاب وتطويق الموقع بلوحة تحذيرية',
     'تم إشعار مسؤول المستودع والصيانة لإصلاح الأرفف أو الإضاءة',
   ],
-  kitchens_restaurants: [
-    'تم تنظيف وتجفيف الزيوت والانسكابات وتأمين الأرضية فوراً',
-    'تم إزالة العوائق عن ممرات المطبخ ومخارج الطوارئ والطفايات',
-    'تم نقل المواد الكيميائية بعيداً عن الأغذية ومصادر الحرارة',
-    'تم توجيه الطاقم بالالتزام بأحذية السلامة وتجهيز حقيبة الإسعافات',
-    'تم إشعار المطبخ والصيانة الهندسية للمتابعة والإصلاح',
-  ],
-  first_aid_kits: [
-    'تم استبعاد المواد منتهية الصلاحية من الحقيبة فوراً',
-    'تم تعويض النواقص واستكمال المستلزمات الأساسية للحقيبة',
-    'تم تنظيف الحقيبة وإعادتها إلى موقعها المعتمد والواضح',
-    'تم تحديث بطاقة الفحص الدوري داخل الحقيبة',
-    'تم رفع طلب توريد عاجل لاستكمال المستلزمات الناقصة',
+  offices_technical: [
+    'تم إخلاء الغرفة/المكتب فوراً من المواد القابلة للاشتعال والكراتين',
+    'تم إحكام إغلاق وقفل باب الغرفة الفنية أو غرفة المصاعد فوراً',
+    'تم إشعار الصيانة الهندسية وشركة البرج لفحص نظام FM-200 أو اللوحة الكهربائية',
+    'تم تنظيم الكابلات وفصل التوصيلات المحملة فوق طاقتها',
+    'تم توفير أو تحديث خريطة الهروب أو طفاية الحريق أو حقيبة الإسعافات',
+    'تم تطويق الموقع ووضع لوحة تحذيرية والإبلاغ للمتابعة لحين الإصلاح',
   ],
 };
 
@@ -250,10 +237,11 @@ function getTemplateIcon(templateId: string) {
       return DoorOpen;
     case 'guest_rooms':
       return BedDouble;
-    case 'admin_offices':
-      return Building2;
+    case 'offices_technical':
     case 'mep_rooms':
       return Zap;
+    case 'admin_offices':
+      return Building2;
     case 'warehouse':
       return Package;
     case 'kitchens_restaurants':
@@ -326,12 +314,18 @@ export function InspectionsView({
   // Dynamic form customization UI removed — use clean static inspection templates
   const canEditTemplates = false;
   void currentUser;
+  void floors;
   void inspectionTemplatesConfig;
   void onSaveInspectionTemplatesConfig;
   const canUseBatch = Boolean(canBatchApprove && onBatchApproveReports);
 
-  const areasList =
-    hotelAreas && hotelAreas.length > 0 ? hotelAreas : HOTEL_AREAS;
+  const areasList = useMemo(
+    () =>
+      stripParkingHotelAreas(
+        hotelAreas && hotelAreas.length > 0 ? hotelAreas : HOTEL_AREAS
+      ),
+    [hotelAreas]
+  );
 
   const [localTemplatesConfig, setLocalTemplatesConfig] =
     useState<InspectionTemplatesConfig>(() =>
@@ -361,28 +355,18 @@ export function InspectionsView({
     void onSaveInspectionTemplatesConfig?.(nextConfig);
   };
 
-  // Dynamic template fields
+  // Dynamic template & shared structured location state
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const [floor, setFloor] = useState(preselectedFloor || '01');
-  const [locationZone, setLocationZone] = useState(FLOOR_ZONES[0].value);
-  const [area, setArea] = useState(
-    activeTemplate?.defaultAreaValue || HOTEL_AREAS[0].value
-  );
-
-  // Admin Offices template specific fields
-  const [selectedDepartment, setSelectedDepartment] = useState<string>(
-    ADMIN_DEPARTMENT_OPTIONS[0]
-  );
-  const [customDepartment, setCustomDepartment] = useState<string>('');
-  const [adminFloor, setAdminFloor] = useState<string>(
-    preselectedFloor && ADMIN_OFFICE_FLOORS.includes(preselectedFloor)
-      ? preselectedFloor
-      : 'M1'
-  );
-
-  // Guest Rooms template specific field
-  const [roomNumber, setRoomNumber] = useState<string>('');
+  const [locationValue, setLocationValue] =
+    useState<StructuredHotelLocationValue>(() =>
+      getDefaultLocationForTourTemplate(
+        localTemplatesConfig.templates[0]?.id || 'corridors_floors',
+        preselectedFloor || undefined
+      )
+    );
+  const [deliveryChannel, setDeliveryChannel] =
+    useState<NoteDeliveryChannel>('not_sent');
 
   // Per-item compliance: itemId -> 'compliant' | 'non_compliant'
   const [itemStatuses, setItemStatuses] = useState<
@@ -433,26 +417,12 @@ export function InspectionsView({
 
   useEffect(() => {
     if (preselectedFloor) {
-      setFloor(preselectedFloor);
-      if (ADMIN_OFFICE_FLOORS.includes(preselectedFloor)) {
-        setAdminFloor(preselectedFloor);
-      }
+      setLocationValue(
+        getDefaultLocationForTourTemplate(templateId, preselectedFloor)
+      );
       setShowCreateForm(true);
     }
-  }, [preselectedFloor]);
-
-  const isAdminOffices = activeTemplate.id === 'admin_offices';
-  const isGuestRoomsTemplate = activeTemplate.id === 'guest_rooms';
-
-  const orderedInspectionFloors = useMemo(
-    () => buildOrderedFieldFloors(floors),
-    [floors]
-  );
-
-  const orderedAdminFloors = useMemo(
-    () => buildOrderedFieldFloors(floors, { includeGeneral: true }),
-    [floors]
-  );
+  }, [preselectedFloor, templateId]);
 
   const allItems = useMemo<StoredInspectionChecklistItem[]>(
     () => activeTemplate.items,
@@ -466,42 +436,29 @@ export function InspectionsView({
     [activeTemplate.id]
   );
 
-  const resolvedDepartmentName =
-    selectedDepartment === CUSTOM_DEPARTMENT_VALUE
-      ? customDepartment.trim()
-      : selectedDepartment;
+  const formattedLocationLabel = useMemo(
+    () => formatStructuredHotelLocation(locationValue),
+    [locationValue]
+  );
 
-  // Dynamic formatted Title & Location according to exact specification
+  // Dynamic formatted Title & Location (auto-composed from structured picker)
   const dynamicTitleAndLocation = useMemo(() => {
-    const cleanRoom = roomNumber.trim();
-    const optionalRoomSuffix = cleanRoom ? ` — غرفة رقم ${cleanRoom}` : '';
-    if (isAdminOffices) {
-      const dept = resolvedDepartmentName || 'القسم الإداري';
-      return `${dept} — الدور ${adminFloor}${optionalRoomSuffix}`;
-    }
-    if (isGuestRoomsTemplate) {
-      return cleanRoom
-        ? `جولة غرف النزلاء — الدور ${floor} — غرفة رقم ${cleanRoom}`
-        : `جولة غرف النزلاء — الدور ${floor}`;
-    }
-    const zoneAr = localizeZoneLabel('ar', locationZone);
-    return `${stripEnglishKeepExit(activeTemplate.ar)} — الدور ${floor} (${zoneAr})${optionalRoomSuffix}`;
-  }, [
-    isAdminOffices,
-    resolvedDepartmentName,
-    adminFloor,
-    isGuestRoomsTemplate,
-    floor,
-    roomNumber,
-    locationZone,
-    activeTemplate.ar,
-  ]);
+    const cleanTpl = stripEnglishKeepExit(activeTemplate.ar);
+    return formattedLocationLabel
+      ? `${cleanTpl} — ${formattedLocationLabel}`
+      : cleanTpl;
+  }, [activeTemplate.ar, formattedLocationLabel]);
 
   const handleSelectTemplate = (nextId: string) => {
     const nextTpl =
       templates.find((tpl) => tpl.id === nextId) || templates[0];
     setTemplateId(nextTpl.id);
-    setArea(nextTpl.defaultAreaValue);
+    setLocationValue(
+      getDefaultLocationForTourTemplate(
+        nextTpl.id,
+        preselectedFloor || undefined
+      )
+    );
     setItemStatuses({});
     setItemNotes({});
     setSelectedQuickActions([]);
@@ -698,7 +655,6 @@ export function InspectionsView({
       templates: [...localTemplatesConfig.templates, newTpl],
     });
     setTemplateId(newId);
-    setArea(newTplArea);
     setItemStatuses({});
     setItemNotes({});
     setNewTplAr('');
@@ -743,7 +699,6 @@ export function InspectionsView({
     });
     if (templateId === tplId && remaining[0]) {
       setTemplateId(remaining[0].id);
-      setArea(remaining[0].defaultAreaValue);
       setItemStatuses({});
       setItemNotes({});
     }
@@ -756,8 +711,9 @@ export function InspectionsView({
     if (submittingRef.current) return;
     setErrorMsg(null);
 
-    if (isAdminOffices && !resolvedDepartmentName) {
-      setErrorMsg('يرجى إدخال اسم القسم أو الإدارة قبل حفظ الجولة.');
+    const locationError = validateStructuredHotelLocation(locationValue);
+    if (locationError) {
+      setErrorMsg(locationError);
       return;
     }
 
@@ -791,21 +747,16 @@ export function InspectionsView({
         ? selectedRespDept.trim()
         : undefined;
 
-    const cleanRoom = roomNumber.trim();
-    const resolvedFloor = isAdminOffices ? adminFloor : floor;
-    const resolvedZone =
-      isAdminOffices || isGuestRoomsTemplate ? '' : locationZone;
-    const resolvedArea = isAdminOffices
-      ? cleanRoom
-        ? `${resolvedDepartmentName} — غرفة رقم ${cleanRoom}`
-        : resolvedDepartmentName
-      : isGuestRoomsTemplate
-        ? cleanRoom
-          ? `غرفة رقم ${cleanRoom}`
-          : 'غرف النزلاء'
-        : cleanRoom
-          ? `${area} — غرفة رقم ${cleanRoom}`
-          : area;
+    const cleanRoom = locationValue.roomNumber.trim();
+    const baseResolvedArea =
+      resolveStructuredAreaName(locationValue) || activeTemplate.ar;
+    const resolvedFloor = locationValue.floor;
+    const resolvedZone = locationValue.zone || '';
+    const resolvedArea = cleanRoom
+      ? isTechnicalRoomArea(locationValue.areaType)
+        ? `${baseResolvedArea} — ${cleanRoom}`
+        : `${baseResolvedArea} — غرفة رقم ${cleanRoom}`
+      : baseResolvedArea;
 
     const templateLabelAr = stripEnglishKeepExit(activeTemplate.ar);
 
@@ -839,13 +790,17 @@ export function InspectionsView({
           : {}),
         photos: [],
         severity: hasFindings ? 'medium' : 'low',
-        deliveryChannel: 'not_sent',
+        deliveryChannel,
       });
 
       setItemStatuses({});
       setItemNotes({});
-      setRoomNumber('');
-      setCustomDepartment('');
+      setLocationValue((prev) => ({
+        ...prev,
+        roomNumber: '',
+        customArea: '',
+      }));
+      setDeliveryChannel('not_sent');
       setSelectedQuickActions([]);
       setSelectedRespDept('');
       setOptionalExtraNote('');
@@ -950,17 +905,17 @@ export function InspectionsView({
   };
 
   return (
-    <div dir="rtl" className="space-y-4">
+    <div dir="rtl" className="w-full max-w-full min-w-0 overflow-x-hidden space-y-4">
       {/* Clean Unclipped Executive Header Banner */}
-      <header className="bg-[#3B443B] rounded-2xl px-4 py-4 sm:px-6 sm:py-5 text-white border border-[#2E362E]">
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3.5">
+      <header className="w-full max-w-full min-w-0 bg-[#3B443B] rounded-2xl px-4 py-4 sm:px-6 sm:py-5 text-white border border-[#2E362E]">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3.5 min-w-0">
           <div className="min-w-0 space-y-1">
             <h2 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2 leading-snug">
               <MapPin className="w-5 h-5 text-[#4ADE80] shrink-0" />
               <span className="truncate">جولات تفتيش الطوابق والمناطق</span>
             </h2>
             <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
-              توثيق ومتابعة الجولات التفتيشية الميدانية للمكاتب والأقسام وغرف النزلاء والممرات والمرافق الحيوية.
+              توثيق ومتابعة الجولات التفتيشية الميدانية للممرات وغرف النزلاء والمطابخ والمطاعم والمستودعات والمكاتب والغرف الفنية.
             </p>
           </div>
 
@@ -997,20 +952,20 @@ export function InspectionsView({
       {showCreateForm && (
         <form
           onSubmit={handleSubmit}
-          className="bg-white rounded-2xl p-4 sm:p-5 border border-[#DCE3DC] space-y-4 relative"
+          className="w-full max-w-full min-w-0 overflow-x-hidden bg-white rounded-2xl p-4 sm:p-5 border border-[#DCE3DC] space-y-4 relative"
         >
           {/* Compact Top Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2EE] pb-3.5">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2EE] pb-3.5 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
               <span className="w-8 h-8 rounded-lg bg-[#3B443B] text-[#4ADE80] inline-flex items-center justify-center shrink-0">
                 <ClipboardCheck className="w-4 h-4" />
               </span>
-              <div>
+              <div className="min-w-0">
                 <h3 className="text-sm sm:text-base font-extrabold text-[#3B443B]">
                   نموذج جولة التفتيش الميداني
                 </h3>
                 <p className="text-[11px] font-semibold text-[#5A655A]">
-                  اختر نوع التفتيش وحدد الموقع وقيّم بنود السلامة ثم حدد قناة إرسال الملاحظات.
+                  اختر نوع الجولة وحدد الموقع وقيّم بنود السلامة ثم حدد قناة إرسال الملاحظات.
                 </p>
               </div>
             </div>
@@ -1034,8 +989,8 @@ export function InspectionsView({
             </div>
           )}
 
-          {/* Clean Inspection Template Cards (7 Independent Templates) */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+          {/* Clean 5-Tour Responsive Card Grid */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 w-full max-w-full min-w-0">
             {templates.map((tpl) => {
               const selected = tpl.id === activeTemplate.id;
               const IconComponent = getTemplateIcon(tpl.id);
@@ -1047,7 +1002,7 @@ export function InspectionsView({
               return (
                 <div
                   key={tpl.id}
-                  className={`rounded-xl border transition flex flex-col justify-between ${
+                  className={`w-full max-w-full min-w-0 overflow-hidden rounded-xl border transition flex flex-col justify-between ${
                     selected
                       ? 'bg-[#3B443B] text-white border-[#3B443B] shadow-xs'
                       : 'bg-white hover:bg-[#F4F6F4] text-[#3B443B] border-[#DCE3DC]'
@@ -1093,7 +1048,7 @@ export function InspectionsView({
                       <button
                         type="button"
                         onClick={() => handleSelectTemplate(tpl.id)}
-                        className="flex items-center gap-2.5 text-start px-3 py-3 w-full cursor-pointer"
+                        className="flex items-center gap-2 text-start px-2.5 py-2.5 w-full max-w-full min-w-0 cursor-pointer"
                       >
                         <span
                           className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 ${
@@ -1104,7 +1059,7 @@ export function InspectionsView({
                         >
                           <IconComponent className="w-4 h-4" />
                         </span>
-                        <span className="text-xs font-extrabold leading-snug flex-1 min-w-0">
+                        <span className="text-xs font-extrabold leading-snug flex-1 min-w-0 break-words">
                           {stripEnglishKeepExit(tpl.ar)}
                         </span>
                       </button>
@@ -1197,217 +1152,23 @@ export function InspectionsView({
             })}
           </div>
 
-          {/* Dynamic Location & Title Fields by Template */}
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-            {isAdminOffices ? (
-              <>
-                <div
-                  className={
-                    selectedDepartment === CUSTOM_DEPARTMENT_VALUE
-                      ? 'md:col-span-4'
-                      : 'md:col-span-5'
-                  }
-                >
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    القسم / الإدارة *
-                  </label>
-                  <select
-                    value={selectedDepartment}
-                    onChange={(e) => {
-                      setSelectedDepartment(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {ADMIN_DEPARTMENT_OPTIONS.map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                    <option value={CUSTOM_DEPARTMENT_VALUE}>
-                      قسم آخر (إدخال مخصص)
-                    </option>
-                  </select>
-                </div>
-
-                {selectedDepartment === CUSTOM_DEPARTMENT_VALUE && (
-                  <div className="md:col-span-3">
-                    <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                      اسم القسم المخصص *
-                    </label>
-                    <input
-                      type="text"
-                      value={customDepartment}
-                      onChange={(e) => {
-                        setCustomDepartment(e.target.value);
-                        setErrorMsg(null);
-                      }}
-                      placeholder="مثال: مكتب إدارة الجودة"
-                      className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                    />
-                  </div>
-                )}
-
-                <div className="md:col-span-3">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    الدور
-                  </label>
-                  <select
-                    value={adminFloor}
-                    onChange={(e) => setAdminFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {orderedAdminFloors.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {formatOfficialFieldFloorOption(fl)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    رقم الغرفة (اختياري)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={roomNumber}
-                    onChange={(e) => {
-                      setRoomNumber(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    placeholder="مثال: 105"
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  />
-                </div>
-
-                <div
-                  className={
-                    selectedDepartment === CUSTOM_DEPARTMENT_VALUE
-                      ? 'md:col-span-12'
-                      : 'md:col-span-12'
-                  }
-                >
-                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
-                    عنوان وموقع الجولة (تلقائي)
-                  </label>
-                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
-                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
-                    <span className="truncate">{dynamicTitleAndLocation}</span>
-                  </div>
-                </div>
-              </>
-            ) : isGuestRoomsTemplate ? (
-              <>
-                <div className="md:col-span-4">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    الدور
-                  </label>
-                  <select
-                    value={floor}
-                    onChange={(e) => setFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {orderedInspectionFloors.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {formatOfficialFieldFloorOption(fl)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-3">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    رقم الغرفة (اختياري)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={roomNumber}
-                    onChange={(e) => {
-                      setRoomNumber(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    placeholder="مثال: 105"
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  />
-                </div>
-
-                <div className="md:col-span-5">
-                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
-                    عنوان وموقع الجولة (تلقائي)
-                  </label>
-                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
-                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
-                    <span className="truncate">{dynamicTitleAndLocation}</span>
-                  </div>
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="md:col-span-4">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    الدور
-                  </label>
-                  <select
-                    value={floor}
-                    onChange={(e) => setFloor(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {orderedInspectionFloors.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {formatOfficialFieldFloorOption(fl)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-3">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    المنطقة
-                  </label>
-                  <select
-                    value={locationZone}
-                    onChange={(e) => setLocationZone(e.target.value)}
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  >
-                    {FLOOR_ZONES.map((zn) => (
-                      <option key={zn.value} value={zn.value}>
-                        {zn.ar}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="md:col-span-2">
-                  <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
-                    رقم الغرفة (اختياري)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={roomNumber}
-                    onChange={(e) => {
-                      setRoomNumber(e.target.value);
-                      setErrorMsg(null);
-                    }}
-                    placeholder="مثال: 105"
-                    className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                  />
-                </div>
-
-                <div className="md:col-span-3">
-                  <label className="block text-xs font-bold text-[#5A655A] mb-1.5">
-                    عنوان وموقع الجولة (تلقائي)
-                  </label>
-                  <div className="h-11 px-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] text-sm font-extrabold text-[#3B443B] flex items-center gap-2 overflow-hidden">
-                    <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
-                    <span className="truncate">{dynamicTitleAndLocation}</span>
-                  </div>
-                </div>
-              </>
-            )}
+          {/* Unified Cascading Hotel Location Picker */}
+          <div className="w-full max-w-full min-w-0 rounded-2xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 sm:p-4">
+            <StructuredHotelLocationPicker
+              value={locationValue}
+              onChange={(next) => {
+                setLocationValue(next);
+                setErrorMsg(null);
+              }}
+              previewLabel="عنوان وموقع الجولة (تلقائي)"
+              previewValue={dynamicTitleAndLocation}
+              showRoomNumber
+              roomNumberLabel={
+                activeTemplate.id === 'guest_rooms'
+                  ? 'رقم الغرفة (اختياري)'
+                  : 'رقم الغرفة / المكتب (اختياري)'
+              }
+            />
           </div>
 
           {/* Checklist Section */}
@@ -1734,7 +1495,7 @@ export function InspectionsView({
                 onClick={() => setShowOptionalExtraNote((prev) => !prev)}
                 className="w-full flex items-center justify-between gap-2 text-xs font-extrabold text-[#3B443B] cursor-pointer"
               >
-                <span>إضافة رقم غرفة أو ملاحظة إضافية (اختياري)</span>
+                <span>إضافة ملاحظة إضافية (اختياري)</span>
                 {showOptionalExtraNote ? (
                   <ChevronUp className="w-4 h-4 text-[#5A655A]" />
                 ) : (
@@ -1746,11 +1507,21 @@ export function InspectionsView({
                   type="text"
                   value={optionalExtraNote}
                   onChange={(e) => setOptionalExtraNote(e.target.value)}
-                  placeholder="مثال: رقم الغرفة أو تفاصيل إضافية..."
+                  placeholder="مثال: تفاصيل إضافية حول الموقع أو المتابعة..."
                   className="mt-2 w-full px-3 py-2 rounded-lg border border-[#CBD5CC] text-xs font-semibold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
                 />
               )}
             </div>
+          </div>
+
+          {/* Observation Dispatch Channel Selector */}
+          <div className="w-full max-w-full min-w-0 rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 sm:p-4">
+            <DeliveryChannelSelector
+              value={deliveryChannel}
+              onChange={setDeliveryChannel}
+              label="هل تم إرسال الملاحظات؟ / قناة إرسال الملاحظات"
+              required={false}
+            />
           </div>
 
           {/* Sticky Bottom Action Bar with Live Counts */}
@@ -1890,7 +1661,7 @@ export function InspectionsView({
                 type="text"
                 value={newTplAr}
                 onChange={(e) => setNewTplAr(e.target.value)}
-                placeholder="مثال: المواقف السفلية"
+                placeholder="مثال: جولة منطقة مخصصة"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5CC] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
               />
             </div>

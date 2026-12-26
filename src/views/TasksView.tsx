@@ -29,6 +29,7 @@ import {
   type QuickVacantRoomCheckPayload,
 } from '../components/QuickVacantRoomCheckModal';
 import { SeverityIndicator, StatusIndicator } from '../components/StatusIndicator';
+import { StructuredHotelLocationPicker } from '../components/StructuredHotelLocationPicker';
 import { SuperAdminRecordActions } from '../components/SuperAdminRecordActions';
 import { TaskAssigneeConfirmationsPanel } from '../components/TaskAssigneeConfirmationsPanel';
 import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
@@ -61,6 +62,18 @@ import {
   type ShiftType,
   type UserAccount,
 } from '../types';
+import {
+  CORRIDORS_FLOOR_AREA,
+  CUSTOM_LOCATION_AREA_VALUE,
+  HOTEL_LOCATION_FLOORS,
+  type StructuredHotelLocationValue,
+  formatStructuredHotelLocation,
+  getAvailableAreasForFloor,
+  isTechnicalRoomArea,
+  resolveStructuredAreaName,
+  stripParkingHotelAreas,
+  validateStructuredHotelLocation,
+} from '../utils/hotelLocationConfig';
 import {
   buildRoomMapSummaryNote,
   getRoomNumbersForFloor,
@@ -211,6 +224,7 @@ const SHIFT_OPTIONS: Array<{
 type TaskRequestTypeKey =
   | ''
   | 'inspection'
+  | 'risk_assessment'
   | 'observation_followup'
   | 'site_securing'
   | 'preventive_tour'
@@ -234,6 +248,15 @@ const TASK_REQUEST_TEMPLATES: TaskRequestTemplate[] = [
       'يرجى التوجه للموقع المحدد وتنفيذ بنود الفحص المعتمدة ورفع التقرير فور الانتهاء.',
     instructionEn:
       'Please proceed to the designated location, complete the approved inspection checklist items, and submit the report immediately upon completion.',
+  },
+  {
+    key: 'risk_assessment',
+    labelAr: 'إجراء تقييم مخاطر HSE',
+    labelEn: 'Conduct HSE Risk Assessment',
+    instructionAr:
+      'يرجى فتح شاشة «تقييم المخاطر (HSE)» وتنفيذ تقييم مخاطر وفق مصفوفة 5×5 وتحديد تدابير السيطرة والتحكم للموقع والنشاط المحددين ثم حفظه للرفع والاعتماد.',
+    instructionEn:
+      'Please open the HSE Risk Assessment screen, complete the 5x5 risk assessment and control plan for the specified location and activity, and save it for approval.',
   },
   {
     key: 'observation_followup',
@@ -413,8 +436,13 @@ export function TasksView({
     () => autoTaskConfig || getDefaultAutoTaskConfig(),
     [autoTaskConfig]
   );
-  const areasList =
-    hotelAreas && hotelAreas.length > 0 ? hotelAreas : HOTEL_AREAS;
+  const areasList = useMemo(
+    () =>
+      stripParkingHotelAreas(
+        hotelAreas && hotelAreas.length > 0 ? hotelAreas : HOTEL_AREAS
+      ),
+    [hotelAreas]
+  );
 
   // Assignable field staff ONLY (Safety Supervisors & Safety Officers — strictly excludes Support 0000, QA 9999, & Safety Manager / System Admins).
   // Account 9999 can see/assign itself ONLY when logged in directly as 9999 for QA testing.
@@ -732,16 +760,45 @@ export function TasksView({
 
   const [title, setTitle] = useState('');
   const [taskRequestType, setTaskRequestType] = useState<TaskRequestTypeKey>('');
+  const [riskActivityDesc, setRiskActivityDesc] = useState('');
   const [inspectionFrequency, setInspectionFrequency] = useState<
     InspectionFrequencyKey | ''
   >('');
+  const [taskLocation, setTaskLocation] =
+    useState<StructuredHotelLocationValue>({
+      floor: '01',
+      areaType: CORRIDORS_FLOOR_AREA,
+      customArea: '',
+      techSubType: '',
+      zone: 'Zone 1',
+      roomNumber: '',
+    });
   const [selectedFloors, setSelectedFloors] = useState<string[]>(['01']);
   const [floorPickerOpen, setFloorPickerOpen] = useState(false);
   const [floorToAdd, setFloorToAdd] = useState('01');
-  const [locationZone, setLocationZone] = useState(FLOOR_ZONES[0].value);
-  const [area, setArea] = useState(
-    lang === 'ar' ? HOTEL_AREAS[0].ar : HOTEL_AREAS[0].en
-  );
+  const [locationZone, setLocationZone] = useState('Zone 1');
+  const [area, setArea] = useState<string>(CORRIDORS_FLOOR_AREA);
+
+  const handleTaskLocationChange = (next: StructuredHotelLocationValue) => {
+    setFormError(null);
+    setTaskLocation((prev) => {
+      setSelectedFloors((curr) => {
+        const extras = curr.filter((f) => f !== prev.floor && f !== next.floor);
+        return [next.floor, ...extras];
+      });
+      return next;
+    });
+    setLocationZone(next.zone || '');
+    const resolvedBase = resolveStructuredAreaName(next);
+    const cleanRoom = next.roomNumber.trim();
+    setArea(
+      cleanRoom && resolvedBase
+        ? isTechnicalRoomArea(next.areaType)
+          ? `${resolvedBase} — ${cleanRoom}`
+          : `${resolvedBase} — غرفة رقم ${cleanRoom}`
+        : resolvedBase || (cleanRoom ? `غرفة رقم ${cleanRoom}` : '')
+    );
+  };
   const [priority, setPriority] = useState<SeverityLevel>('medium');
   const [shift, setShift] = useState<ShiftType>(() => detectActiveShift());
   const [assigneeFilterMode, setAssigneeFilterMode] =
@@ -883,11 +940,43 @@ export function TasksView({
 
   useEffect(() => {
     if (prefilledDirective) {
-      setSelectedFloors(
-        prefilledDirective.floor ? [prefilledDirective.floor] : ['01']
-      );
-      if (prefilledDirective.area) {
-        setArea(localizeAreaLabel(lang, prefilledDirective.area));
+      const targetFloor = prefilledDirective.floor || '01';
+      setSelectedFloors([targetFloor]);
+      const localizedArea = prefilledDirective.area
+        ? localizeAreaLabel(lang, prefilledDirective.area)
+        : '';
+      const available = getAvailableAreasForFloor(targetFloor);
+      if (localizedArea && available.includes(localizedArea)) {
+        setTaskLocation({
+          floor: targetFloor,
+          areaType: localizedArea,
+          customArea: '',
+          techSubType: '',
+          zone: '',
+          roomNumber: '',
+        });
+        setArea(localizedArea);
+      } else if (localizedArea) {
+        setTaskLocation({
+          floor: targetFloor,
+          areaType: CUSTOM_LOCATION_AREA_VALUE,
+          customArea: localizedArea,
+          techSubType: '',
+          zone: '',
+          roomNumber: '',
+        });
+        setArea(localizedArea);
+      } else {
+        const fallbackArea = available[0] || CORRIDORS_FLOOR_AREA;
+        setTaskLocation({
+          floor: targetFloor,
+          areaType: fallbackArea,
+          customArea: '',
+          techSubType: '',
+          zone: 'Zone 1',
+          roomNumber: '',
+        });
+        setArea(fallbackArea);
       }
       if (prefilledDirective.title) setTitle(prefilledDirective.title);
       if (prefilledDirective.priority) setPriority(prefilledDirective.priority);
@@ -1219,7 +1308,14 @@ export function TasksView({
     if (isSubmittingTask) return;
     setFormError(null);
     const cleanTitle = normalizeInput(title);
-    const cleanArea = normalizeInput(area);
+    const locationError = validateStructuredHotelLocation(taskLocation);
+    if (locationError) {
+      setFormError(locationError);
+      return;
+    }
+
+    const cleanArea =
+      normalizeInput(area) || resolveStructuredAreaName(taskLocation);
 
     if (taskRequestType === 'inspection' && !inspectionFrequency) {
       setFormError(
@@ -1236,8 +1332,8 @@ export function TasksView({
     if (!cleanArea) {
       setFormError(
         lang === 'ar'
-          ? 'يرجى إدخال أو تعديل اسم المنطقة.'
-          : 'Please enter or edit the area name.'
+          ? 'يرجى اختيار المنطقة / نوع الموقع.'
+          : 'Please select the area / location.'
       );
       return;
     }
@@ -1259,8 +1355,21 @@ export function TasksView({
     }
     setIsSubmittingTask(true);
     try {
+      const cleanRiskActivity =
+        taskRequestType === 'risk_assessment'
+          ? normalizeInput(riskActivityDesc)
+          : '';
+      const baseInstructions = normalizeInput(instructions) || cleanTitle;
+      const finalInstructions = cleanRiskActivity
+        ? `${baseInstructions}\nالنشاط / العملية المطلوب تقييمها: ${cleanRiskActivity}`
+        : baseInstructions;
+      const finalTitle =
+        cleanRiskActivity && !cleanTitle.includes(cleanRiskActivity)
+          ? `${cleanTitle} — ${cleanRiskActivity}`
+          : cleanTitle;
+
       await onCreateTask({
-        title: cleanTitle,
+        title: finalTitle,
         inspectionFrequency: inspectionFrequency || undefined,
         floors: selectedFloors,
         locationZone,
@@ -1269,11 +1378,12 @@ export function TasksView({
         shift,
         assignedToIds: selectedAssigneeIds,
         dueDate,
-        instructions: normalizeInput(instructions) || cleanTitle,
+        instructions: finalInstructions,
         deliveryChannel: 'not_sent',
       });
       setTitle('');
       setTaskRequestType('');
+      setRiskActivityDesc('');
       setInspectionFrequency('');
       setInstructions('');
       setAssigneeFilterMode('all');
@@ -1564,7 +1674,7 @@ export function TasksView({
   });
 
   return (
-    <div className="space-y-6">
+    <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-6">
       {/* Unified Dark Executive Hero Banner */}
       <div className="bg-[#3B443B] rounded-2xl p-5 sm:p-6 text-white border border-[#2E362E] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1.5">
@@ -2430,7 +2540,7 @@ export function TasksView({
       {canAssign && showCreateForm && (
         <form
           onSubmit={handleAssignSubmit}
-          className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 space-y-5"
+          className="w-full max-w-full min-w-0 overflow-x-hidden bg-white rounded-2xl p-4 sm:p-6 border border-slate-200 space-y-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
             <div>
@@ -2563,6 +2673,21 @@ export function TasksView({
               </div>
             </div>
 
+            {taskRequestType === 'risk_assessment' && (
+              <div className="p-3 rounded-xl bg-[#EEFBF2] border border-[#BBF7D0] space-y-1.5">
+                <label className="block text-xs font-extrabold text-[#166534]">
+                  وصف النشاط أو العملية المطلوب تقييمها (اختياري)
+                </label>
+                <input
+                  type="text"
+                  value={riskActivityDesc}
+                  onChange={(e) => setRiskActivityDesc(e.target.value)}
+                  placeholder="مثال: أعمال صيانة مقاول في مطعم العنبر أو تنظيف غرف المصاعد..."
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#86EFAC] bg-white text-sm text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                />
+              </div>
+            )}
+
             {/* Inspection Frequency Selector & Auto Checklist (shown when نوع المهمة = فحص or not yet picked) */}
             {(taskRequestType === 'inspection' || taskRequestType === '') && (
               <div className="space-y-3 pt-1">
@@ -2656,108 +2781,136 @@ export function TasksView({
           </section>
 
           {/* Section 2: 2 - الموقع والمنطقة والطوابق */}
-          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-slate-50/70 space-y-3.5">
-            <div className="flex items-center gap-2 border-b border-slate-200 pb-2.5">
-              <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
-                2
-              </span>
-              <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
-                2 - الموقع والمنطقة والطوابق
-              </h4>
+          <section className="w-full max-w-full min-w-0 overflow-x-hidden p-4 rounded-2xl border border-[#DCE3DC] bg-slate-50/70 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                  2
+                </span>
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
+                  2 - الموقع والمنطقة والطوابق
+                </h4>
+              </div>
+              {canManageHotelAreas && onOpenManageHotelAreas && (
+                <button
+                  type="button"
+                  onClick={onOpenManageHotelAreas}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2D3A33] text-white text-[11px] font-bold hover:bg-[#1f2924] cursor-pointer shrink-0"
+                  title="إدارة قائمة المناطق"
+                >
+                  <Settings2 className="w-3 h-3 text-[#4ADE80]" />
+                  <span>إدارة المناطق</span>
+                </button>
+              )}
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* Editable Area Name + Location Zone */}
-              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="text-xs font-extrabold text-slate-800">
-                    اسم المنطقة (قابل للتعديل أو الكتابة المخصصة) *
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <select
-                      aria-label="اختيار سريع للمنطقة"
-                      value=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          setArea(localizeAreaLabel(lang, e.target.value));
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
-                    >
-                      <option value="">اختيار سريع للمنطقة...</option>
-                      {areasList.map((a) => (
-                        <option key={a.value} value={a.value}>
-                          {a.ar}
-                        </option>
-                      ))}
-                    </select>
-                    {canManageHotelAreas && onOpenManageHotelAreas && (
-                      <button
-                        type="button"
-                        onClick={onOpenManageHotelAreas}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#2D3A33] text-white text-[11px] font-bold hover:bg-[#1f2924] cursor-pointer"
-                        title="إدارة قائمة المناطق"
-                      >
-                        <Settings2 className="w-3 h-3 text-[#4ADE80]" />
-                        <span>إدارة المناطق</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div className="sm:col-span-2">
-                    <input
-                      type="text"
-                      value={area}
-                      onChange={(e) => setArea(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                      placeholder="اكتب أو عدّل اسم المنطقة بدقة..."
-                    />
-                  </div>
-                  <div>
-                    <select
-                      aria-label="الموقع Zone 1 / 2"
-                      value={locationZone}
-                      onChange={(e) => setLocationZone(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-xs sm:text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                    >
-                      {FLOOR_ZONES.map((z) => (
-                        <option key={z.value} value={z.value}>
-                          {z.ar}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
+            {/* Unified Cascading Hotel Location Picker */}
+            <div className="w-full max-w-full min-w-0 p-3.5 rounded-xl border border-slate-200 bg-white">
+              <StructuredHotelLocationPicker
+                value={taskLocation}
+                onChange={handleTaskLocationChange}
+                previewLabel="موقع المهمة المنسّق تلقائياً"
+                previewValue={formatStructuredHotelLocation(taskLocation)}
+                showRoomNumber
+                roomNumberLabel="رقم الغرفة (اختياري)"
+                compact
+              />
+            </div>
+
+            {/* Optional Multi-Floor Extension */}
+            <div className="w-full max-w-full min-w-0 p-3.5 rounded-xl border border-slate-200 bg-white space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
+                  <Building2 className="w-4 h-4 text-[#3B443B] shrink-0" />
+                  <span>{`الطوابق المشمولة بالمهمة (${selectedFloors.length})`}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setFloorPickerOpen((prev) => !prev)}
+                  className="text-xs font-bold text-[#3B443B] hover:underline cursor-pointer"
+                >
+                  {floorPickerOpen
+                    ? 'إخفاء شبكة الطوابق الإضافية'
+                    : 'إضافة طوابق متعددة (اختياري)'}
+                </button>
               </div>
 
-              {/* Multi-Floor Picker */}
-              <div className="p-3.5 rounded-xl border border-slate-200 bg-white space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-800">
-                    <Building2 className="w-4 h-4 text-[#3B443B]" />
-                    <span>{`الطوابق المختارة (${selectedFloors.length})`}</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFloorPickerOpen((prev) => !prev)}
-                    className="text-xs font-bold text-[#3B443B] hover:underline cursor-pointer"
+              <div className="flex flex-wrap gap-1.5">
+                {selectedFloors.map((fl) => (
+                  <span
+                    key={fl}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg navy-surface text-white text-xs font-bold font-mono-tabular"
                   >
-                    {floorPickerOpen
-                      ? 'إخفاء شبكة الطوابق'
-                      : 'اختيار متعدد من شبكة الطوابق'}
-                  </button>
-                </div>
+                    <span>{`الدور ${fl}`}</span>
+                    {selectedFloors.length > 1 && fl !== taskLocation.floor && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          toggleFloorSelection(
+                            fl,
+                            selectedFloors,
+                            setSelectedFloors
+                          )
+                        }
+                        aria-label={`إزالة الدور ${fl}`}
+                        className="text-[#4ADE80] hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </div>
 
-                <div className="flex flex-wrap gap-1.5">
-                  {selectedFloors.map((fl) => (
-                    <span
-                      key={fl}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg navy-surface text-white text-xs font-bold font-mono-tabular"
+              {floorPickerOpen && (
+                <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={floorToAdd}
+                      onChange={(e) => setFloorToAdd(e.target.value)}
+                      className="flex-1 min-w-[140px] px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
                     >
-                      <span>{`طابق ${fl}`}</span>
-                      {selectedFloors.length > 1 && (
+                      {HOTEL_LOCATION_FLOORS.map((fl) => (
+                        <option key={fl} value={fl}>
+                          {`الدور ${fl}`}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!selectedFloors.includes(floorToAdd)) {
+                          setSelectedFloors([...selectedFloors, floorToAdd]);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة دور</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedFloors([...HOTEL_LOCATION_FLOORS])
+                      }
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      تحديد الكل
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFloors([taskLocation.floor])}
+                      className="px-2.5 py-2 rounded-xl bg-white border border-slate-300 text-[11px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                    >
+                      الدور الأساسي فقط
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-6 sm:grid-cols-9 gap-1.5 max-h-40 overflow-y-auto p-1">
+                    {HOTEL_LOCATION_FLOORS.map((fl) => {
+                      const active = selectedFloors.includes(fl);
+                      return (
                         <button
+                          key={fl}
                           type="button"
                           onClick={() =>
                             toggleFloorSelection(
@@ -2766,101 +2919,19 @@ export function TasksView({
                               setSelectedFloors
                             )
                           }
-                          aria-label={`إزالة الطابق ${fl}`}
-                          className="text-[#4ADE80] hover:text-white cursor-pointer"
+                          className={`py-1.5 rounded-lg text-[11px] font-bold font-mono-tabular border transition cursor-pointer ${
+                            active
+                              ? 'navy-surface text-[#4ADE80] border-[#3B443B]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                          }`}
                         >
-                          <X className="w-3.5 h-3.5" />
+                          {fl}
                         </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <select
-                    value={floorToAdd}
-                    onChange={(e) => setFloorToAdd(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold"
-                  >
-                    {floors.map((fl) => (
-                      <option key={fl} value={fl}>
-                        {`الطابق ${fl}`}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!selectedFloors.includes(floorToAdd)) {
-                        setSelectedFloors([...selectedFloors, floorToAdd]);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] text-xs font-extrabold cursor-pointer whitespace-nowrap"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>إضافة طابق</span>
-                  </button>
-                </div>
-
-                {floorPickerOpen && (
-                  <div className="pt-2 border-t border-slate-200 space-y-2">
-                    <div className="flex flex-wrap gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFloors([...floors])}
-                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        تحديد جميع الطوابق
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setSelectedFloors(
-                            floors.filter(
-                              (f) => f.startsWith('P') || f.startsWith('M')
-                            )
-                          )
-                        }
-                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
-                      >
-                        الخدمات والميزانين P & M
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFloors(['01'])}
-                        className="px-2 py-1 rounded-md bg-white border border-slate-300 text-[11px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                      >
-                        إعادة ضبط
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-6 sm:grid-cols-8 gap-1.5 max-h-40 overflow-y-auto p-1">
-                      {floors.map((fl) => {
-                        const active = selectedFloors.includes(fl);
-                        return (
-                          <button
-                            key={fl}
-                            type="button"
-                            onClick={() =>
-                              toggleFloorSelection(
-                                fl,
-                                selectedFloors,
-                                setSelectedFloors
-                              )
-                            }
-                            className={`py-1.5 rounded-lg text-[11px] font-bold font-mono-tabular border transition cursor-pointer ${
-                              active
-                                ? 'navy-surface text-[#4ADE80] border-[#3B443B]'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                            }`}
-                          >
-                            {fl}
-                          </button>
-                        );
-                      })}
-                    </div>
+                      );
+                    })}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </section>
 

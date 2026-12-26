@@ -125,7 +125,7 @@ const PULLMAN_INVESTIGATION_FLOOR_OPTIONS: Array<{
   { value: 'M', labelAr: 'الميزانين (M)' },
   { value: 'M1', labelAr: 'الطابق M1' },
   { value: 'M2', labelAr: 'الطابق M2' },
-  { value: 'P', labelAr: 'البوديوم / المواقف (P)' },
+  { value: 'P', labelAr: 'البوديوم (P)' },
   { value: 'P11', labelAr: 'الطابق P11' },
   { value: 'P12', labelAr: 'الطابق P12' },
   { value: 'P13', labelAr: 'الطابق P13' },
@@ -142,7 +142,7 @@ const FACILITY_AREA_TYPE_OPTIONS: readonly string[] = [
   'ممر / ردهة طابق',
   'مصعد / سلم كهربائي / سلم طوارئ',
   'البهو الرئيسي / الاستقبال',
-  'مواقف / منطقة تحميل',
+  'منطقة التحميل والخدمات',
   'غرفة فنية / خدمات',
 ];
 

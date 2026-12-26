@@ -55,7 +55,7 @@ export function formatInvestigationFloorLabelAr(floor?: string): string {
   if (!f) return '—';
   if (f === 'G') return 'الأرضي / البهو (G)';
   if (f === 'M') return 'الميزانين (M)';
-  if (f === 'P') return 'البوديوم / المواقف (P)';
+  if (f === 'P') return 'البوديوم (P)';
   return `الطابق ${f}`;
 }
 

@@ -11,11 +11,14 @@ import type {
 } from '../types';
 
 export const INSPECTION_TEMPLATES_CONFIG_STORAGE_KEY =
-  'pullman_hse_inspection_templates_config_v2';
+  'pullman_hse_inspection_templates_config_v3';
 
 const DEPRECATED_INSPECTION_TEMPLATE_IDS = new Set([
   'daily_inspection',
   'general_floor',
+  'admin_offices',
+  'mep_rooms',
+  'first_aid_kits',
 ]);
 
 function cleanStr(val: unknown): string {

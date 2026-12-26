@@ -472,5 +472,53 @@ service cloud.firestore {
         && isValidRoomMapCheckDoc(request.resource.data, floorId);
       allow delete: if false;
     }
+
+    function isValidRiskLevel(level) {
+      return level in ['low', 'medium', 'high', 'extreme'];
+    }
+
+    function isValidRiskAssessmentDoc(data, docId) {
+      return isValidId(data.id)
+        && data.id == docId
+        && data.assessmentType in [
+          'routine_activity',
+          'contractor_work',
+          'event_season',
+          'post_incident'
+        ]
+        && isNonEmptyString(data.executionDate, 32)
+        && isNonEmptyString(data.nextReviewDate, 32)
+        && isNonEmptyString(data.department, 200)
+        && isNonEmptyString(data.floor, 32)
+        && isNonEmptyString(data.activityDescription, 2000)
+        && isNonEmptyString(data.assessorId, 128)
+        && isNonEmptyString(data.assessorName, 200)
+        && data.exposedGroups is list
+        && data.exposedGroups.size() <= 8
+        && data.hazardRows is list
+        && data.hazardRows.size() <= 100
+        && isValidRiskLevel(data.highestInitialLevel)
+        && isValidRiskLevel(data.highestResidualLevel)
+        && isValidRiskLevel(data.overallRiskLevel)
+        && data.status in [
+          'pending_supervisor',
+          'approved_by_supervisor',
+          'pending_manager',
+          'approved_by_manager'
+        ]
+        && data.requiresManagerApproval is bool
+        && isNonEmptyString(data.createdById, 128)
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.updatedAt, 64);
+    }
+
+    // HSE Risk Assessments (تقييم المخاطر HSE)
+    match /risk_assessments/{docId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(docId)
+        && isValidRiskAssessmentDoc(request.resource.data, docId);
+      allow delete: if false;
+    }
   }
 }

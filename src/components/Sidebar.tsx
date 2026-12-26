@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
   ArrowUpDown,
   Award,
@@ -82,6 +83,7 @@ const ROUTE_ICONS: Record<RouteId, typeof LayoutDashboard> = {
   floors: Building2,
   users: Users,
   incident_investigation: ShieldAlert,
+  risk_assessment: AlertTriangle,
   elevator_reports: ArrowUpDown,
   admin_minutes: FileWarning,
 };

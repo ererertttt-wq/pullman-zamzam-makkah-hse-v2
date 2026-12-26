@@ -94,6 +94,7 @@ export type RouteId =
   | 'floors'
   | 'users'
   | 'incident_investigation'
+  | 'risk_assessment'
   | 'elevator_reports'
   | 'admin_minutes';
 
@@ -120,7 +121,11 @@ export interface UserAccount {
   updatedAt?: string;
 }
 
-export type NoteDeliveryChannel = 'whatsapp' | 'messagebox' | 'not_sent';
+export type NoteDeliveryChannel =
+  | 'messagebox'
+  | 'whatsapp'
+  | 'messagebox_whatsapp'
+  | 'not_sent';
 
 export type ReportLocationType =
   | 'floor_corridor'
@@ -1017,4 +1022,90 @@ export interface CloudSyncState {
   lastSyncedAt?: string;
   errorMessage?: string;
 }
+
+export type RiskScoreValue = 1 | 2 | 3 | 4 | 5;
+
+export type RiskLevel = 'low' | 'medium' | 'high' | 'extreme';
+
+export type RiskAssessmentType =
+  | 'routine_activity'
+  | 'contractor_work'
+  | 'event_season'
+  | 'post_incident';
+
+export type RiskControlType =
+  | 'elimination'
+  | 'substitution'
+  | 'engineering_redesign'
+  | 'engineering_isolation'
+  | 'administrative'
+  | 'ppe';
+
+export type RiskExposedGroup = 'guests' | 'staff' | 'contractors' | 'visitors';
+
+export type RiskAssessmentStatus =
+  | 'pending_supervisor'
+  | 'approved_by_supervisor'
+  | 'pending_manager'
+  | 'approved_by_manager';
+
+export interface RiskHazardRow {
+  id: string;
+  categoryKey?: string;
+  hazardDescription: string;
+  initialLikelihood: RiskScoreValue;
+  initialConsequence: RiskScoreValue;
+  initialLevel: RiskLevel;
+  controlTypes: RiskControlType[];
+  lowerControlJustification?: string;
+  controlMeasures: string;
+  responsiblePerson: string;
+  targetDate: string;
+  residualLikelihood: RiskScoreValue;
+  residualConsequence: RiskScoreValue;
+  residualLevel: RiskLevel;
+}
+
+export interface RiskAssessmentRecord {
+  id: string;
+  assessmentType: RiskAssessmentType;
+  executionDate: string;
+  nextReviewDate: string;
+  department: string;
+  floor: string;
+  areaDetail?: string;
+  activityDescription: string;
+  assessorId: string;
+  assessorName: string;
+  assessorRole?: string;
+  participants?: string;
+  exposedGroups: RiskExposedGroup[];
+  selectedHazards: Record<string, string[]>;
+  hazardDetails?: Record<string, string>;
+  chemicalNameSds?: string;
+  hazardRows: RiskHazardRow[];
+  highestInitialLevel: RiskLevel;
+  highestResidualLevel: RiskLevel;
+  overallRiskLevel: RiskLevel;
+  reviewControlsEffective: 'yes' | 'no';
+  reviewChangesIntroduced: 'yes' | 'no';
+  reviewAdditionalNeeded: 'yes' | 'no';
+  reviewDetails?: string;
+  status: RiskAssessmentStatus;
+  requiresManagerApproval: boolean;
+  supervisorApprovedById?: string;
+  supervisorApprovedByName?: string;
+  supervisorApprovedAt?: string;
+  supervisorNote?: string;
+  managerApprovedById?: string;
+  managerApprovedByName?: string;
+  managerApprovedAt?: string;
+  managerNote?: string;
+  managerStamp?: OfficialApprovalStamp;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 

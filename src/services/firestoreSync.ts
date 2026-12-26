@@ -115,6 +115,7 @@ import type {
   HseState,
   HseTask,
   InspectionTemplatesConfig,
+  RiskAssessmentRecord,
   RoomMapEntry,
   RoomPhoneStatus,
   MedicalCase,
@@ -225,6 +226,8 @@ const PERFORMANCE_ALERTS_COLLECTION = 'performance_alerts';
 const ADMIN_MINUTES_COLLECTION = 'admin_minutes';
 const ROOM_MAP_CHECKS_COLLECTION = 'room_map_checks';
 const LOCAL_ROOM_MAP_CHECKS_KEY = 'pullman_hse_room_map_checks_v1';
+const RISK_ASSESSMENTS_COLLECTION = 'risk_assessments';
+const LOCAL_RISK_ASSESSMENTS_KEY = 'pullman_hse_risk_assessments_v1';
 
 const MAX_BATCH_OPS = 400;
 const MAX_COLLECTION_DOCS = 150;
@@ -9873,6 +9876,174 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
     return handleWriteError(err);
   }
 }
+
+/* ========================================================================== *
+ * HSE RISK ASSESSMENTS (`risk_assessments/{assessmentId}`)
+ * ISO 45001 / Safehotels · Lazy-loaded ONLY when `تقييم المخاطر (HSE)` opens
+ * 60-second TTL cache · ZERO startup reads · Local cache fallback on deny
+ * ========================================================================== */
+
+function sanitizeRiskAssessmentRecord(
+  docId: string,
+  raw: unknown
+): RiskAssessmentRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = normalizeInput(r.id) || docId;
+  if (!id) return null;
+  return stripUndefinedDeep({
+    ...(r as unknown as RiskAssessmentRecord),
+    id,
+    hazardRows: Array.isArray(r.hazardRows) ? r.hazardRows : [],
+    exposedGroups: Array.isArray(r.exposedGroups) ? r.exposedGroups : [],
+    selectedHazards:
+      r.selectedHazards && typeof r.selectedHazards === 'object'
+        ? (r.selectedHazards as Record<string, string[]>)
+        : {},
+    createdAt:
+      typeof r.createdAt === 'string' && r.createdAt
+        ? r.createdAt
+        : new Date().toISOString(),
+    updatedAt:
+      typeof r.updatedAt === 'string' && r.updatedAt
+        ? r.updatedAt
+        : new Date().toISOString(),
+  }) as RiskAssessmentRecord;
+}
+
+function sortRiskAssessmentsDesc(
+  items: RiskAssessmentRecord[]
+): RiskAssessmentRecord[] {
+  return [...items].sort((a, b) =>
+    String(b.updatedAt || b.createdAt || '').localeCompare(
+      String(a.updatedAt || a.createdAt || '')
+    )
+  );
+}
+
+function loadLocalRiskAssessmentsCache(): RiskAssessmentRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_RISK_ASSESSMENTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: RiskAssessmentRecord[] = [];
+    for (const item of parsed) {
+      const clean = sanitizeRiskAssessmentRecord(
+        String((item as { id?: unknown })?.id || ''),
+        item
+      );
+      if (clean) out.push(clean);
+    }
+    return sortRiskAssessmentsDesc(out);
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalRiskAssessmentsCache(items: RiskAssessmentRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      LOCAL_RISK_ASSESSMENTS_KEY,
+      JSON.stringify(sortRiskAssessmentsDesc(items).slice(0, 120))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface RiskAssessmentsLoadResult {
+  records: RiskAssessmentRecord[];
+  permissionDenied: boolean;
+}
+
+/**
+ * Lazy-loads saved HSE risk assessments (`risk_assessments`, max 100 docs)
+ * with a 60-second TTL cache. NEVER called on app startup or on other tabs.
+ */
+export async function loadRiskAssessmentsFromFirestore(options?: {
+  forceRefresh?: boolean;
+}): Promise<RiskAssessmentsLoadResult> {
+  const cacheKey = `${RISK_ASSESSMENTS_COLLECTION}:all`;
+  return runCachedCollectionRead<RiskAssessmentsLoadResult>(
+    cacheKey,
+    async () => {
+      const localFallback = loadLocalRiskAssessmentsCache();
+      try {
+        const snap = await getDocs(
+          query(collection(firestoreDb, RISK_ASSESSMENTS_COLLECTION), limit(100))
+        );
+        const remoteMap = new Map<string, RiskAssessmentRecord>();
+        for (const d of snap.docs) {
+          const clean = sanitizeRiskAssessmentRecord(d.id, d.data());
+          if (clean) remoteMap.set(clean.id, clean);
+        }
+        const sorted = sortRiskAssessmentsDesc(Array.from(remoteMap.values()));
+        saveLocalRiskAssessmentsCache(sorted);
+        return { records: sorted, permissionDenied: false };
+      } catch (err) {
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+        }
+        if (isPermissionDeniedError(err)) {
+          logFirestoreError(err, OperationType.LIST, RISK_ASSESSMENTS_COLLECTION);
+          return { records: localFallback, permissionDenied: true };
+        }
+        return { records: localFallback, permissionDenied: false };
+      }
+    },
+    Boolean(options?.forceRefresh)
+  );
+}
+
+/**
+ * Saves or updates a single HSE risk assessment document in `risk_assessments/{id}`.
+ * Also updates the local cache and invalidates the 60s read cache immediately.
+ */
+export async function saveRiskAssessmentToFirestore(
+  record: RiskAssessmentRecord
+): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
+  const cleanRecord = sanitizeRiskAssessmentRecord(record.id, record);
+  if (!cleanRecord) {
+    return { ok: false, mode: activeStorageMode, error: 'invalid-record' };
+  }
+
+  const localExisting = loadLocalRiskAssessmentsCache().filter(
+    (item) => item.id !== cleanRecord.id
+  );
+  saveLocalRiskAssessmentsCache([cleanRecord, ...localExisting]);
+  invalidateCollectionReadCache(RISK_ASSESSMENTS_COLLECTION);
+
+  try {
+    await setDoc(
+      doc(firestoreDb, RISK_ASSESSMENTS_COLLECTION, cleanRecord.id),
+      stripUndefinedDeep(cleanRecord)
+    );
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    if (isPermissionDeniedError(err)) {
+      logFirestoreError(
+        err,
+        OperationType.WRITE,
+        `${RISK_ASSESSMENTS_COLLECTION}/${cleanRecord.id}`
+      );
+      return {
+        ok: false,
+        mode: activeStorageMode,
+        permissionDenied: true,
+        error: 'permission-denied',
+      };
+    }
+    return handleWriteError(err);
+  }
+}
+
 
 
 

@@ -478,6 +478,11 @@ const IncidentInvestigationView = lazy(() =>
     default: m.IncidentInvestigationView,
   }))
 );
+const RiskAssessmentView = lazy(() =>
+  import('./views/RiskAssessmentView').then((m) => ({
+    default: m.RiskAssessmentView,
+  }))
+);
 const InspectionsView = lazy(() =>
   import('./views/InspectionsView').then((m) => ({
     default: m.InspectionsView,
@@ -2398,6 +2403,10 @@ export default function App() {
           badge: pendingInvestigationsForManager,
         },
         {
+          id: 'risk_assessment',
+          label: 'تقييم المخاطر (HSE)',
+        },
+        {
           id: 'reports',
           label: 'البلاغات الميدانية',
         },
@@ -2460,6 +2469,10 @@ export default function App() {
         {
           id: 'incident_investigation',
           label: 'تقرير التحقيق في الحادث',
+        },
+        {
+          id: 'risk_assessment',
+          label: 'تقييم المخاطر (HSE)',
         },
         {
           id: 'shift_attendance',
@@ -2535,6 +2548,10 @@ export default function App() {
         badge: officerOpenTasksCount,
       },
       { id: 'inspections', label: t(state.lang, 'navInspections') },
+      {
+        id: 'risk_assessment',
+        label: 'تقييم المخاطر (HSE)',
+      },
       {
         id: 'reports',
         label: state.lang === 'ar' ? 'البلاغات الميدانية' : 'Field Reports',
@@ -11648,6 +11665,20 @@ export default function App() {
                     onPreviewPhoto={(src) => setLightboxPhoto(src)}
                   />
                 )}
+
+              {effectiveRoute === 'risk_assessment' && (
+                <RiskAssessmentView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  users={isIsolatedEmployee ? [activeUser] : operationalUsers}
+                  floors={state.floors}
+                  departmentOptions={
+                    dropdownOptionsConfig.responsibleDepartments
+                  }
+                  onDispatchTask={handleCreateTask}
+                  onToast={(msg, variant) => pushToast(msg, variant)}
+                />
+              )}
 
               {effectiveRoute === 'inspections' && (
                 <InspectionsView

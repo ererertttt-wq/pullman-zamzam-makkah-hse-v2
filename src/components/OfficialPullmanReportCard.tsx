@@ -1,5 +1,6 @@
 import { AlertCircle, Check } from 'lucide-react';
 import { StructuredNotesKeyValueCard } from './DailyOperationalDigestCards';
+import { getDeliveryChannelLabel } from './DeliveryChannelField';
 import {
   getSeverityLabel,
   getStatusLabel,
@@ -507,6 +508,15 @@ export function buildFieldReportOfficialCard(
         labelEn: 'Reporting Officer & ID',
         value: officerDisplay,
       },
+      ...(report.deliveryChannel
+        ? [
+            {
+              labelAr: 'قناة إرسال الملاحظات',
+              labelEn: 'Dispatch Channel',
+              value: getDeliveryChannelLabel(report.deliveryChannel, 'badge'),
+            },
+          ]
+        : []),
       {
         labelAr: isRoutineDirectApproved
           ? 'اعتماد المشرف المباشر (الاسم والرقم)'
