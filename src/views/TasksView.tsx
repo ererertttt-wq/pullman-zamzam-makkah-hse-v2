@@ -77,9 +77,10 @@ import {
 } from '../utils/hotelLocationConfig';
 import {
   buildRoomMapSummaryNote,
+  formatRoomCheckAuditDetails,
   getRoomNumbersForFloor,
   getRoomOrFacilityDisplayLabel,
-  isRoomEntryCompleted,
+  getVerifiedFloorRoomEntry,
   isRoomEntryIssue,
 } from '../utils/roomMapConfig';
 import {
@@ -105,6 +106,7 @@ import {
 } from '../utils/autoTaskDistributor';
 import {
   detectActiveShift,
+  formatMakkahTimestamp,
   getMakkahTodayDateStr,
   getOperationalDateForShift,
   getOperationalShiftDate,
@@ -839,10 +841,17 @@ export function TasksView({
   const [liveTaskFloorDoc, setLiveTaskFloorDoc] =
     useState<FloorRoomMapDoc | null>(null);
   const [showCompletedTaskRooms, setShowCompletedTaskRooms] = useState(false);
+  const [inspectedTaskAuditRoom, setInspectedTaskAuditRoom] = useState<
+    string | null
+  >(null);
+  const [confirmRoomTaskSubmitOpen, setConfirmRoomTaskSubmitOpen] =
+    useState(false);
 
   useEffect(() => {
     setTaskRoomQuery('');
     setShowCompletedTaskRooms(false);
+    setInspectedTaskAuditRoom(null);
+    setConfirmRoomTaskSubmitOpen(false);
     setLiveTaskFloorDoc(null);
     const meta = completingTask?.roomMapCheckTask;
     if (!meta) {
@@ -887,8 +896,8 @@ export function TasksView({
           const next = { ...prev };
           for (const rm of keys) {
             if (meta.completedResults?.[rm]) continue;
-            const saved = floorDoc.rooms?.[rm];
-            if (isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved)) {
+            const saved = getVerifiedFloorRoomEntry(meta.floor, rm, floorDoc);
+            if (saved && !isRoomEntryIssue(saved)) {
               delete next[rm];
               changed = true;
             }
@@ -896,13 +905,13 @@ export function TasksView({
           return changed ? next : prev;
         });
       } else {
-        // Pre-assigned rooms: pre-fill live statuses for rooms already completed
+        // Pre-assigned rooms: pre-fill live statuses for rooms already verified
         setRoomCheckDraft((prev) => {
           const next = { ...prev };
           let changed = false;
           for (const rm of meta.roomNumbers) {
             if (next[rm]?.map && next[rm]?.phone) continue;
-            const saved = floorDoc.rooms?.[rm];
+            const saved = getVerifiedFloorRoomEntry(meta.floor, rm, floorDoc);
             if (saved) {
               next[rm] = {
                 map: next[rm]?.map || saved.map,
@@ -1504,6 +1513,132 @@ export function TasksView({
     onToast?.(praise, 'success');
   };
 
+  const validateRoomMapTaskReady = (): {
+    ready: boolean;
+    error?: string;
+    orderedChecked?: string[];
+    finalizedResults?: Record<
+      string,
+      { map: EscapeMapStatus; phone: RoomPhoneStatus }
+    >;
+  } => {
+    const roomMeta = completingTask?.roomMapCheckTask;
+    if (!roomMeta) return { ready: true };
+    const isP12Task = roomMeta.floor.trim().toUpperCase() === 'P12';
+    const validFloorRooms = getRoomNumbersForFloor(roomMeta.floor);
+
+    if (roomMeta.roomNumbers.length === 0) {
+      const selectedKeys = validFloorRooms.filter((rm) =>
+        Boolean(roomCheckDraft[rm])
+      );
+      if (selectedKeys.length === 0) {
+        return {
+          ready: false,
+          error:
+            lang === 'ar'
+              ? isP12Task
+                ? `يرجى اختيار نقطة خريطة واحدة على الأقل قمت بفحصها في الطابق ${roomMeta.floor}.`
+                : `يرجى اختيار غرفة أو موقع واحد على الأقل قمت بفحصه في الطابق ${roomMeta.floor}.`
+              : isP12Task
+                ? `Please select at least one checked map point on Floor ${roomMeta.floor}.`
+                : `Please select at least one checked room on Floor ${roomMeta.floor}.`,
+        };
+      }
+      const finalizedResults: Record<
+        string,
+        { map: EscapeMapStatus; phone: RoomPhoneStatus }
+      > = {};
+      const incomplete: string[] = [];
+      for (const rm of selectedKeys) {
+        const st = roomCheckDraft[rm];
+        if (
+          (st?.map === 'OK' || st?.map === 'X') &&
+          (st?.phone === 'OK' || st?.phone === 'X')
+        ) {
+          finalizedResults[rm] = { map: st.map, phone: st.phone };
+        } else {
+          incomplete.push(rm);
+        }
+      }
+      if (incomplete.length > 0) {
+        return {
+          ready: false,
+          error:
+            lang === 'ar'
+              ? `يرجى تحديد حالة (OK أو X) لكل من الخريطة والهاتف لجميع المواقع المحددة (متبقي ${incomplete.length}).`
+              : `Please explicitly choose OK or X for both Escape Map and Phone (${incomplete.length} incomplete).`,
+        };
+      }
+      return { ready: true, orderedChecked: selectedKeys, finalizedResults };
+    }
+
+    const finalizedResults: Record<
+      string,
+      { map: EscapeMapStatus; phone: RoomPhoneStatus }
+    > = {};
+    const missingRooms: string[] = [];
+    for (const rm of roomMeta.roomNumbers) {
+      const st = roomCheckDraft[rm];
+      if (
+        (st?.map === 'OK' || st?.map === 'X') &&
+        (st?.phone === 'OK' || st?.phone === 'X')
+      ) {
+        finalizedResults[rm] = { map: st.map, phone: st.phone };
+      } else {
+        missingRooms.push(rm);
+      }
+    }
+    if (missingRooms.length > 0) {
+      return {
+        ready: false,
+        error:
+          lang === 'ar'
+            ? `يرجى تحديد حالة الخريطة والهاتف (OK أو X) لجميع ${isP12Task ? 'النقاط' : 'الغرف'} المسندة (متبقي ${missingRooms.length}).`
+            : `Please explicitly choose OK or X for both Escape Map and Phone for all assigned items (${missingRooms.length} remaining).`,
+      };
+    }
+    return {
+      ready: true,
+      orderedChecked: roomMeta.roomNumbers,
+      finalizedResults,
+    };
+  };
+
+  const commitRoomMapTaskCompletion = () => {
+    if (!completingTask?.roomMapCheckTask) return;
+    const roomMeta = completingTask.roomMapCheckTask;
+    const validation = validateRoomMapTaskReady();
+    if (!validation.ready || !validation.finalizedResults || !validation.orderedChecked) {
+      setConfirmRoomTaskSubmitOpen(false);
+      if (validation.error) setModalError(validation.error);
+      return;
+    }
+    const summaryNote = buildRoomMapSummaryNote(
+      roomMeta.floor,
+      validation.orderedChecked,
+      validation.finalizedResults
+    );
+    const extraNote = normalizeInput(completionNotes);
+    const combinedNotes = extraNote
+      ? `${summaryNote}\nملاحظة إضافية: ${extraNote}`
+      : summaryNote;
+
+    const completedTarget = completingTask;
+    setConfirmRoomTaskSubmitOpen(false);
+    void onCompleteTask(
+      completedTarget.id,
+      combinedNotes,
+      [],
+      validation.finalizedResults
+    );
+    setCompletingTask(null);
+    setCompletionNotes('');
+    setRoomCheckDraft({});
+    setTaskRoomQuery('');
+    setInspectedTaskAuditRoom(null);
+    triggerMotivationalAppreciation(completedTarget);
+  };
+
   const executeCompleteSubmit = () => {
     if (
       typeof document !== 'undefined' &&
@@ -1516,113 +1651,12 @@ export function TasksView({
     const roomMeta = completingTask.roomMapCheckTask;
 
     if (roomMeta) {
-      const isP12Task = roomMeta.floor.trim().toUpperCase() === 'P12';
-      if (roomMeta.roomNumbers.length === 0) {
-        const validFloorRooms = getRoomNumbersForFloor(roomMeta.floor);
-        const validSet = new Set(validFloorRooms);
-        const finalizedResults: Record<
-          string,
-          { map: EscapeMapStatus; phone: RoomPhoneStatus }
-        > = {};
-
-        for (const rm of validFloorRooms) {
-          const st = roomCheckDraft[rm];
-          if (st?.map && st?.phone) {
-            finalizedResults[rm] = { map: st.map, phone: st.phone };
-          }
-        }
-
-        if (Object.keys(finalizedResults).length === 0 && taskRoomQuery.trim()) {
-          const liveRoomsMap = liveTaskFloorDoc?.rooms || {};
-          const typedTokens = taskRoomQuery
-            .split(/[\s,،]+/)
-            .map((s) => s.trim())
-            .filter((tok) => {
-              if (!validSet.has(tok)) return false;
-              if (roomMeta.completedResults?.[tok]) return true;
-              const saved = liveRoomsMap[tok];
-              return !(isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved));
-            });
-          for (const rm of typedTokens) {
-            finalizedResults[rm] = { map: 'OK', phone: 'OK' };
-          }
-        }
-
-        const orderedChecked = validFloorRooms.filter((rm) =>
-          Boolean(finalizedResults[rm])
-        );
-        if (orderedChecked.length === 0) {
-          setModalError(
-            lang === 'ar'
-              ? isP12Task
-                ? `يرجى اختيار نقطة خريطة واحدة على الأقل قمت بفحصها في الطابق ${roomMeta.floor}.`
-                : `يرجى اختيار أو إدخال غرفة واحدة على الأقل قمت بفحصها في الطابق ${roomMeta.floor}.`
-              : isP12Task
-                ? `Please select at least one checked map point on Floor ${roomMeta.floor}.`
-                : `Please select or enter at least one checked room on Floor ${roomMeta.floor}.`
-          );
-          return;
-        }
-
-        const summaryNote = buildRoomMapSummaryNote(
-          roomMeta.floor,
-          orderedChecked,
-          finalizedResults
-        );
-        const extraNote = normalizeInput(completionNotes);
-        const combinedNotes = extraNote
-          ? `${summaryNote}\nملاحظة إضافية: ${extraNote}`
-          : summaryNote;
-
-        const completedTarget = completingTask;
-        void onCompleteTask(completedTarget.id, combinedNotes, [], finalizedResults);
-        setCompletingTask(null);
-        setCompletionNotes('');
-        setRoomCheckDraft({});
-        setTaskRoomQuery('');
-        triggerMotivationalAppreciation(completedTarget);
+      const validation = validateRoomMapTaskReady();
+      if (!validation.ready) {
+        if (validation.error) setModalError(validation.error);
         return;
       }
-
-      const finalizedResults: Record<
-        string,
-        { map: EscapeMapStatus; phone: RoomPhoneStatus }
-      > = {};
-      const missingRooms: string[] = [];
-      for (const rm of roomMeta.roomNumbers) {
-        const st = roomCheckDraft[rm];
-        if (!st?.map || !st?.phone) {
-          missingRooms.push(rm);
-        } else {
-          finalizedResults[rm] = { map: st.map, phone: st.phone };
-        }
-      }
-      if (missingRooms.length > 0) {
-        setModalError(
-          lang === 'ar'
-            ? `يرجى تحديد حالة الخريطة والهاتف لجميع ${isP12Task ? 'النقاط' : 'الغرف'} المسندة (متبقي ${missingRooms.length} ${isP12Task ? 'نقطة' : 'غرفة'}، أو اضغط «تحديد الكل OK»).`
-            : `Please set Escape Map and Phone status for all assigned ${isP12Task ? 'points' : 'rooms'} (${missingRooms.length} remaining, or tap "Mark All OK").`
-        );
-        return;
-      }
-
-      const summaryNote = buildRoomMapSummaryNote(
-        roomMeta.floor,
-        roomMeta.roomNumbers,
-        finalizedResults
-      );
-      const extraNote = normalizeInput(completionNotes);
-      const combinedNotes = extraNote
-        ? `${summaryNote}\nملاحظة إضافية: ${extraNote}`
-        : summaryNote;
-
-      const completedTarget = completingTask;
-      void onCompleteTask(completedTarget.id, combinedNotes, [], finalizedResults);
-      setCompletingTask(null);
-      setCompletionNotes('');
-      setRoomCheckDraft({});
-      setTaskRoomQuery('');
-      triggerMotivationalAppreciation(completedTarget);
+      setConfirmRoomTaskSubmitOpen(true);
       return;
     }
 
@@ -4149,16 +4183,39 @@ export function TasksView({
                   const isFloorOnlyMode = meta.roomNumbers.length === 0;
                   const validFloorRooms = getRoomNumbersForFloor(meta.floor);
                   const validRoomsSet = new Set(validFloorRooms);
-                  const liveRoomsMap = liveTaskFloorDoc?.rooms || {};
                   const completedOkTaskRoomsSet = new Set<string>(
                     validFloorRooms.filter((rm) => {
                       if (meta.completedResults?.[rm]) return false;
-                      const saved = liveRoomsMap[rm];
-                      return (
-                        isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved)
+                      const saved = getVerifiedFloorRoomEntry(
+                        meta.floor,
+                        rm,
+                        liveTaskFloorDoc
                       );
+                      return Boolean(saved) && !isRoomEntryIssue(saved);
                     })
                   );
+                  const inspectedTaskAuditInfo = inspectedTaskAuditRoom
+                    ? (() => {
+                        const verified = getVerifiedFloorRoomEntry(
+                          meta.floor,
+                          inspectedTaskAuditRoom,
+                          liveTaskFloorDoc
+                        );
+                        if (!verified) return null;
+                        return {
+                          roomKey: inspectedTaskAuditRoom,
+                          label: getRoomOrFacilityDisplayLabel(
+                            meta.floor,
+                            inspectedTaskAuditRoom
+                          ),
+                          details: formatRoomCheckAuditDetails(
+                            verified,
+                            liveTaskFloorDoc,
+                            (iso) => (iso ? formatMakkahTimestamp(iso, true) : '')
+                          ),
+                        };
+                      })()
+                    : null;
                   const remainingFloorRoomsCount =
                     validFloorRooms.length - completedOkTaskRoomsSet.size;
                   const queryClean = taskRoomQuery.trim().toLowerCase();
@@ -4202,7 +4259,7 @@ export function TasksView({
                         const next = { ...prev };
                         for (const rm of matched) {
                           if (!next[rm]) {
-                            next[rm] = { map: 'OK', phone: 'OK' };
+                            next[rm] = {};
                           }
                         }
                         return next;
@@ -4320,6 +4377,40 @@ export function TasksView({
                               </button>
                             </div>
 
+                            {inspectedTaskAuditInfo && (
+                              <div className="p-2.5 rounded-xl border border-emerald-300 bg-emerald-50 text-[11px] space-y-1 text-emerald-950">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-extrabold">
+                                    {lang === 'ar'
+                                      ? `✓ تفاصيل الفحص — الطابق ${meta.floor} · ${inspectedTaskAuditInfo.label}`
+                                      : `✓ Check Audit — Floor ${meta.floor} · ${inspectedTaskAuditInfo.label}`}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setInspectedTaskAuditRoom(null)
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 font-bold cursor-pointer"
+                                  >
+                                    {lang === 'ar' ? 'إغلاق' : 'Close'}
+                                  </button>
+                                </div>
+                                <p className="font-semibold">
+                                  <span className="font-extrabold">
+                                    {lang === 'ar' ? 'الفاحص: ' : 'By: '}
+                                  </span>
+                                  {inspectedTaskAuditInfo.details.inspectorName}
+                                  {inspectedTaskAuditInfo.details.inspectorBadgeId
+                                    ? ` (#${inspectedTaskAuditInfo.details.inspectorBadgeId})`
+                                    : ''}
+                                  {' · '}
+                                  <span className="font-mono-tabular">
+                                    {inspectedTaskAuditInfo.details.checkedAtRiyadh}
+                                  </span>
+                                </p>
+                              </div>
+                            )}
+
                             {filteredPickerRooms.length === 0 ? (
                               <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-center text-xs font-extrabold text-emerald-900">
                                 {remainingFloorRoomsCount === 0 && !queryClean
@@ -4336,7 +4427,8 @@ export function TasksView({
                                   const isPicked = Boolean(roomCheckDraft[rm]);
                                   const isDoneOk =
                                     completedOkTaskRoomsSet.has(rm);
-                                  const savedMeta = liveRoomsMap[rm];
+                                  const isInspected =
+                                    inspectedTaskAuditRoom === rm;
                                   const itemLabel = getRoomOrFacilityDisplayLabel(
                                     meta.floor,
                                     rm
@@ -4345,16 +4437,20 @@ export function TasksView({
                                     <button
                                       key={rm}
                                       type="button"
-                                      disabled={isDoneOk}
                                       title={
                                         isDoneOk
                                           ? lang === 'ar'
-                                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
-                                            : 'Already checked'
+                                            ? 'منجز مسبقاً — اضغط لعرض اسم الفاحص والوقت'
+                                            : 'Already checked — tap to view inspector & timestamp'
                                           : undefined
                                       }
                                       onClick={() => {
-                                        if (isDoneOk) return;
+                                        if (isDoneOk) {
+                                          setInspectedTaskAuditRoom((prev) =>
+                                            prev === rm ? null : rm
+                                          );
+                                          return;
+                                        }
                                         setRoomCheckDraft((prev) => {
                                           if (prev[rm]) {
                                             const next = { ...prev };
@@ -4363,17 +4459,19 @@ export function TasksView({
                                           }
                                           return {
                                             ...prev,
-                                            [rm]: { map: 'OK', phone: 'OK' },
+                                            [rm]: {},
                                           };
                                         });
                                         setModalError(null);
                                       }}
-                                      className={`py-1.5 px-1.5 rounded-lg text-xs font-mono-tabular font-extrabold border transition touch-manipulation truncate ${
+                                      className={`py-1.5 px-1.5 rounded-lg text-xs font-mono-tabular font-extrabold border transition touch-manipulation truncate cursor-pointer ${
                                         isDoneOk
-                                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-75 cursor-not-allowed'
+                                          ? isInspected
+                                            ? 'bg-emerald-700 text-white border-emerald-700'
+                                            : 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200'
                                           : isPicked
-                                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
-                                            : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B] cursor-pointer'
+                                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                                            : 'bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B]'
                                       }`}
                                     >
                                       {isDoneOk ? `✓ ${itemLabel}` : itemLabel}
@@ -4400,26 +4498,6 @@ export function TasksView({
                                 .join('، ')}
                             </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const allOk: Record<
-                                string,
-                                { map: EscapeMapStatus; phone: RoomPhoneStatus }
-                              > = {};
-                              for (const rm of meta.roomNumbers) {
-                                allOk[rm] = { map: 'OK', phone: 'OK' };
-                              }
-                              setRoomCheckDraft(allOk);
-                              setModalError(null);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-xs font-extrabold cursor-pointer touch-manipulation shrink-0"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>
-                              {lang === 'ar' ? 'تحديد الكل OK' : 'Mark All OK'}
-                            </span>
-                          </button>
                         </div>
                       )}
 
@@ -4447,11 +4525,23 @@ export function TasksView({
                           </div>
                           {activeRoomRows.map((rm) => {
                             const entry = roomCheckDraft[rm] || {};
-                            const savedLive = liveRoomsMap[rm];
+                            const savedLive = getVerifiedFloorRoomEntry(
+                              meta.floor,
+                              rm,
+                              liveTaskFloorDoc
+                            );
                             const alreadyDoneLive =
                               !isFloorOnlyMode &&
-                              isRoomEntryCompleted(savedLive) &&
+                              Boolean(savedLive) &&
                               !isRoomEntryIssue(savedLive);
+                            const liveAudit = savedLive
+                              ? formatRoomCheckAuditDetails(
+                                  savedLive,
+                                  liveTaskFloorDoc,
+                                  (iso) =>
+                                    iso ? formatMakkahTimestamp(iso, true) : ''
+                                )
+                              : null;
                             const displayLabel = getRoomOrFacilityDisplayLabel(
                               meta.floor,
                               rm
@@ -4471,11 +4561,11 @@ export function TasksView({
                                   <span className="font-mono-tabular font-extrabold text-xs text-[#1B241D]">
                                     {displayLabel}
                                   </span>
-                                  {alreadyDoneLive && (
+                                  {alreadyDoneLive && liveAudit && (
                                     <span className="block text-[10px] font-bold text-emerald-700 truncate">
                                       {lang === 'ar'
-                                        ? `✓ منجز مسبقاً${savedLive?.approvedByName || savedLive?.checkedByName ? ` (${(savedLive.approvedByName || savedLive.checkedByName || '').split('|')[0].trim()})` : ''}`
-                                        : '✓ Already checked'}
+                                        ? `✓ ${liveAudit.inspectorName}${liveAudit.inspectorBadgeId ? ` (#${liveAudit.inspectorBadgeId})` : ''} · ${liveAudit.checkedAtRiyadh}`
+                                        : `✓ ${liveAudit.inspectorName}${liveAudit.inspectorBadgeId ? ` (#${liveAudit.inspectorBadgeId})` : ''} · ${liveAudit.checkedAtRiyadh}`}
                                     </span>
                                   )}
                                 </div>
@@ -4499,8 +4589,8 @@ export function TasksView({
                                           setRoomCheckDraft((prev) => ({
                                             ...prev,
                                             [rm]: {
+                                              ...prev[rm],
                                               map: opt.id,
-                                              phone: prev[rm]?.phone || 'OK',
                                             },
                                           }));
                                           setModalError(null);
@@ -4541,7 +4631,7 @@ export function TasksView({
                                           setRoomCheckDraft((prev) => ({
                                             ...prev,
                                             [rm]: {
-                                              map: prev[rm]?.map || 'OK',
+                                              ...prev[rm],
                                               phone: opt.id,
                                             },
                                           }));
@@ -4676,8 +4766,12 @@ export function TasksView({
               </button>
               <button
                 type="button"
+                disabled={
+                  Boolean(completingTask.roomMapCheckTask) &&
+                  !validateRoomMapTaskReady().ready
+                }
                 onClick={executeCompleteSubmit}
-                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer touch-manipulation"
+                className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 className="w-4 h-4" />
                 <span>
@@ -4687,6 +4781,41 @@ export function TasksView({
                 </span>
               </button>
             </div>
+
+            {confirmRoomTaskSubmitOpen && completingTask.roomMapCheckTask && (
+              <div className="fixed inset-0 z-60 bg-slate-950/60 flex items-center justify-center p-4">
+                <div className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl w-full max-w-sm p-5 space-y-4">
+                  <div className="space-y-1.5">
+                    <h4 className="text-sm font-extrabold text-[#1B241D]">
+                      {lang === 'ar'
+                        ? 'تأكيد تسجيل الفحص الميداني'
+                        : 'Confirm Field Check'}
+                    </h4>
+                    <p className="text-xs font-semibold text-[#3B443B] leading-relaxed">
+                      {lang === 'ar'
+                        ? 'هل تم فحص الموقع فعلياً؟ سيُسجّل الفحص باسمك والوقت الحالي.'
+                        : 'Was this location physically inspected? This check will be logged under your name and current time.'}
+                    </p>
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRoomTaskSubmitOpen(false)}
+                      className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={commitRoomMapTaskCompletion}
+                      className="px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'تأكيد' : 'Confirm'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </form>
         </div>
       )}

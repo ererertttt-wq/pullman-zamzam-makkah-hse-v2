@@ -8,16 +8,21 @@ import type {
   RoomPhoneStatus,
   UserAccount,
 } from '../types';
-import { detectActiveShift, getMakkahTodayDateStr } from '../utils/makkahTime';
+import {
+  detectActiveShift,
+  formatMakkahTimestamp,
+  getMakkahTodayDateStr,
+} from '../utils/makkahTime';
 import {
   buildFloorRoomMapTaskCopy,
   ESCAPE_MAP_FLOOR_SPEC_BY_ID,
   ESCAPE_MAP_FLOOR_SPECS,
+  formatRoomCheckAuditDetails,
   getRoomNumbersForFloor,
   getRoomOrFacilityDisplayLabel,
+  getVerifiedFloorRoomEntry,
   isDepartmentAreaKey,
   isNonGuestFloorId,
-  isRoomEntryCompleted,
   isRoomEntryIssue,
 } from '../utils/roomMapConfig';
 import type { TaskUpsertPayload } from '../views/TasksView';
@@ -59,11 +64,11 @@ export function QuickVacantRoomCheckModal({
   const [selectedFloor, setSelectedFloor] = useState<string>('01');
   const [roomQuery, setRoomQuery] = useState('');
   const [defaultMapStatus, setDefaultMapStatus] =
-    useState<EscapeMapStatus>('OK');
+    useState<EscapeMapStatus | null>(null);
   const [defaultPhoneStatus, setDefaultPhoneStatus] =
-    useState<RoomPhoneStatus>('OK');
+    useState<RoomPhoneStatus | null>(null);
   const [selectedRooms, setSelectedRooms] = useState<
-    Record<string, { map: EscapeMapStatus; phone: RoomPhoneStatus }>
+    Record<string, { map?: EscapeMapStatus; phone?: RoomPhoneStatus }>
   >({});
   const [note, setNote] = useState<string>(QUICK_VACANT_NOTE_CHIP);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -73,6 +78,8 @@ export function QuickVacantRoomCheckModal({
     null
   );
   const [showCompletedRooms, setShowCompletedRooms] = useState(false);
+  const [inspectedRoomKey, setInspectedRoomKey] = useState<string | null>(null);
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
 
   const activeSpec = ESCAPE_MAP_FLOOR_SPEC_BY_ID[selectedFloor];
   const isP12 = selectedFloor === 'P12';
@@ -83,6 +90,7 @@ export function QuickVacantRoomCheckModal({
   // Live single-document Firestore listener for the currently selected floor
   useEffect(() => {
     setLiveFloorDoc(null);
+    setInspectedRoomKey(null);
     const unsubscribe = subscribeFloorRoomMapCheck(selectedFloor, (docVal) => {
       setLiveFloorDoc(docVal);
     });
@@ -99,18 +107,34 @@ export function QuickVacantRoomCheckModal({
   const validRoomsSet = useMemo(() => new Set(validRooms), [validRooms]);
 
   const completedOkRoomsSet = useMemo(() => {
-    const roomsMap = liveFloorDoc?.rooms || {};
     const set = new Set<string>();
     for (const rm of validRooms) {
-      const entry = roomsMap[rm];
-      if (isRoomEntryCompleted(entry) && !isRoomEntryIssue(entry)) {
+      const entry = getVerifiedFloorRoomEntry(selectedFloor, rm, liveFloorDoc);
+      if (entry && !isRoomEntryIssue(entry)) {
         set.add(rm);
       }
     }
     return set;
-  }, [liveFloorDoc, validRooms]);
+  }, [liveFloorDoc, validRooms, selectedFloor]);
 
   const remainingCount = validRooms.length - completedOkRoomsSet.size;
+
+  const inspectedAuditInfo = useMemo(() => {
+    if (!inspectedRoomKey) return null;
+    const verified = getVerifiedFloorRoomEntry(
+      selectedFloor,
+      inspectedRoomKey,
+      liveFloorDoc
+    );
+    if (!verified) return null;
+    return {
+      roomKey: inspectedRoomKey,
+      label: getRoomOrFacilityDisplayLabel(selectedFloor, inspectedRoomKey),
+      details: formatRoomCheckAuditDetails(verified, liveFloorDoc, (iso) =>
+        iso ? formatMakkahTimestamp(iso, true) : ''
+      ),
+    };
+  }, [inspectedRoomKey, selectedFloor, liveFloorDoc]);
 
   // Automatically prune rooms that another supervisor just completed & approved in real time
   useEffect(() => {
@@ -185,8 +209,12 @@ export function QuickVacantRoomCheckModal({
   const handleFloorChange = (nextFloor: string) => {
     setSelectedFloor(nextFloor);
     setSelectedRooms({});
+    setDefaultMapStatus(null);
+    setDefaultPhoneStatus(null);
     setRoomQuery('');
     setShowCompletedRooms(false);
+    setInspectedRoomKey(null);
+    setConfirmSaveOpen(false);
     setErrorMsg(null);
     const nextIsNonGuest = isNonGuestFloorId(nextFloor);
     setNote((prev) => {
@@ -203,7 +231,10 @@ export function QuickVacantRoomCheckModal({
   };
 
   const toggleRoom = (roomNo: string) => {
-    if (completedOkRoomsSet.has(roomNo)) return;
+    if (completedOkRoomsSet.has(roomNo)) {
+      setInspectedRoomKey((prev) => (prev === roomNo ? null : roomNo));
+      return;
+    }
     setSelectedRooms((prev) => {
       if (prev[roomNo]) {
         const next = { ...prev };
@@ -212,23 +243,28 @@ export function QuickVacantRoomCheckModal({
       }
       return {
         ...prev,
-        [roomNo]: { map: defaultMapStatus, phone: defaultPhoneStatus },
+        [roomNo]: {
+          map: defaultMapStatus ?? undefined,
+          phone: defaultPhoneStatus ?? undefined,
+        },
       };
     });
+    setConfirmSaveOpen(false);
     setErrorMsg(null);
   };
 
+  // Strict exact-token resolver ONLY (never loose substring matching)
   const resolveTokenToKey = (tok: string): string | null => {
-    if (validRoomsSet.has(tok)) return tok;
-    const lower = tok.toLowerCase();
-    const byLabel = validRooms.find(
-      (rm) => getRoomOrFacilityDisplayLabel(selectedFloor, rm).toLowerCase() === lower
+    const cleanTok = tok.trim();
+    if (!cleanTok) return null;
+    if (validRoomsSet.has(cleanTok)) return cleanTok;
+    const lower = cleanTok.toLowerCase();
+    const byExactLabel = validRooms.find(
+      (rm) =>
+        getRoomOrFacilityDisplayLabel(selectedFloor, rm).trim().toLowerCase() ===
+        lower
     );
-    if (byLabel) return byLabel;
-    const byPartial = validRooms.find((rm) =>
-      getRoomOrFacilityDisplayLabel(selectedFloor, rm).toLowerCase().includes(lower)
-    );
-    return byPartial || null;
+    return byExactLabel || null;
   };
 
   const handleQuickAddInput = () => {
@@ -264,12 +300,16 @@ export function QuickVacantRoomCheckModal({
         const next = { ...prev };
         for (const rm of matched) {
           if (!next[rm]) {
-            next[rm] = { map: defaultMapStatus, phone: defaultPhoneStatus };
+            next[rm] = {
+              map: defaultMapStatus ?? undefined,
+              phone: defaultPhoneStatus ?? undefined,
+            };
           }
         }
         return next;
       });
       setRoomQuery('');
+      setConfirmSaveOpen(false);
       setErrorMsg(null);
     }
 
@@ -333,7 +373,19 @@ export function QuickVacantRoomCheckModal({
     });
   };
 
-  const handleSubmit = async () => {
+  const canSubmitCheck = useMemo(() => {
+    if (selectedRoomKeys.length === 0) return false;
+    return selectedRoomKeys.every((rm) => {
+      const entry = selectedRooms[rm];
+      return (
+        Boolean(entry) &&
+        (entry.map === 'OK' || entry.map === 'X') &&
+        (entry.phone === 'OK' || entry.phone === 'X')
+      );
+    });
+  }, [selectedRoomKeys, selectedRooms]);
+
+  const handleRequestConfirmSubmit = () => {
     if (submittingRef.current) return;
     if (
       typeof document !== 'undefined' &&
@@ -342,19 +394,7 @@ export function QuickVacantRoomCheckModal({
       document.activeElement.blur();
     }
 
-    // Also accept a single typed valid room number even if user didn't tap "+ إضافة" first
-    let finalUpdates = { ...selectedRooms };
-    if (Object.keys(finalUpdates).length === 0 && roomQuery.trim()) {
-      const tokens = roomQuery
-        .split(/[\s,،]+/)
-        .map((s) => s.trim())
-        .filter((tok) => validRoomsSet.has(tok) && !completedOkRoomsSet.has(tok));
-      for (const rm of tokens) {
-        finalUpdates[rm] = { map: defaultMapStatus, phone: defaultPhoneStatus };
-      }
-    }
-
-    if (Object.keys(finalUpdates).length === 0) {
+    if (selectedRoomKeys.length === 0) {
       setErrorMsg(
         lang === 'ar'
           ? isP12
@@ -371,6 +411,43 @@ export function QuickVacantRoomCheckModal({
       return;
     }
 
+    if (!canSubmitCheck) {
+      setErrorMsg(
+        lang === 'ar'
+          ? 'يرجى اختيار حالة (OK أو X) لكل من خريطة الهروب والهاتف لجميع المواقع المحددة قبل الإرسال.'
+          : 'Please explicitly choose OK or X for both Escape Map and Phone for all selected locations.'
+      );
+      return;
+    }
+
+    setErrorMsg(null);
+    setConfirmSaveOpen(true);
+  };
+
+  const handleConfirmedSubmit = async () => {
+    if (submittingRef.current || !canSubmitCheck) return;
+
+    const finalUpdates: Record<
+      string,
+      { map: EscapeMapStatus; phone: RoomPhoneStatus }
+    > = {};
+    for (const rm of selectedRoomKeys) {
+      if (!validRoomsSet.has(rm) || completedOkRoomsSet.has(rm)) continue;
+      const entry = selectedRooms[rm];
+      if (
+        (entry?.map === 'OK' || entry?.map === 'X') &&
+        (entry?.phone === 'OK' || entry?.phone === 'X')
+      ) {
+        finalUpdates[rm] = { map: entry.map, phone: entry.phone };
+      }
+    }
+
+    if (Object.keys(finalUpdates).length === 0) {
+      setConfirmSaveOpen(false);
+      return;
+    }
+
+    setConfirmSaveOpen(false);
     setErrorMsg(null);
     submittingRef.current = true;
     setSubmitting(true);
@@ -401,11 +478,11 @@ export function QuickVacantRoomCheckModal({
       ]);
 
       if (res.ok) {
-        // Reset cleanly so employee can immediately check the next vacant room
+        // Reset cleanly with BOTH statuses unselected so no accidental taps can fire next
         setSelectedRooms({});
         setRoomQuery('');
-        setDefaultMapStatus('OK');
-        setDefaultPhoneStatus('OK');
+        setDefaultMapStatus(null);
+        setDefaultPhoneStatus(null);
         setNote(isNonGuestFloor ? QUICK_CHECKED_NOTE_CHIP : QUICK_VACANT_NOTE_CHIP);
         setErrorMsg(null);
       } else if (res.error) {
@@ -705,7 +782,11 @@ export function QuickVacantRoomCheckModal({
                 const deptKey = floorDepartmentArea.key;
                 const isDeptPicked = Boolean(selectedRooms[deptKey]);
                 const isDeptDone = completedOkRoomsSet.has(deptKey);
-                const savedMeta = liveFloorDoc?.rooms?.[deptKey];
+                const savedMeta = getVerifiedFloorRoomEntry(
+                  selectedFloor,
+                  deptKey,
+                  liveFloorDoc
+                );
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl border border-[#D8DFD8] bg-[#EEF2EE]">
                     <span className="text-[11px] font-extrabold text-[#3B443B]">
@@ -715,21 +796,22 @@ export function QuickVacantRoomCheckModal({
                     </span>
                     <button
                       type="button"
-                      disabled={isDeptDone}
                       title={
-                        isDeptDone
+                        isDeptDone && savedMeta
                           ? lang === 'ar'
-                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
-                            : 'Already checked'
+                            ? 'اضغط لعرض بيانات الفاحص والوقت'
+                            : 'Tap to inspect checker & timestamp'
                           : undefined
                       }
                       onClick={() => toggleRoom(deptKey)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition touch-manipulation ${
+                      className={`px-3 py-1.5 rounded-lg text-xs font-extrabold border transition touch-manipulation cursor-pointer ${
                         isDeptDone
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-80 cursor-not-allowed'
+                          ? inspectedRoomKey === deptKey
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200'
                           : isDeptPicked
-                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
-                            : 'bg-white text-[#3B443B] border-[#3B443B]/40 hover:border-[#3B443B] cursor-pointer'
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#3B443B]/40 hover:border-[#3B443B]'
                       }`}
                     >
                       {isDeptDone
@@ -750,7 +832,12 @@ export function QuickVacantRoomCheckModal({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setShowCompletedRooms((prev) => !prev)}
+                  onClick={() => {
+                    setShowCompletedRooms((prev) => {
+                      if (prev) setInspectedRoomKey(null);
+                      return !prev;
+                    });
+                  }}
                   className="text-emerald-800 underline hover:text-emerald-950 font-extrabold cursor-pointer"
                 >
                   {showCompletedRooms
@@ -761,6 +848,74 @@ export function QuickVacantRoomCheckModal({
                       ? `إظهار المنجزة (${completedOkRoomsSet.size})`
                       : `Show done (${completedOkRoomsSet.size})`}
                 </button>
+              </div>
+            )}
+
+            {/* Checked Room Audit Inspector (Who checked it + Badge ID + Asia/Riyadh exact time) */}
+            {inspectedAuditInfo && (
+              <div className="p-3 rounded-xl border border-emerald-300 bg-emerald-50 text-xs space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950">
+                    {lang === 'ar'
+                      ? `✓ تفاصيل الفحص المسجّل — الطابق ${selectedFloor} · ${inspectedAuditInfo.label}`
+                      : `✓ Recorded Check — Floor ${selectedFloor} · ${inspectedAuditInfo.label}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInspectedRoomKey(null)}
+                    aria-label={lang === 'ar' ? 'إغلاق التفاصيل' : 'Close details'}
+                    className="p-0.5 rounded-md text-emerald-800 hover:bg-emerald-200/70 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px] font-semibold text-emerald-900">
+                  <p>
+                    <span className="font-extrabold">
+                      {lang === 'ar' ? 'الفاحص: ' : 'Checked by: '}
+                    </span>
+                    {inspectedAuditInfo.details.inspectorName}
+                    {inspectedAuditInfo.details.inspectorBadgeId
+                      ? ` (#${inspectedAuditInfo.details.inspectorBadgeId})`
+                      : ''}
+                  </p>
+                  <p className="font-mono-tabular">
+                    <span className="font-extrabold font-sans">
+                      {lang === 'ar' ? 'الوقت (توقيت الرياض): ' : 'Time (Asia/Riyadh): '}
+                    </span>
+                    {inspectedAuditInfo.details.checkedAtRiyadh}
+                  </p>
+                  {inspectedAuditInfo.details.approverName && (
+                    <p>
+                      <span className="font-extrabold">
+                        {lang === 'ar' ? 'الاعتماد: ' : 'Approved by: '}
+                      </span>
+                      {inspectedAuditInfo.details.approverName}
+                      {inspectedAuditInfo.details.approverBadgeId
+                        ? ` (#${inspectedAuditInfo.details.approverBadgeId})`
+                        : ''}
+                    </p>
+                  )}
+                  <p>
+                    <span className="font-extrabold">
+                      {lang === 'ar' ? 'المصدر: ' : 'Source: '}
+                    </span>
+                    {lang === 'ar'
+                      ? inspectedAuditInfo.details.sourceLabelAr
+                      : inspectedAuditInfo.details.sourceLabelEn}
+                    {inspectedAuditInfo.details.taskId
+                      ? ` (${inspectedAuditInfo.details.taskId})`
+                      : ''}
+                  </p>
+                </div>
+                {inspectedAuditInfo.details.note && (
+                  <p className="text-[11px] font-semibold text-emerald-900/90 pt-1 border-t border-emerald-200/80">
+                    <span className="font-extrabold">
+                      {lang === 'ar' ? 'ملاحظة: ' : 'Note: '}
+                    </span>
+                    {inspectedAuditInfo.details.note}
+                  </p>
+                )}
               </div>
             )}
 
@@ -785,7 +940,7 @@ export function QuickVacantRoomCheckModal({
                 {filteredRoomButtons.map((rm) => {
                   const isPicked = Boolean(selectedRooms[rm]);
                   const isDoneOk = completedOkRoomsSet.has(rm);
-                  const savedMeta = liveFloorDoc?.rooms?.[rm];
+                  const isInspected = inspectedRoomKey === rm;
                   const btnLabel = isServiceFloor
                     ? getRoomOrFacilityDisplayLabel(selectedFloor, rm)
                     : rm;
@@ -793,23 +948,24 @@ export function QuickVacantRoomCheckModal({
                     <button
                       key={rm}
                       type="button"
-                      disabled={isDoneOk}
                       title={
                         isDoneOk
                           ? lang === 'ar'
-                            ? `منجز مسبقاً${savedMeta?.approvedByName || savedMeta?.checkedByName ? ` — ${(savedMeta.approvedByName || savedMeta.checkedByName || '').split('|')[0].trim()}` : ''}`
-                            : 'Already checked'
+                            ? 'منجز مسبقاً — اضغط لعرض اسم الفاحص والوقت'
+                            : 'Already checked — tap to view inspector & timestamp'
                           : undefined
                       }
                       onClick={() => toggleRoom(rm)}
-                      className={`py-1.5 px-2 rounded-lg text-xs font-extrabold border transition touch-manipulation ${
+                      className={`py-1.5 px-2 rounded-lg text-xs font-extrabold border transition touch-manipulation cursor-pointer ${
                         isServiceFloor ? 'text-center leading-snug' : 'font-mono-tabular px-1'
                       } ${
                         isDoneOk
-                          ? 'bg-emerald-100 text-emerald-800 border-emerald-300 opacity-75 cursor-not-allowed'
+                          ? isInspected
+                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                            : 'bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-200'
                           : isPicked
-                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs cursor-pointer'
-                            : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B] cursor-pointer'
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#D8DFD8] hover:border-[#3B443B]'
                       }`}
                     >
                       {isDoneOk ? `✓ ${btnLabel}` : btnLabel}
@@ -820,12 +976,12 @@ export function QuickVacantRoomCheckModal({
             )}
           </div>
 
-          {/* 3. Fast Status Chips (Pre-selected to OK — ONLY OK and X) */}
+          {/* 3. Explicit Status Chips (Unselected by default — ONLY OK and X) */}
           <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] space-y-3">
             <p className="text-xs font-extrabold text-[#3B443B]">
               {lang === 'ar'
-                ? 'حالة الفحص السريع (مُحدد مسبقاً OK للسرعة):'
-                : 'Quick Check Status (Pre-selected OK):'}
+                ? 'حالة الفحص (يرجى اختيار OK أو X لكل من الخريطة والهاتف) *'
+                : 'Check Status (Explicitly choose OK or X for both items) *'}
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -1082,9 +1238,9 @@ export function QuickVacantRoomCheckModal({
           ) : (
             <button
               type="button"
-              disabled={submitting}
-              onClick={() => void handleSubmit()}
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer touch-manipulation disabled:opacity-60"
+              disabled={submitting || !canSubmitCheck}
+              onClick={handleRequestConfirmSubmit}
+              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black shadow-xs transition cursor-pointer touch-manipulation disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -1103,6 +1259,53 @@ export function QuickVacantRoomCheckModal({
             </button>
           )}
         </div>
+
+        {/* Quick Pre-Save Confirmation Overlay */}
+        {confirmSaveOpen && (
+          <div className="fixed inset-0 z-60 bg-slate-950/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl w-full max-w-sm p-5 space-y-4">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-extrabold text-[#1B241D]">
+                  {lang === 'ar' ? 'تأكيد تسجيل الفحص الميداني' : 'Confirm Field Check'}
+                </h4>
+                <p className="text-xs font-semibold text-[#3B443B] leading-relaxed">
+                  {lang === 'ar'
+                    ? 'هل تم فحص الموقع فعلياً؟ سيُسجّل الفحص باسمك والوقت الحالي.'
+                    : 'Was this location physically inspected? This check will be logged under your name and current time.'}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] text-[11px] font-bold text-[#3B443B] space-y-1">
+                <p>
+                  {lang === 'ar' ? `الطابق: ${selectedFloor}` : `Floor: ${selectedFloor}`}
+                </p>
+                <p className="font-mono-tabular break-words">
+                  {lang === 'ar' ? 'المواقع: ' : 'Locations: '}
+                  {selectedRoomKeys
+                    .map((rm) => getRoomOrFacilityDisplayLabel(selectedFloor, rm))
+                    .join('، ')}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setConfirmSaveOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+                >
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleConfirmedSubmit()}
+                  className="px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  {lang === 'ar' ? 'تأكيد' : 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

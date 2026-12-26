@@ -9649,8 +9649,10 @@ function sanitizeFloorRoomMapDoc(
     const entry = sanitizeRoomMapEntry(val);
     if (entry) rooms[cleanRoom] = entry;
   }
+  const cleanFloorId = String(floorId || '').trim().toUpperCase();
+  const rawFloor = normalizeInput(rec.floor).trim().toUpperCase();
   return stripUndefinedDeep({
-    floor: normalizeInput(rec.floor) || floorId,
+    floor: rawFloor || cleanFloorId,
     rooms,
     updatedAt:
       typeof rec.updatedAt === 'string' && rec.updatedAt
@@ -9752,8 +9754,12 @@ export async function loadFloorRoomMapCheckFromFirestore(
           doc(firestoreDb, ROOM_MAP_CHECKS_COLLECTION, cleanFloor)
         );
         if (!snap.exists()) {
-          const local = loadLocalRoomMapChecksCache()[cleanFloor];
-          return local || null;
+          const localAll = loadLocalRoomMapChecksCache();
+          if (localAll[cleanFloor]) {
+            delete localAll[cleanFloor];
+            saveLocalRoomMapChecksCache(localAll);
+          }
+          return null;
         }
         return sanitizeFloorRoomMapDoc(cleanFloor, snap.data());
       } catch (err) {
@@ -9791,7 +9797,10 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
 }): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
   const cleanFloor = params.floor.trim().toUpperCase();
   const entries = Object.entries(params.roomUpdates || {}).filter(
-    ([rm, val]) => Boolean(rm.trim()) && Boolean(val?.map) && Boolean(val?.phone)
+    ([rm, val]) =>
+      Boolean(rm.trim()) &&
+      (val?.map === 'OK' || val?.map === 'battery' || val?.map === 'X') &&
+      (val?.phone === 'OK' || val?.phone === 'X')
   );
   if (!cleanFloor || entries.length === 0) {
     return { ok: true, mode: activeStorageMode };
@@ -9981,6 +9990,11 @@ export function subscribeFloorRoomMapCheck(
     floorRef,
     (snap) => {
       if (!snap.exists()) {
+        const localAll = loadLocalRoomMapChecksCache();
+        if (localAll[cleanFloor]) {
+          delete localAll[cleanFloor];
+          saveLocalRoomMapChecksCache(localAll);
+        }
         onUpdate(null);
         return;
       }

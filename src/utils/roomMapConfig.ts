@@ -256,7 +256,127 @@ export function getRoomOrFacilityDisplayLabel(
 }
 
 export function isRoomEntryCompleted(entry?: RoomMapEntry | null): boolean {
-  return Boolean(entry && entry.map && entry.phone);
+  if (!entry) return false;
+  const validMap =
+    entry.map === 'OK' || entry.map === 'battery' || entry.map === 'X';
+  const validPhone = entry.phone === 'OK' || entry.phone === 'X';
+  if (!validMap || !validPhone) return false;
+  const hasExplicitSource =
+    entry.source === 'vacant_quick_check' ||
+    entry.source === 'task' ||
+    entry.source === 'supervisor';
+  const hasStructuredAudit = Boolean(
+    (typeof entry.checkedAt === 'string' && entry.checkedAt.trim()) ||
+      (typeof entry.checkedAtRiyadh === 'string' &&
+        entry.checkedAtRiyadh.trim()) ||
+      (typeof entry.checkedById === 'string' && entry.checkedById.trim()) ||
+      (typeof entry.checkedByName === 'string' && entry.checkedByName.trim())
+  );
+  return hasExplicitSource || hasStructuredAudit;
+}
+
+/**
+ * Strictly verifies that a completed room-map check exists for the EXACT floor
+ * and EXACT canonical room/point/department token inside a structured
+ * `room_map_checks/{floor}` document. Never infers from substrings or unrelated docs.
+ */
+export function getVerifiedFloorRoomEntry(
+  floor: string,
+  roomKey: string,
+  doc?: FloorRoomMapDoc | null
+): RoomMapEntry | null {
+  if (!doc || !doc.rooms || typeof doc.rooms !== 'object') return null;
+  const cleanFloor = String(floor || '').trim().toUpperCase();
+  const docFloor = String(doc.floor || '').trim().toUpperCase();
+  if (!cleanFloor || docFloor !== cleanFloor) return null;
+
+  const spec = ESCAPE_MAP_FLOOR_SPEC_BY_ID[cleanFloor];
+  if (!spec) return null;
+
+  const cleanRoom = String(roomKey || '').trim();
+  if (!cleanRoom || !spec.rooms.includes(cleanRoom)) return null;
+  if (!Object.prototype.hasOwnProperty.call(doc.rooms, cleanRoom)) return null;
+
+  const entry = doc.rooms[cleanRoom];
+  return isRoomEntryCompleted(entry) ? entry : null;
+}
+
+export interface RoomCheckAuditDetails {
+  inspectorName: string;
+  inspectorBadgeId: string;
+  approverName?: string;
+  approverBadgeId?: string;
+  checkedAtRiyadh: string;
+  sourceLabelAr: string;
+  sourceLabelEn: string;
+  map: EscapeMapStatus;
+  phone: RoomPhoneStatus;
+  taskId?: string;
+  note?: string;
+}
+
+export function formatRoomCheckAuditDetails(
+  entry: RoomMapEntry,
+  doc?: FloorRoomMapDoc | null,
+  formatRiyadhFn?: (iso?: string) => string
+): RoomCheckAuditDetails {
+  const cleanName = (raw?: string) =>
+    String(raw || '')
+      .split('|')[0]
+      .trim();
+
+  const inspectorName =
+    cleanName(entry.checkedByName) ||
+    cleanName(entry.approvedByName) ||
+    cleanName(doc?.updatedByName) ||
+    'غير مسجل';
+  const inspectorBadgeId = String(
+    entry.checkedById || entry.approvedById || doc?.updatedById || ''
+  ).trim();
+
+  const rawApproverName = cleanName(entry.approvedByName);
+  const rawApproverId = String(entry.approvedById || '').trim();
+  const hasDistinctApprover =
+    Boolean(rawApproverName) &&
+    (rawApproverName !== inspectorName ||
+      (Boolean(rawApproverId) && rawApproverId !== inspectorBadgeId));
+
+  const checkedAtRiyadh =
+    (entry.checkedAt && formatRiyadhFn ? formatRiyadhFn(entry.checkedAt) : '') ||
+    String(entry.checkedAtRiyadh || '').trim() ||
+    (doc?.updatedAt && formatRiyadhFn ? formatRiyadhFn(doc.updatedAt) : '') ||
+    '—';
+
+  const sourceLabelAr =
+    entry.source === 'vacant_quick_check'
+      ? 'فحص غرفة شاغرة سريع'
+      : entry.source === 'task'
+        ? 'مهمة فحص خريطة الهروب'
+        : entry.source === 'supervisor'
+          ? 'فحص مباشر من المشرف'
+          : 'سجل خريطة الهروب';
+  const sourceLabelEn =
+    entry.source === 'vacant_quick_check'
+      ? 'Quick Vacant Room Check'
+      : entry.source === 'task'
+        ? 'Escape Map Patrol Task'
+        : entry.source === 'supervisor'
+          ? 'Direct Supervisor Check'
+          : 'Escape Map Record';
+
+  return {
+    inspectorName,
+    inspectorBadgeId,
+    approverName: hasDistinctApprover ? rawApproverName : undefined,
+    approverBadgeId: hasDistinctApprover ? rawApproverId : undefined,
+    checkedAtRiyadh,
+    sourceLabelAr,
+    sourceLabelEn,
+    map: entry.map,
+    phone: entry.phone,
+    taskId: entry.taskId,
+    note: entry.note,
+  };
 }
 
 export function isRoomEntryIssue(entry?: RoomMapEntry | null): boolean {
@@ -279,7 +399,6 @@ export function computeFloorRoomMapStats(
   spec: FloorRoomMapSpec,
   doc?: FloorRoomMapDoc | null
 ): FloorRoomMapStats {
-  const roomsMap = doc?.rooms || {};
   let completed = 0;
   let issues = 0;
   let batteryCount = 0;
@@ -287,8 +406,8 @@ export function computeFloorRoomMapStats(
   let phoneIssueCount = 0;
 
   for (const roomNo of spec.rooms) {
-    const entry = roomsMap[roomNo];
-    if (isRoomEntryCompleted(entry)) {
+    const entry = getVerifiedFloorRoomEntry(spec.floor, roomNo, doc);
+    if (entry) {
       completed += 1;
       if (isRoomEntryIssue(entry)) {
         issues += 1;

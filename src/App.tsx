@@ -5035,9 +5035,27 @@ export default function App() {
       return { ok: false, error: 'يرجى تسجيل الدخول أولاً.' };
     }
     const cleanFloor = String(payload.floor || '').trim().toUpperCase();
-    const roomKeys = Object.keys(payload.roomUpdates || {}).filter(Boolean);
+    const validFloorTokens = new Set(getRoomNumbersForFloor(cleanFloor));
+    const verifiedRoomUpdates: Record<
+      string,
+      { map: 'OK' | 'X'; phone: 'OK' | 'X' }
+    > = {};
+    for (const [rawKey, val] of Object.entries(payload.roomUpdates || {})) {
+      const cleanKey = String(rawKey || '').trim();
+      if (!validFloorTokens.has(cleanKey)) continue;
+      if (
+        (val?.map === 'OK' || val?.map === 'X') &&
+        (val?.phone === 'OK' || val?.phone === 'X')
+      ) {
+        verifiedRoomUpdates[cleanKey] = { map: val.map, phone: val.phone };
+      }
+    }
+    const roomKeys = Object.keys(verifiedRoomUpdates);
     if (!cleanFloor || roomKeys.length === 0) {
-      return { ok: false, error: 'يرجى اختيار غرفة واحدة على الأقل.' };
+      return {
+        ok: false,
+        error: 'يرجى اختيار موقع صالح وتحديد حالة الخريطة والهاتف (OK أو X).',
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -5055,7 +5073,7 @@ export default function App() {
     const summaryLine = buildRoomMapSummaryNote(
       cleanFloor,
       roomKeys,
-      payload.roomUpdates
+      verifiedRoomUpdates
     );
 
     const isSupervisorDirectCheck =
@@ -5064,7 +5082,7 @@ export default function App() {
     const writeRes = await trackCloudWrite(
       patchFloorRoomMapChecksInFirestore({
         floor: cleanFloor,
-        roomUpdates: payload.roomUpdates,
+        roomUpdates: verifiedRoomUpdates,
         actorId: actorBadge,
         actorName: actorNameAr,
         approvedById: isSupervisorDirectCheck ? actorBadge : undefined,

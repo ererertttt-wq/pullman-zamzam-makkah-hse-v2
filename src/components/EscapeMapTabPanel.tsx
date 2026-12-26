@@ -41,8 +41,9 @@ import {
   computeFloorRoomMapStats,
   ESCAPE_MAP_FLOOR_SPEC_BY_ID,
   ESCAPE_MAP_FLOOR_SPECS,
+  formatRoomCheckAuditDetails,
   getRoomOrFacilityDisplayLabel,
-  isRoomEntryCompleted,
+  getVerifiedFloorRoomEntry,
   isRoomEntryIssue,
   SERVICE_PODIUM_MEZZANINE_FLOORS,
 } from '../utils/roomMapConfig';
@@ -86,9 +87,13 @@ export function EscapeMapTabPanel({
 
   // Pending direct edits made by supervisor/manager before saving
   const [draftEdits, setDraftEdits] = useState<
-    Record<string, { map: EscapeMapStatus; phone: RoomPhoneStatus }>
+    Record<string, { map?: EscapeMapStatus; phone?: RoomPhoneStatus }>
   >({});
   const [savingEdits, setSavingEdits] = useState(false);
+  const [confirmSaveEditsOpen, setConfirmSaveEditsOpen] = useState(false);
+  const [inspectedAuditRoom, setInspectedAuditRoom] = useState<string | null>(
+    null
+  );
 
   // Manual refresh helper (kept for the Refresh button)
   const fetchRoomMapChecks = async (forceRefresh = false) => {
@@ -185,6 +190,8 @@ export function EscapeMapTabPanel({
     setRoomSearch('');
     setSelectedRooms([]);
     setDraftEdits({});
+    setInspectedAuditRoom(null);
+    setConfirmSaveEditsOpen(false);
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
         panelTopRef.current?.scrollIntoView({
@@ -197,14 +204,18 @@ export function EscapeMapTabPanel({
 
   const getEffectiveRoomEntry = (roomNo: string) => {
     const draft = draftEdits[roomNo];
-    const saved = activeFloorDoc?.rooms?.[roomNo];
+    const saved = activeSpec
+      ? getVerifiedFloorRoomEntry(activeSpec.floor, roomNo, activeFloorDoc)
+      : null;
     if (draft) {
       return {
         map: draft.map,
         phone: draft.phone,
         checkedAt: saved?.checkedAt,
         checkedAtRiyadh: saved?.checkedAtRiyadh,
+        checkedById: saved?.checkedById,
         checkedByName: saved?.checkedByName,
+        approvedById: saved?.approvedById,
         approvedByName: saved?.approvedByName,
         supervisorConfirmStatus: saved?.supervisorConfirmStatus,
         source: saved?.source,
@@ -222,9 +233,27 @@ export function EscapeMapTabPanel({
 
   const remainingRoomNumbersOnFloor = useMemo(() => {
     if (!activeSpec) return [];
-    const roomsMap = activeFloorDoc?.rooms || {};
-    return activeSpec.rooms.filter((rm) => !isRoomEntryCompleted(roomsMap[rm]));
+    return activeSpec.rooms.filter(
+      (rm) => !getVerifiedFloorRoomEntry(activeSpec.floor, rm, activeFloorDoc)
+    );
   }, [activeSpec, activeFloorDoc]);
+
+  const inspectedAuditInfo = useMemo(() => {
+    if (!activeSpec || !inspectedAuditRoom) return null;
+    const verified = getVerifiedFloorRoomEntry(
+      activeSpec.floor,
+      inspectedAuditRoom,
+      activeFloorDoc
+    );
+    if (!verified) return null;
+    return {
+      roomKey: inspectedAuditRoom,
+      label: getRoomOrFacilityDisplayLabel(activeSpec.floor, inspectedAuditRoom),
+      details: formatRoomCheckAuditDetails(verified, activeFloorDoc, (iso) =>
+        iso ? formatMakkahTimestamp(iso, true) : ''
+      ),
+    };
+  }, [activeSpec, inspectedAuditRoom, activeFloorDoc]);
 
   // Real-time duplicate prevention: whenever another supervisor checks & approves
   // rooms on the active floor, immediately remove those rooms from local selection
@@ -232,23 +261,27 @@ export function EscapeMapTabPanel({
   const currentActorId = currentUser?.loginId || currentUser?.id || '';
   const prevActiveRoomsRef = useRef<Record<string, boolean>>({});
   useEffect(() => {
-    if (!selectedFloorId) {
+    if (!selectedFloorId || !activeSpec) {
       prevActiveRoomsRef.current = {};
       return;
     }
-    const roomsMap = activeFloorDoc?.rooms || {};
     const prevCompleted = prevActiveRoomsRef.current;
     const nextCompleted: Record<string, boolean> = {};
     const newlyCompletedByOther: string[] = [];
 
-    for (const [rm, entry] of Object.entries(roomsMap)) {
-      const done = isRoomEntryCompleted(entry);
+    for (const rm of activeSpec.rooms) {
+      const verified = getVerifiedFloorRoomEntry(
+        activeSpec.floor,
+        rm,
+        activeFloorDoc
+      );
+      const done = Boolean(verified);
       nextCompleted[rm] = done;
-      if (done && !prevCompleted[rm]) {
+      if (done && verified && !prevCompleted[rm]) {
         const byOther =
           Boolean(currentActorId) &&
-          entry.checkedById !== currentActorId &&
-          entry.approvedById !== currentActorId;
+          verified.checkedById !== currentActorId &&
+          verified.approvedById !== currentActorId;
         if (byOther) {
           newlyCompletedByOther.push(rm);
         }
@@ -260,8 +293,12 @@ export function EscapeMapTabPanel({
     setSelectedRooms((prev) => {
       if (prev.length === 0) return prev;
       const filtered = prev.filter((rm) => {
-        const entry = roomsMap[rm];
-        return !isRoomEntryCompleted(entry) || isRoomEntryIssue(entry);
+        const verified = getVerifiedFloorRoomEntry(
+          activeSpec.floor,
+          rm,
+          activeFloorDoc
+        );
+        return !verified || isRoomEntryIssue(verified);
       });
       return filtered.length === prev.length ? prev : filtered;
     });
@@ -274,7 +311,12 @@ export function EscapeMapTabPanel({
         const removed: string[] = [];
         const next = { ...prev };
         for (const rm of newlyCompletedByOther) {
-          if (next[rm] && !isRoomEntryIssue(roomsMap[rm])) {
+          const verified = getVerifiedFloorRoomEntry(
+            activeSpec.floor,
+            rm,
+            activeFloorDoc
+          );
+          if (next[rm] && verified && !isRoomEntryIssue(verified)) {
             delete next[rm];
             removed.push(rm);
           }
@@ -291,11 +333,10 @@ export function EscapeMapTabPanel({
         return prev;
       });
     }
-  }, [selectedFloorId, activeFloorDoc, currentActorId, lang, onToast]);
+  }, [selectedFloorId, activeSpec, activeFloorDoc, currentActorId, lang, onToast]);
 
   const filteredRooms = useMemo(() => {
     if (!activeSpec) return [];
-    const roomsMap = activeFloorDoc?.rooms || {};
     const q = roomSearch.trim().toLowerCase();
     return activeSpec.rooms.filter((rm) => {
       const displayLabel = getRoomOrFacilityDisplayLabel(
@@ -305,9 +346,13 @@ export function EscapeMapTabPanel({
       if (q && !rm.toLowerCase().includes(q) && !displayLabel.includes(q)) {
         return false;
       }
-      const saved = roomsMap[rm];
-      const completed = isRoomEntryCompleted(saved);
-      const issue = isRoomEntryIssue(saved);
+      const verified = getVerifiedFloorRoomEntry(
+        activeSpec.floor,
+        rm,
+        activeFloorDoc
+      );
+      const completed = Boolean(verified);
+      const issue = isRoomEntryIssue(verified);
       if (roomFilter === 'remaining') return !completed;
       if (roomFilter === 'completed') return completed;
       if (roomFilter === 'issues') return issue;
@@ -316,8 +361,13 @@ export function EscapeMapTabPanel({
   }, [activeSpec, activeFloorDoc, roomFilter, roomSearch]);
 
   const toggleRoomSelection = (roomNo: string) => {
-    const saved = activeFloorDoc?.rooms?.[roomNo];
-    if (isRoomEntryCompleted(saved) && !isRoomEntryIssue(saved)) {
+    if (!activeSpec) return;
+    const saved = getVerifiedFloorRoomEntry(
+      activeSpec.floor,
+      roomNo,
+      activeFloorDoc
+    );
+    if (saved && !isRoomEntryIssue(saved)) {
       return;
     }
     setSelectedRooms((prev) =>
@@ -343,30 +393,64 @@ export function EscapeMapTabPanel({
     }
   };
 
+  // Never auto-default the other field to 'OK'; both map and phone must be explicitly selected
   const handleDirectRoomEdit = (
     roomNo: string,
     field: 'map' | 'phone',
     value: EscapeMapStatus | RoomPhoneStatus
   ) => {
-    const existing = draftEdits[roomNo] || activeFloorDoc?.rooms?.[roomNo];
-    const nextMap: EscapeMapStatus =
+    const saved = activeSpec
+      ? getVerifiedFloorRoomEntry(activeSpec.floor, roomNo, activeFloorDoc)
+      : null;
+    const existing = draftEdits[roomNo];
+    const nextMap: EscapeMapStatus | undefined =
       field === 'map'
         ? (value as EscapeMapStatus)
-        : existing?.map || 'OK';
-    const nextPhone: RoomPhoneStatus =
+        : existing?.map ?? saved?.map;
+    const nextPhone: RoomPhoneStatus | undefined =
       field === 'phone'
         ? (value as RoomPhoneStatus)
-        : existing?.phone || 'OK';
+        : existing?.phone ?? saved?.phone;
     setDraftEdits((prev) => ({
       ...prev,
       [roomNo]: { map: nextMap, phone: nextPhone },
     }));
   };
 
-  const draftEditCount = Object.keys(draftEdits).length;
+  const draftEditEntries = Object.entries(draftEdits);
+  const draftEditCount = draftEditEntries.length;
+  const allDraftEditsComplete =
+    draftEditCount > 0 &&
+    draftEditEntries.every(
+      ([, v]) =>
+        (v.map === 'OK' || v.map === 'X') &&
+        (v.phone === 'OK' || v.phone === 'X')
+    );
 
   const handleSaveDirectEdits = async () => {
-    if (!selectedFloorId || draftEditCount === 0 || !currentUser) return;
+    if (
+      !selectedFloorId ||
+      !allDraftEditsComplete ||
+      !currentUser
+    ) {
+      return;
+    }
+    const completeUpdates: Record<
+      string,
+      { map: EscapeMapStatus; phone: RoomPhoneStatus }
+    > = {};
+    for (const [rm, val] of draftEditEntries) {
+      if (
+        (val.map === 'OK' || val.map === 'X') &&
+        (val.phone === 'OK' || val.phone === 'X')
+      ) {
+        completeUpdates[rm] = { map: val.map, phone: val.phone };
+      }
+    }
+    const updateCount = Object.keys(completeUpdates).length;
+    if (updateCount === 0) return;
+
+    setConfirmSaveEditsOpen(false);
     setSavingEdits(true);
     try {
       const nowIso = new Date().toISOString();
@@ -375,7 +459,7 @@ export function EscapeMapTabPanel({
         isSystemAdmin(currentUser) || hasSupervisorRole(currentUser);
       const res = await patchFloorRoomMapChecksInFirestore({
         floor: selectedFloorId,
-        roomUpdates: draftEdits,
+        roomUpdates: completeUpdates,
         actorId,
         actorName: currentUser.name,
         approvedById: isSupervisorActor ? actorId : undefined,
@@ -398,11 +482,11 @@ export function EscapeMapTabPanel({
         onToast?.(
           lang === 'ar'
             ? isSupervisorActor
-              ? `تم فحص واعتماد ${draftEditCount} ${unitAr} في الطابق ${selectedFloorId} وتحديث جميع المشرفين فورياً.`
-              : `تم حفظ حالة ${draftEditCount} ${unitAr} في الطابق ${selectedFloorId} بنجاح.`
+              ? `تم فحص واعتماد ${updateCount} ${unitAr} في الطابق ${selectedFloorId} وتحديث جميع المشرفين فورياً.`
+              : `تم حفظ حالة ${updateCount} ${unitAr} في الطابق ${selectedFloorId} بنجاح.`
             : isSupervisorActor
-              ? `Approved ${draftEditCount} ${unitEn} checks on Floor ${selectedFloorId} and synced all supervisors live.`
-              : `Saved ${draftEditCount} ${unitEn} checks on Floor ${selectedFloorId}.`,
+              ? `Approved ${updateCount} ${unitEn} checks on Floor ${selectedFloorId} and synced all supervisors live.`
+              : `Saved ${updateCount} ${unitEn} checks on Floor ${selectedFloorId}.`,
           'success'
         );
       } else {
@@ -434,7 +518,7 @@ export function EscapeMapTabPanel({
     }
 
     const cleanFloorId = floorId.trim().toUpperCase();
-    const roomsMap = floorDocs[cleanFloorId]?.rooms || {};
+    const targetFloorDoc = floorDocs[cleanFloorId];
     const spec = ESCAPE_MAP_FLOOR_SPEC_BY_ID[cleanFloorId];
     const isP12Target = cleanFloorId === 'P12';
     const isServiceTarget = Boolean(spec?.isServiceFloor);
@@ -443,8 +527,12 @@ export function EscapeMapTabPanel({
     let filteredRoomIds: string[] | undefined = optionalRoomIds;
     if (optionalRoomIds && optionalRoomIds.length > 0) {
       filteredRoomIds = optionalRoomIds.filter((rm) => {
-        const saved = roomsMap[rm];
-        return !isRoomEntryCompleted(saved) || isRoomEntryIssue(saved);
+        const saved = getVerifiedFloorRoomEntry(
+          cleanFloorId,
+          rm,
+          targetFloorDoc
+        );
+        return !saved || isRoomEntryIssue(saved);
       });
       if (filteredRoomIds.length === 0) {
         onToast?.(
@@ -462,7 +550,7 @@ export function EscapeMapTabPanel({
       }
     } else if (spec) {
       const remainingOnFloor = spec.rooms.filter(
-        (rm) => !isRoomEntryCompleted(roomsMap[rm])
+        (rm) => !getVerifiedFloorRoomEntry(cleanFloorId, rm, targetFloorDoc)
       );
       if (remainingOnFloor.length === 0) {
         onToast?.(
@@ -599,9 +687,16 @@ export function EscapeMapTabPanel({
               {draftEditCount > 0 && (
                 <button
                   type="button"
-                  disabled={savingEdits}
-                  onClick={() => void handleSaveDirectEdits()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-60"
+                  disabled={savingEdits || !allDraftEditsComplete}
+                  title={
+                    !allDraftEditsComplete
+                      ? lang === 'ar'
+                        ? 'يرجى تحديد OK أو X لكل من الخريطة والهاتف قبل الحفظ'
+                        : 'Select OK or X for both Map and Phone before saving'
+                      : undefined
+                  }
+                  onClick={() => setConfirmSaveEditsOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {savingEdits ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -610,8 +705,12 @@ export function EscapeMapTabPanel({
                   )}
                   <span>
                     {lang === 'ar'
-                      ? `حفظ التعديلات (${draftEditCount})`
-                      : `Save Edits (${draftEditCount})`}
+                      ? allDraftEditsComplete
+                        ? `حفظ التعديلات (${draftEditCount})`
+                        : `أكمل الخريطة والهاتف (${draftEditCount})`
+                      : allDraftEditsComplete
+                        ? `Save Edits (${draftEditCount})`
+                        : `Select Both (${draftEditCount})`}
                   </span>
                 </button>
               )}
@@ -845,6 +944,73 @@ export function EscapeMapTabPanel({
               </div>
             )}
 
+          {/* Inspected Checked Room Audit Detail Panel */}
+          {inspectedAuditInfo && (
+            <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50 text-xs space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-extrabold text-emerald-950">
+                  {lang === 'ar'
+                    ? `✓ سجل الفحص المعتمد — الطابق ${activeSpec.floor} · ${inspectedAuditInfo.label}`
+                    : `✓ Check Audit Record — Floor ${activeSpec.floor} · ${inspectedAuditInfo.label}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setInspectedAuditRoom(null)}
+                  className="px-2 py-0.5 rounded-md bg-white border border-emerald-300 text-emerald-900 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                >
+                  {lang === 'ar' ? 'إغلاق' : 'Close'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-[11px] font-semibold text-emerald-900">
+                <p>
+                  <span className="font-extrabold">
+                    {lang === 'ar' ? 'الفاحص: ' : 'Checked by: '}
+                  </span>
+                  {inspectedAuditInfo.details.inspectorName}
+                  {inspectedAuditInfo.details.inspectorBadgeId
+                    ? ` (#${inspectedAuditInfo.details.inspectorBadgeId})`
+                    : ''}
+                </p>
+                <p className="font-mono-tabular">
+                  <span className="font-extrabold font-sans">
+                    {lang === 'ar' ? 'التاريخ والوقت (الرياض): ' : 'Time (Asia/Riyadh): '}
+                  </span>
+                  {inspectedAuditInfo.details.checkedAtRiyadh}
+                </p>
+                <p>
+                  <span className="font-extrabold">
+                    {lang === 'ar' ? 'المصدر: ' : 'Source: '}
+                  </span>
+                  {lang === 'ar'
+                    ? inspectedAuditInfo.details.sourceLabelAr
+                    : inspectedAuditInfo.details.sourceLabelEn}
+                  {inspectedAuditInfo.details.taskId
+                    ? ` (${inspectedAuditInfo.details.taskId})`
+                    : ''}
+                </p>
+                {inspectedAuditInfo.details.approverName && (
+                  <p>
+                    <span className="font-extrabold">
+                      {lang === 'ar' ? 'اعتماد المشرف: ' : 'Approved by: '}
+                    </span>
+                    {inspectedAuditInfo.details.approverName}
+                    {inspectedAuditInfo.details.approverBadgeId
+                      ? ` (#${inspectedAuditInfo.details.approverBadgeId})`
+                      : ''}
+                  </p>
+                )}
+                {inspectedAuditInfo.details.note && (
+                  <p className="sm:col-span-2">
+                    <span className="font-extrabold">
+                      {lang === 'ar' ? 'الملاحظة: ' : 'Note: '}
+                    </span>
+                    {inspectedAuditInfo.details.note}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           {filteredRooms.length === 0 ? (
             roomFilter === 'remaining' &&
             activeFloorStats.remaining === 0 &&
@@ -928,19 +1094,29 @@ export function EscapeMapTabPanel({
                 <tbody>
                   {filteredRooms.map((roomNo) => {
                     const eff = getEffectiveRoomEntry(roomNo);
-                    const savedEntry = activeFloorDoc?.rooms?.[roomNo];
+                    const savedEntry = getVerifiedFloorRoomEntry(
+                      activeSpec.floor,
+                      roomNo,
+                      activeFloorDoc
+                    );
                     const isCompletedOk =
-                      isRoomEntryCompleted(savedEntry) &&
-                      !isRoomEntryIssue(savedEntry);
+                      Boolean(savedEntry) && !isRoomEntryIssue(savedEntry);
                     const isSelected = selectedRooms.includes(roomNo);
-                    const isDone = Boolean(eff && eff.map && eff.phone);
+                    const isDone = Boolean(savedEntry);
                     const isSupervisorConfirmed =
-                      eff?.supervisorConfirmStatus === 'confirmed' ||
-                      eff?.source === 'supervisor';
+                      savedEntry?.supervisorConfirmStatus === 'confirmed' ||
+                      savedEntry?.source === 'supervisor';
                     const displayLabel = getRoomOrFacilityDisplayLabel(
                       activeSpec.floor,
                       roomNo
                     );
+                    const audit = savedEntry
+                      ? formatRoomCheckAuditDetails(
+                          savedEntry,
+                          activeFloorDoc,
+                          (iso) => (iso ? formatMakkahTimestamp(iso, true) : '')
+                        )
+                      : null;
 
                     return (
                       <tr
@@ -955,16 +1131,22 @@ export function EscapeMapTabPanel({
                       >
                         <td className="py-2.5 px-3">
                           {isCompletedOk ? (
-                            <span
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectedAuditRoom((prev) =>
+                                  prev === roomNo ? null : roomNo
+                                )
+                              }
                               title={
                                 lang === 'ar'
-                                  ? 'تم الفحص مسبقاً — محمي من التكرار'
-                                  : 'Already checked — protected from duplicate dispatch'
+                                  ? 'تم الفحص مسبقاً — اضغط لعرض اسم الفاحص والوقت'
+                                  : 'Already checked — tap to view inspector & timestamp'
                               }
-                              className="inline-flex items-center justify-center p-1 text-emerald-600"
+                              className="inline-flex items-center justify-center p-1 rounded-lg text-emerald-600 hover:bg-emerald-100 cursor-pointer"
                             >
                               <CheckCircle2 className="w-4 h-4" />
-                            </span>
+                            </button>
                           ) : (
                             <button
                               type="button"
@@ -981,7 +1163,21 @@ export function EscapeMapTabPanel({
                           )}
                         </td>
                         <td className="py-2.5 px-3 font-mono-tabular font-extrabold text-sm text-slate-900">
-                          {displayLabel}
+                          {isDone ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectedAuditRoom((prev) =>
+                                  prev === roomNo ? null : roomNo
+                                )
+                              }
+                              className="text-start hover:underline cursor-pointer"
+                            >
+                              {displayLabel}
+                            </button>
+                          ) : (
+                            displayLabel
+                          )}
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="inline-flex items-center gap-1 flex-wrap">
@@ -1062,12 +1258,24 @@ export function EscapeMapTabPanel({
                         <td className="py-2.5 px-3 text-xs">
                           {eff?.isDraft ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 font-bold text-[11px]">
-                              {lang === 'ar'
-                                ? 'تعديل غير محفوظ'
-                                : 'Unsaved edit'}
+                              {eff.map && eff.phone
+                                ? lang === 'ar'
+                                  ? 'تعديل غير محفوظ'
+                                  : 'Unsaved edit'
+                                : lang === 'ar'
+                                  ? 'اختر الخريطة والهاتف'
+                                  : 'Choose Map & Phone'}
                             </span>
-                          ) : isDone ? (
-                            <div className="flex flex-wrap items-center gap-1.5">
+                          ) : isDone && audit ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setInspectedAuditRoom((prev) =>
+                                  prev === roomNo ? null : roomNo
+                                )
+                              }
+                              className="flex flex-wrap items-center gap-1.5 text-start hover:opacity-90 cursor-pointer"
+                            >
                               <span
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold text-[11px] ${
                                   isSupervisorConfirmed
@@ -1086,19 +1294,16 @@ export function EscapeMapTabPanel({
                                       : 'Checked'}
                                 </span>
                               </span>
-                              {(eff?.approvedByName || eff?.checkedByName) && (
-                                <span className="text-[11px] font-semibold text-slate-600 truncate max-w-[160px]">
-                                  {(eff.approvedByName || eff.checkedByName || '')
-                                    .split('|')[0]
-                                    .trim()}
-                                </span>
-                              )}
-                              {eff?.checkedAtRiyadh && (
-                                <span className="text-[10px] font-mono-tabular text-slate-400">
-                                  {eff.checkedAtRiyadh}
-                                </span>
-                              )}
-                            </div>
+                              <span className="text-[11px] font-bold text-slate-700 truncate max-w-[200px]">
+                                {audit.inspectorName}
+                                {audit.inspectorBadgeId
+                                  ? ` (#${audit.inspectorBadgeId})`
+                                  : ''}
+                              </span>
+                              <span className="text-[10px] font-mono-tabular text-slate-500">
+                                {audit.checkedAtRiyadh}
+                              </span>
+                            </button>
                           ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEF2EE] border border-[#D8DFD8] text-[#3B443B] font-bold text-[11px]">
                               <Clock className="w-3 h-3" />
@@ -1114,6 +1319,57 @@ export function EscapeMapTabPanel({
             </div>
           )}
         </div>
+
+        {/* Quick Pre-Save Confirmation Dialog for Direct Supervisor Edits */}
+        {confirmSaveEditsOpen && (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl border border-[#D8DFD8] shadow-2xl w-full max-w-sm p-5 space-y-4">
+              <div className="space-y-1.5">
+                <h4 className="text-sm font-extrabold text-[#1B241D]">
+                  {lang === 'ar' ? 'تأكيد حفظ الفحص' : 'Confirm Check Save'}
+                </h4>
+                <p className="text-xs font-semibold text-[#3B443B] leading-relaxed">
+                  {lang === 'ar'
+                    ? 'هل تم فحص الموقع فعلياً؟ سيُسجّل الفحص باسمك والوقت الحالي.'
+                    : 'Was this location physically inspected? This check will be logged under your name and current time.'}
+                </p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] text-[11px] font-bold text-[#3B443B] space-y-1">
+                <p>
+                  {lang === 'ar'
+                    ? `الطابق: ${activeSpec.floor}`
+                    : `Floor: ${activeSpec.floor}`}
+                </p>
+                <p className="font-mono-tabular break-words">
+                  {lang === 'ar' ? 'المواقع: ' : 'Locations: '}
+                  {draftEditEntries
+                    .map(([rm]) =>
+                      getRoomOrFacilityDisplayLabel(activeSpec.floor, rm)
+                    )
+                    .join('، ')}
+                </p>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={savingEdits}
+                  onClick={() => setConfirmSaveEditsOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-white hover:bg-[#EEF2EE] text-xs font-bold text-[#3B443B] cursor-pointer"
+                >
+                  {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingEdits}
+                  onClick={() => void handleSaveDirectEdits()}
+                  className="px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black cursor-pointer disabled:opacity-50"
+                >
+                  {lang === 'ar' ? 'تأكيد' : 'Confirm'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
