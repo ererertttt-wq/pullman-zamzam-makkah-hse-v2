@@ -16,7 +16,10 @@ import {
   getDeduplicatedShiftEntries,
   isOnDutyAttendanceEntry,
 } from './attendanceHelpers';
-import { getMakkahDateParts } from './makkahTime';
+import {
+  getMakkahDateParts,
+  NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR,
+} from './makkahTime';
 import {
   extractInspectionChecklistCounts,
   getMakkahShiftWindowBounds,
@@ -33,9 +36,9 @@ import {
 const SHIFT_ORDER: ShiftType[] = ['morning', 'evening', 'night'];
 
 const SHIFT_AR_LABEL: Record<ShiftType, string> = {
-  morning: 'الصباحية (08:00-17:00)',
-  evening: 'المسائية (15:00-00:00)',
-  night: 'الليلية (23:00-08:00)',
+  morning: 'الصباحية (07:00-15:00)',
+  evening: 'المسائية (15:00-23:00)',
+  night: 'الليلية (23:00-07:00)',
 };
 
 export interface AutoCompileDailyReportParams {
@@ -106,14 +109,26 @@ function isMedicalCaseInShiftWindow(
 
   if (hm && /^\d{4}-\d{2}-\d{2}$/.test(dateClean)) {
     if (shiftType === 'morning') {
-      return dateClean === operationalDate && hm.hour >= 8 && hm.hour < 17;
+      return (
+        dateClean === operationalDate &&
+        hm.hour >= NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR &&
+        hm.hour < 17
+      );
     }
     if (shiftType === 'evening') {
       return dateClean === operationalDate && hm.hour >= 15 && hm.hour < 24;
     }
     if (dateClean === operationalDate && hm.hour >= 23) return true;
-    if (dateClean === nextCalendarDate && hm.hour < 8) return true;
-    if (dateClean === operationalDate && hm.hour < 8) {
+    if (
+      dateClean === nextCalendarDate &&
+      hm.hour < NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR
+    ) {
+      return true;
+    }
+    if (
+      dateClean === operationalDate &&
+      hm.hour < NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR
+    ) {
       if (mc.createdAt) {
         return isIsoInRange(mc.createdAt, startUtcMs, endUtcMs);
       }
@@ -163,7 +178,7 @@ function matchesAxisByContent(axisKey: string, report: HseReport): boolean {
 
 /**
  * Automatically compiles a complete 24-hour Daily Unified Operations Report (`SupervisorDailyReport`)
- * for `targetDate` (`08:00` AM of `targetDate` through `07:59:59` AM of `targetDate + 1` in `Asia/Riyadh`)
+ * for `targetDate` (`07:00` AM of `targetDate` through `06:59:59` AM of `targetDate + 1` in `Asia/Riyadh`)
  * directly from existing Firestore operational collections (Attendance, Floor Inspections,
  * Incidents & Fire Maintenance, Medical Cases, and Shift Handovers).
  *
@@ -630,7 +645,7 @@ export function compileDailyUnifiedReportFromRecords(
     shiftContributions[sh] = {
       shift: sh,
       submittedById: 'system-auto-daily',
-      submittedByName: 'تجميع آلي (08:00 ص)',
+      submittedByName: 'تجميع آلي (07:00 ص)',
       submittedAt: nowIso,
       sections: { ...sections },
       notes: shiftNoteParts.join(' | '),
@@ -711,7 +726,7 @@ export function compileDailyUnifiedReportFromRecords(
       : 'لم تُسجل محاضر تسليم عهدة ووردية خلال هذه الدورة (0).';
 
   const generalNotes = [
-    `ملخص التجميع الآلي لدورة العمليات اليومية (${targetDate} — من 08:00 ص حتى 07:59 ص بتوقيت مكة المكرمة):`,
+    `ملخص التجميع الآلي لدورة العمليات اليومية (${targetDate} — من 07:00 ص حتى 06:59 ص بتوقيت مكة المكرمة):`,
     '',
     `1. تحضير الورديات (إجمالي الحضور: ${totalPresent} | غياب: ${totalAbsent} | إجازة مرضية: ${totalSickLeave}${totalOfficialLeave > 0 ? ` | إجازة رسمية: ${totalOfficialLeave}` : ''}):`,
     ...attendanceLines,

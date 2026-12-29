@@ -128,6 +128,7 @@ import {
   isTechSupport,
 } from '../utils/permissions';
 import { generateTaskCardBlob } from '../utils/pullmanCardEngine';
+import { isRiskAssessmentTask } from '../utils/riskAssessmentConfig';
 import {
   getTaskConfirmationProgress,
   hasUserConfirmedTask,
@@ -163,6 +164,7 @@ export interface TaskUpsertPayload {
   dueDate: string;
   instructions: string;
   deliveryChannel?: NoteDeliveryChannel;
+  taskKind?: 'risk_assessment' | 'general';
   roomMapCheckTask?: RoomMapCheckTaskMeta;
 }
 
@@ -205,8 +207,14 @@ interface TasksViewProps {
   ) => void | Promise<void>;
   onApproveTask?: (taskId: string, note: string) => void | Promise<void>;
   onReturnTask?: (taskId: string, note: string) => void | Promise<void>;
+  onOpenRiskAssessmentForTask?: (task: HseTask) => void;
+  onOpenLinkedRiskAssessment?: (assessmentId: string) => void;
   onQuickVacantRoomCheck?: (
     payload: QuickVacantRoomCheckPayload
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onResetRoomCheck?: (
+    floor: string,
+    roomKey: string
   ) => Promise<{ ok: boolean; error?: string }>;
   onPreviewPhoto?: (src: string) => void;
   onToast?: (msg: string, variant: 'success' | 'info' | 'warning') => void;
@@ -221,9 +229,9 @@ const SHIFT_OPTIONS: Array<{
   en: string;
   hours: string;
 }> = [
-  { id: 'morning', ar: 'الوردية الصباحية', en: 'Morning Shift', hours: '08:00 - 17:00' },
-  { id: 'evening', ar: 'الوردية المسائية', en: 'Evening Shift', hours: '15:00 - 00:00' },
-  { id: 'night', ar: 'الوردية الليلية', en: 'Night Shift', hours: '23:00 - 08:00' },
+  { id: 'morning', ar: 'الوردية الصباحية', en: 'Morning Shift', hours: '07:00 - 15:00' },
+  { id: 'evening', ar: 'الوردية المسائية', en: 'Evening Shift', hours: '15:00 - 23:00' },
+  { id: 'night', ar: 'الوردية الليلية', en: 'Night Shift', hours: '23:00 - 07:00' },
 ];
 
 type TaskRequestTypeKey =
@@ -425,7 +433,10 @@ export function TasksView({
   onCompleteTask,
   onApproveTask,
   onReturnTask,
+  onOpenRiskAssessmentForTask,
+  onOpenLinkedRiskAssessment,
   onQuickVacantRoomCheck,
+  onResetRoomCheck,
   onToast,
   canManageRecords = false,
   onAdminEditTask,
@@ -844,6 +855,10 @@ export function TasksView({
   const [inspectedTaskAuditRoom, setInspectedTaskAuditRoom] = useState<
     string | null
   >(null);
+  const [confirmResetTaskRoomKey, setConfirmResetTaskRoomKey] = useState<
+    string | null
+  >(null);
+  const [resettingTaskRoom, setResettingTaskRoom] = useState(false);
   const [confirmRoomTaskSubmitOpen, setConfirmRoomTaskSubmitOpen] =
     useState(false);
 
@@ -851,6 +866,7 @@ export function TasksView({
     setTaskRoomQuery('');
     setShowCompletedTaskRooms(false);
     setInspectedTaskAuditRoom(null);
+    setConfirmResetTaskRoomKey(null);
     setConfirmRoomTaskSubmitOpen(false);
     setLiveTaskFloorDoc(null);
     const meta = completingTask?.roomMapCheckTask;
@@ -1419,6 +1435,8 @@ export function TasksView({
         dueDate,
         instructions: finalInstructions,
         deliveryChannel: 'not_sent',
+        taskKind:
+          taskRequestType === 'risk_assessment' ? 'risk_assessment' : undefined,
       });
       setTitle('');
       setTaskRequestType('');
@@ -1647,6 +1665,15 @@ export function TasksView({
       document.activeElement.blur();
     }
     if (!completingTask) return;
+    if (
+      isRiskAssessmentTask(completingTask) &&
+      !completingTask.linkedAssessmentId
+    ) {
+      setModalError(
+        'لا يمكن إغلاق مهمة تقييم المخاطر بملاحظة نصية فقط — يرجى فتح وتنفيذ تقييم المخاطر (HSE) وحفظه أولاً.'
+      );
+      return;
+    }
     setModalError(null);
     const roomMeta = completingTask.roomMapCheckTask;
 
@@ -1746,8 +1773,8 @@ export function TasksView({
   return (
     <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-6">
       {/* Unified Dark Executive Hero Banner */}
-      <div className="bg-[#3B443B] rounded-2xl p-5 sm:p-6 text-white border border-[#2E362E] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="space-y-1.5">
+      <div className="bg-[#3B443B] rounded-2xl p-5 sm:p-6 text-white border border-[#2E362E] flex flex-col gap-4">
+        <div className="space-y-1.5 min-w-0">
           <p className="text-xs font-extrabold tracking-wide text-[#4ADE80]">
             {lang === 'ar'
               ? 'القيادة الميدانية والمتابعة التشغيلية'
@@ -1761,7 +1788,7 @@ export function TasksView({
                 : 'Leadership Directives & Field Tasks'}
             </span>
           </h2>
-          <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed max-w-2xl">
+          <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed max-w-3xl">
             {lang === 'ar'
               ? 'استعرض مهامك المسندة وسجل مهام الفريق، أو أصدر توجيهاً قيادياً / مهمة ميدانية جديدة.'
               : 'Track assigned tasks and team directives, or issue a new multi-floor directive.'}
@@ -1769,7 +1796,7 @@ export function TasksView({
         </div>
 
         {(canAssign || Boolean(onQuickVacantRoomCheck)) && (
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             {onQuickVacantRoomCheck && (
               <button
                 type="button"
@@ -3537,8 +3564,45 @@ export function TasksView({
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEF2EE] text-[#3B443B] font-bold">
                         <Clock className="w-3 h-3 text-[#3B443B]" />
-                        <span>{getShiftLabel(lang, tk.shift)}</span>
+                        {(() => {
+                          const shOpt = SHIFT_OPTIONS.find(
+                            (o) => o.id === (tk.shift || 'morning')
+                          );
+                          if (!shOpt) {
+                            return <span>{getShiftLabel(lang, tk.shift)}</span>;
+                          }
+                          return (
+                            <span className="inline-flex items-center gap-1">
+                              <span>{lang === 'ar' ? shOpt.ar : shOpt.en}</span>
+                              <span
+                                dir="ltr"
+                                className="inline-block font-mono-tabular [unicode-bidi:isolate]"
+                              >
+                                ({shOpt.hours})
+                              </span>
+                            </span>
+                          );
+                        })()}
                       </span>
+                      {tk.linkedAssessmentId && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenLinkedRiskAssessment?.(tk.linkedAssessmentId!)
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEFBF2] border border-[#86EFAC] text-[#15803D] font-extrabold font-mono-tabular hover:bg-[#DCFCE7] transition cursor-pointer"
+                          >
+                            <ClipboardCheck className="w-3 h-3 shrink-0" />
+                            <span>
+                              {lang === 'ar'
+                                ? `تقييم المخاطر: ${tk.linkedAssessmentId}`
+                                : `Risk Assessment: ${tk.linkedAssessmentId}`}
+                            </span>
+                          </button>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <SeverityIndicator level={tk.priority} lang={lang} />
                       <span aria-hidden="true">·</span>
@@ -3671,18 +3735,29 @@ export function TasksView({
                               </button>
                             )
                           )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setCompletingTask(tk);
-                              setCompletionNotes('');
-                              setModalError(null);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] font-extrabold text-xs shadow-xs cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>إنجاز المهمة</span>
-                          </button>
+                          {isRiskAssessmentTask(tk) && !tk.linkedAssessmentId ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenRiskAssessmentForTask?.(tk)}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] font-extrabold text-xs shadow-xs cursor-pointer"
+                            >
+                              <ClipboardCheck className="w-4 h-4" />
+                              <span>فتح وتنفيذ تقييم المخاطر (HSE)</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCompletingTask(tk);
+                                setCompletionNotes('');
+                                setModalError(null);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1A241A] font-extrabold text-xs shadow-xs cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>إنجاز المهمة</span>
+                            </button>
+                          )}
                         </>
                       )}
 
@@ -4408,6 +4483,77 @@ export function TasksView({
                                     {inspectedTaskAuditInfo.details.checkedAtRiyadh}
                                   </span>
                                 </p>
+                                {onResetRoomCheck && (isManager || isSupervisor) && (
+                                  <div className="pt-1.5 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                                    {confirmResetTaskRoomKey ===
+                                    inspectedTaskAuditInfo.roomKey ? (
+                                      <>
+                                        <span className="font-extrabold text-rose-800">
+                                          {lang === 'ar'
+                                            ? `تأكيد إزالة علامة (✓) عن «${inspectedTaskAuditInfo.label}»؟`
+                                            : `Confirm clearing (✓) for "${inspectedTaskAuditInfo.label}"?`}
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            disabled={resettingTaskRoom}
+                                            onClick={() =>
+                                              setConfirmResetTaskRoomKey(null)
+                                            }
+                                            className="px-2 py-0.5 rounded bg-white border border-slate-300 text-slate-700 font-bold cursor-pointer"
+                                          >
+                                            {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={resettingTaskRoom}
+                                            onClick={async () => {
+                                              setResettingTaskRoom(true);
+                                              try {
+                                                const res =
+                                                  await onResetRoomCheck(
+                                                    meta.floor,
+                                                    inspectedTaskAuditInfo.roomKey
+                                                  );
+                                                if (res.ok) {
+                                                  setConfirmResetTaskRoomKey(
+                                                    null
+                                                  );
+                                                  setInspectedTaskAuditRoom(
+                                                    null
+                                                  );
+                                                } else if (res.error) {
+                                                  setModalError(res.error);
+                                                }
+                                              } finally {
+                                                setResettingTaskRoom(false);
+                                              }
+                                            }}
+                                            className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-extrabold cursor-pointer disabled:opacity-50"
+                                          >
+                                            {lang === 'ar'
+                                              ? 'تأكيد إعادة الفتح'
+                                              : 'Confirm Reset'}
+                                          </button>
+                                        </div>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setConfirmResetTaskRoomKey(
+                                            inspectedTaskAuditInfo.roomKey
+                                          )
+                                        }
+                                        className="px-2 py-0.5 rounded border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 font-extrabold cursor-pointer"
+                                      >
+                                        {lang === 'ar'
+                                          ? 'إعادة فتح للفحص (إزالة ✓)'
+                                          : 'Reset for Re-Inspection (Clear ✓)'}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -4876,7 +5022,23 @@ export function TasksView({
                 <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
                   <p className="text-[10px] font-bold text-[#5A655A]">الشفت</p>
                   <p className="text-xs font-extrabold text-[#1E251E] mt-0.5">
-                    {getShiftLabel(lang, viewingTask.shift)}
+                    {(() => {
+                      const shOpt = SHIFT_OPTIONS.find(
+                        (o) => o.id === (viewingTask.shift || 'morning')
+                      );
+                      if (!shOpt) return getShiftLabel(lang, viewingTask.shift);
+                      return (
+                        <span className="inline-flex items-center gap-1 flex-wrap">
+                          <span>{lang === 'ar' ? shOpt.ar : shOpt.en}</span>
+                          <span
+                            dir="ltr"
+                            className="inline-block font-mono-tabular [unicode-bidi:isolate]"
+                          >
+                            ({shOpt.hours})
+                          </span>
+                        </span>
+                      );
+                    })()}
                   </p>
                 </div>
                 <div className="p-2.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC]">
@@ -4890,6 +5052,20 @@ export function TasksView({
               <div className="flex flex-wrap items-center gap-2">
                 <SeverityIndicator level={viewingTask.priority} lang={lang} />
                 <StatusIndicator status={viewingTask.status} lang={lang} />
+                {viewingTask.linkedAssessmentId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = viewingTask.linkedAssessmentId!;
+                      setViewingTask(null);
+                      onOpenLinkedRiskAssessment?.(id);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#EEFBF2] border border-[#86EFAC] text-[#15803D] text-xs font-extrabold font-mono-tabular cursor-pointer"
+                  >
+                    <ClipboardCheck className="w-3.5 h-3.5" />
+                    <span>تقييم المخاطر: {viewingTask.linkedAssessmentId}</span>
+                  </button>
+                )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1.5">
@@ -5018,6 +5194,7 @@ export function TasksView({
           canAssign={isManager || isSupervisor}
           assignableStaff={assignees}
           onDispatchFloorTask={onCreateTask}
+          onResetRoomCheck={onResetRoomCheck}
           onClose={() => setShowQuickVacantModal(false)}
           onSubmit={onQuickVacantRoomCheck}
         />

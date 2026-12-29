@@ -8,6 +8,7 @@ import {
   Loader2,
   Map as MapIcon,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
   Send,
@@ -17,6 +18,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   loadAllRoomMapChecksFromFirestore,
   patchFloorRoomMapChecksInFirestore,
+  resetFloorRoomMapCheckInFirestore,
   subscribeAllRoomMapChecks,
 } from '../services/firestoreSync';
 import type {
@@ -94,6 +96,10 @@ export function EscapeMapTabPanel({
   const [inspectedAuditRoom, setInspectedAuditRoom] = useState<string | null>(
     null
   );
+  const [confirmResetRoomKey, setConfirmResetRoomKey] = useState<string | null>(
+    null
+  );
+  const [resettingRoom, setResettingRoom] = useState(false);
 
   // Manual refresh helper (kept for the Refresh button)
   const fetchRoomMapChecks = async (forceRefresh = false) => {
@@ -191,6 +197,7 @@ export function EscapeMapTabPanel({
     setSelectedRooms([]);
     setDraftEdits({});
     setInspectedAuditRoom(null);
+    setConfirmResetRoomKey(null);
     setConfirmSaveEditsOpen(false);
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
@@ -499,6 +506,50 @@ export function EscapeMapTabPanel({
       }
     } finally {
       setSavingEdits(false);
+    }
+  };
+
+  const canResetCheckedRoom = Boolean(
+    currentUser && (isSystemAdmin(currentUser) || hasSupervisorRole(currentUser))
+  );
+
+  const handleResetCheckedRoom = async (roomKey: string) => {
+    if (!selectedFloorId || !currentUser || !canResetCheckedRoom) return;
+    setResettingRoom(true);
+    try {
+      const actorId = currentUser.loginId || currentUser.id;
+      const res = await resetFloorRoomMapCheckInFirestore({
+        floor: selectedFloorId,
+        roomKey,
+        actorId,
+        actorName: currentUser.name,
+      });
+      if (res.ok) {
+        setDraftEdits((prev) => {
+          if (!prev[roomKey]) return prev;
+          const next = { ...prev };
+          delete next[roomKey];
+          return next;
+        });
+        setConfirmResetRoomKey(null);
+        setInspectedAuditRoom(null);
+        const label = getRoomOrFacilityDisplayLabel(selectedFloorId, roomKey);
+        onToast?.(
+          lang === 'ar'
+            ? `تمت إزالة علامة (✓) وإعادة فتح «${label}» في الطابق ${selectedFloorId} لإعادة الفحص.`
+            : `Cleared (✓) and reset "${label}" on Floor ${selectedFloorId} for re-inspection.`,
+          'success'
+        );
+      } else {
+        onToast?.(
+          lang === 'ar'
+            ? 'تعذر إعادة فتح الموقع للفحص حالياً. يرجى المحاولة مجدداً.'
+            : 'Could not reset room check right now. Please try again.',
+          'warning'
+        );
+      }
+    } finally {
+      setResettingRoom(false);
     }
   };
 
@@ -1008,6 +1059,63 @@ export function EscapeMapTabPanel({
                   </p>
                 )}
               </div>
+              {canResetCheckedRoom && (
+                <div className="pt-2 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                  {confirmResetRoomKey === inspectedAuditInfo.roomKey ? (
+                    <>
+                      <span className="text-[11px] font-extrabold text-rose-800">
+                        {lang === 'ar'
+                          ? `تأكيد إزالة علامة (✓) وإعادة فتح «${inspectedAuditInfo.label}» لإعادة الفحص؟`
+                          : `Confirm clearing (✓) to re-inspect "${inspectedAuditInfo.label}"?`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={resettingRoom}
+                          onClick={() => setConfirmResetRoomKey(null)}
+                          className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 cursor-pointer"
+                        >
+                          {lang === 'ar' ? 'إلغاء' : 'Cancel'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={resettingRoom}
+                          onClick={() =>
+                            void handleResetCheckedRoom(
+                              inspectedAuditInfo.roomKey
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-50"
+                        >
+                          {resettingRoom && (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          )}
+                          <span>
+                            {lang === 'ar'
+                              ? 'تأكيد إعادة الفتح'
+                              : 'Confirm Reset'}
+                          </span>
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfirmResetRoomKey(inspectedAuditInfo.roomKey)
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-300 bg-white hover:bg-rose-50 text-rose-700 text-[11px] font-extrabold cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'إعادة فتح للفحص (إزالة ✓)'
+                          : 'Reset for Re-Inspection (Clear ✓)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1502,26 +1610,26 @@ export function EscapeMapTabPanel({
 
         {/* Fast Floor-Only Task Dispatch Strip (Floor + Employee — no room pre-selection required) */}
         {onCreateTask && (
-          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold text-[#3B443B]">
+          <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] flex flex-col lg:flex-row lg:items-center lg:flex-wrap gap-3 overflow-hidden">
+            <div className="min-w-0 lg:min-w-[240px] lg:flex-1">
+              <p className="text-xs font-extrabold text-[#3B443B] leading-relaxed">
                 {lang === 'ar'
                   ? 'إرسال مهمة فحص بالطابق فقط (يحدد الموظف الغرف المفحوصة عند الإنجاز)'
                   : 'Dispatch by Floor Only (employee selects checked rooms on completion)'}
               </p>
             </div>
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 flex-1 lg:flex-[2] min-w-0">
               <select
                 aria-label={lang === 'ar' ? 'اختر الطابق' : 'Select floor'}
                 value={quickDispatchFloor}
                 onChange={(e) => setQuickDispatchFloor(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
+                className="flex-1 min-w-[220px] px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
               >
                 {ESCAPE_MAP_FLOOR_SPECS.map((spec) => (
                   <option key={`qdf-${spec.floor}`} value={spec.floor}>
                     {lang === 'ar'
                       ? spec.floor === 'P12'
-                        ? `الطابق P12 — ${spec.serviceLabelAr || 'مطعم العنبر'} (${spec.rooms.length} نقطة)`
+                        ? `الطابق P12 — ${spec.serviceLabelAr || 'مطعم العنبر'} (نقاط خريطة 1–14 — بدون غرف)`
                         : `الطابق ${spec.floor}${spec.serviceLabelAr ? ` — ${spec.serviceLabelAr}` : ''}`
                       : `Floor ${spec.floor}`}
                   </option>
@@ -1532,7 +1640,7 @@ export function EscapeMapTabPanel({
                 aria-label={lang === 'ar' ? 'اختر الموظف المكلّف' : 'Select employee'}
                 value={assignedEmployeeId}
                 onChange={(e) => setAssignedEmployeeId(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
+                className="flex-1 min-w-[180px] px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] cursor-pointer"
               >
                 <option value="">
                   {lang === 'ar'
@@ -1550,7 +1658,7 @@ export function EscapeMapTabPanel({
                 type="button"
                 disabled={dispatchingTask || !assignedEmployeeId}
                 onClick={() => void dispatchFloorTask(quickDispatchFloor)}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1A241A] text-xs font-black transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 {dispatchingTask ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />

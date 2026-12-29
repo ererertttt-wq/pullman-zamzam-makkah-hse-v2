@@ -3,11 +3,13 @@ import {
   CheckCircle2,
   Eye,
   FileCheck2,
+  HardHat,
   HeartPulse,
   ListTodo,
 } from 'lucide-react';
 import { getUserRoleLabel, localizeAreaLabel } from '../i18n';
 import {
+  type ActiveWorkRecord,
   type AdminViolationMinute,
   type HseReport,
   type HseTask,
@@ -72,6 +74,7 @@ interface DashboardViewProps {
   shiftAttendances?: ShiftAttendanceRecord[];
   adminMinutes?: AdminViolationMinute[];
   performanceAlerts?: PerformanceAlert[];
+  openActiveWorks?: ActiveWorkRecord[];
   onNavigate: (route: RouteId) => void;
   onOpenFilteredTasks?: (filter: TaskStatusFilter) => void;
   onOpenFinalReports?: (filter: FinalReportApprovalFilter) => void;
@@ -92,6 +95,7 @@ export function DashboardView({
   shiftAttendances = [],
   adminMinutes = [],
   performanceAlerts = [],
+  openActiveWorks = [],
   onNavigate,
   onOpenFilteredTasks,
   onOpenFinalReports,
@@ -219,32 +223,61 @@ export function DashboardView({
     );
   };
 
+  const renderActiveWorksAlertBanner = () => {
+    if (!openActiveWorks || openActiveWorks.length === 0) return null;
+    return (
+      <div
+        role="status"
+        className="rounded-2xl bg-[#EEFBF2] border border-[#86EFAC] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-[#15803D] text-white flex items-center justify-center shrink-0">
+            <HardHat className="w-5 h-5" />
+          </div>
+          <p className="text-xs sm:text-sm font-extrabold text-[#1B241D] leading-snug">
+            تنبيه للوردية القادمة: يوجد ({openActiveWorks.length}) عمل قائم تحت المتابعة
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('active_works')}
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#47524A] hover:bg-[#364038] text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+        >
+          <span>فتح الأعمال الجارية</span>
+        </button>
+      </div>
+    );
+  };
+
   // -------------------------------------------------------------------------
   // 1. SAFETY MANAGER & DEPUTY MANAGER — FULL HOTEL SUPERVISION DASHBOARD
   // -------------------------------------------------------------------------
   if (isAdmin) {
     return (
-      <Suspense fallback={<DashboardChunkFallback />}>
-        <ManagerSupervisionDashboard
-          lang={lang}
-          user={user}
-          users={users}
-          floors={floors}
-          reports={reports}
-          tasks={tasks}
-          medicalCases={medicalCases}
-          dailyReports={dailyReports}
-          shiftAttendances={shiftAttendances}
-          adminMinutes={adminMinutes}
-          performanceAlerts={performanceAlerts}
-          onNavigate={onNavigate}
-          onOpenFilteredTasks={onOpenFilteredTasks}
-          onOpenFinalReports={onOpenFinalReports}
-          onAssignFloorTask={onAssignFloorTask}
-          onInspectReport={onInspectReport}
-          onPrintReport={onPrintReport}
-        />
-      </Suspense>
+      <div className="space-y-5">
+        {renderActiveWorksAlertBanner()}
+        <Suspense fallback={<DashboardChunkFallback />}>
+          <ManagerSupervisionDashboard
+            lang={lang}
+            user={user}
+            users={users}
+            floors={floors}
+            reports={reports}
+            tasks={tasks}
+            medicalCases={medicalCases}
+            dailyReports={dailyReports}
+            shiftAttendances={shiftAttendances}
+            adminMinutes={adminMinutes}
+            performanceAlerts={performanceAlerts}
+            onNavigate={onNavigate}
+            onOpenFilteredTasks={onOpenFilteredTasks}
+            onOpenFinalReports={onOpenFinalReports}
+            onAssignFloorTask={onAssignFloorTask}
+            onInspectReport={onInspectReport}
+            onPrintReport={onPrintReport}
+          />
+        </Suspense>
+      </div>
     );
   }
 
@@ -265,6 +298,7 @@ export function DashboardView({
 
     return (
       <div className="space-y-6">
+        {renderActiveWorksAlertBanner()}
         {renderAutoAttendanceBanner()}
         <section className="bg-[#3B443B] rounded-2xl p-5 sm:p-6 text-white border border-[#2E362E]">
           <div className="flex flex-col gap-5">
@@ -556,21 +590,24 @@ export function DashboardView({
   // 3. ISOLATED SAFETY OFFICER / MONITOR INDIVIDUAL WORKSPACE
   // -------------------------------------------------------------------------
   return (
-    <Suspense fallback={<DashboardChunkFallback />}>
-      <EmployeeDashboardView
-        lang={lang}
-        user={user}
-        users={users}
-        reports={reports}
-        tasks={tasks}
-        adminMinutes={adminMinutes}
-        performanceAlerts={performanceAlerts}
-        shiftAttendances={shiftAttendances}
-        onNavigate={onNavigate}
-        onOpenFilteredTasks={onOpenFilteredTasks}
-        onInspectReport={onInspectReport}
-        onPrintReport={onPrintReport}
-      />
-    </Suspense>
+    <div className="space-y-5">
+      {renderActiveWorksAlertBanner()}
+      <Suspense fallback={<DashboardChunkFallback />}>
+        <EmployeeDashboardView
+          lang={lang}
+          user={user}
+          users={users}
+          reports={reports}
+          tasks={tasks}
+          adminMinutes={adminMinutes}
+          performanceAlerts={performanceAlerts}
+          shiftAttendances={shiftAttendances}
+          onNavigate={onNavigate}
+          onOpenFilteredTasks={onOpenFilteredTasks}
+          onInspectReport={onInspectReport}
+          onPrintReport={onPrintReport}
+        />
+      </Suspense>
+    </div>
   );
 }

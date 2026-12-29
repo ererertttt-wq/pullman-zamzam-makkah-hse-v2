@@ -34,6 +34,7 @@ import {
   saveRiskAssessmentToFirestore,
 } from '../services/firestoreSync';
 import type {
+  HseTask,
   Language,
   RiskAssessmentRecord,
   RiskAssessmentType,
@@ -71,6 +72,7 @@ import {
 import {
   computeAssessmentRiskSummary,
   CONSEQUENCE_LEVELS,
+  extractRiskTaskActivity,
   generateNextRiskAssessmentId,
   getRiskAssessmentTypeLabel,
   getRiskControlLabel,
@@ -93,6 +95,11 @@ interface RiskAssessmentViewProps {
   users: UserAccount[];
   floors: string[];
   departmentOptions?: string[];
+  prefilledTask?: HseTask | null;
+  onClearPrefilledTask?: () => void;
+  initialOpenAssessmentId?: string | null;
+  onClearInitialOpenAssessmentId?: () => void;
+  onAssessmentSaved?: (record: RiskAssessmentRecord) => void | Promise<void>;
   onDispatchTask?: (payload: TaskUpsertPayload) => void | Promise<void>;
   onToast?: (
     msg: string,
@@ -269,6 +276,25 @@ function addMonthsIsoDate(isoDate: string, months: number): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatIsoDateYmd(raw?: string | null): string {
+  const clean = String(raw || '').trim();
+  if (!clean) return '—';
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(clean);
+  if (isoMatch) {
+    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
+  }
+  const slashMatch = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(clean);
+  if (slashMatch) {
+    const a = Number(slashMatch[1]);
+    const b = Number(slashMatch[2]);
+    const y = slashMatch[3];
+    // Handle DD/MM/YYYY or legacy MM/DD/YYYY unambiguously into YYYY-MM-DD
+    const [m, d] = a > 12 ? [b, a] : [a, b];
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+  return clean;
+}
+
 function createEmptyHazardRow(seed?: Partial<RiskHazardRow>): RiskHazardRow {
   const initL: RiskScoreValue = seed?.initialLikelihood ?? 3;
   const initC: RiskScoreValue = seed?.initialConsequence ?? 3;
@@ -315,6 +341,11 @@ export function RiskAssessmentView({
   users,
   floors,
   departmentOptions,
+  prefilledTask,
+  onClearPrefilledTask,
+  initialOpenAssessmentId,
+  onClearInitialOpenAssessmentId,
+  onAssessmentSaved,
   onDispatchTask,
   onToast,
 }: RiskAssessmentViewProps) {
@@ -334,6 +365,7 @@ export function RiskAssessmentView({
 
   // Form stepper state (1 | 2 | 3)
   const [editingRecordId, setEditingRecordId] = useState<string | null>(null);
+  const [linkedTaskId, setLinkedTaskId] = useState<string>('');
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [saving, setSaving] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -369,7 +401,7 @@ export function RiskAssessmentView({
   const [expandedCategories, setExpandedCategories] = useState<
     Record<string, boolean>
   >(() =>
-    Object.fromEntries(HOTEL_HAZARD_CATEGORIES.map((c) => [c.key, true]))
+    Object.fromEntries(HOTEL_HAZARD_CATEGORIES.map((c) => [c.key, false]))
   );
 
   // Step 2 fields
@@ -461,6 +493,87 @@ export function RiskAssessmentView({
     void fetchRecords(false);
   }, [fetchRecords]);
 
+  // Auto-open Risk Assessment wizard pre-filled from a linked HSE Risk Assessment task
+  useEffect(() => {
+    if (!prefilledTask || loading) return;
+    const today = getMakkahTodayDateStr();
+    const rawPrimaryFloor = (
+      prefilledTask.floors?.[0] ||
+      String(prefilledTask.floor || '').split(/[,،]/)[0] ||
+      ''
+    ).trim();
+    const matchedFloor =
+      orderedFloors.find(
+        (fl) => fl.toUpperCase() === rawPrimaryFloor.toUpperCase()
+      ) ||
+      orderedFloors[0] ||
+      'P11';
+    const extractedActivity = extractRiskTaskActivity(prefilledTask);
+    const cleanAreaCandidate = String(prefilledTask.area || '').trim();
+    const cleanZoneCandidate = String(prefilledTask.locationZone || '').trim();
+    const areaToParse =
+      cleanAreaCandidate &&
+      cleanAreaCandidate !== extractedActivity &&
+      !/^الدور\s+/i.test(cleanAreaCandidate)
+        ? cleanAreaCandidate
+        : cleanZoneCandidate && !/^الدور\s+/i.test(cleanZoneCandidate)
+          ? cleanZoneCandidate
+          : '';
+    const parsedArea = parseSavedFloorArea(matchedFloor, areaToParse);
+
+    setEditingRecordId(null);
+    setLinkedTaskId(prefilledTask.id);
+    setDraftId(generateNextRiskAssessmentId(records));
+    setAssessmentType('routine_activity');
+    setExecutionDate(today);
+    setNextReviewDate(addMonthsIsoDate(today, 6));
+    setDepartment(mergedDepartments[0] || DEFAULT_DEPARTMENTS[0]);
+    setFloor(matchedFloor);
+    setSelectedFloorArea(parsedArea.selectedArea);
+    setTechRoomZone(parsedArea.techZone);
+    setAreaDetail(parsedArea.customText);
+    setActivityDescription(extractedActivity);
+    setParticipants('');
+    setExposedGroups(['staff', 'guests']);
+    setSelectedHazards({});
+    setHazardDetails({});
+    setChemicalNameSds('');
+    setExpandedCategories(
+      Object.fromEntries(HOTEL_HAZARD_CATEGORIES.map((c) => [c.key, false]))
+    );
+    setHazardRows([]);
+    setActiveRowIndex(0);
+    setMatrixTargetMode('initial');
+    setReviewControlsEffective('yes');
+    setReviewChangesIntroduced('no');
+    setReviewAdditionalNeeded('no');
+    setReviewDetails('');
+    setFormError(null);
+    setSelectedRecord(null);
+    setStep(1);
+    setMode('form');
+    onClearPrefilledTask?.();
+  }, [
+    prefilledTask,
+    loading,
+    records,
+    orderedFloors,
+    mergedDepartments,
+    onClearPrefilledTask,
+  ]);
+
+  // Auto-open a specific linked assessment when navigated from a task pill
+  useEffect(() => {
+    if (!initialOpenAssessmentId || loading) return;
+    const matched = records.find((r) => r.id === initialOpenAssessmentId);
+    if (matched) {
+      setMode('list');
+      setSelectedRecord(matched);
+      setApprovalNote('');
+    }
+    onClearInitialOpenAssessmentId?.();
+  }, [initialOpenAssessmentId, loading, records, onClearInitialOpenAssessmentId]);
+
   // Escape key closes modals cleanly
   useEffect(() => {
     if (!selectedRecord && !dispatchModalOpen) return;
@@ -481,6 +594,7 @@ export function RiskAssessmentView({
   const startNewAssessment = () => {
     const today = getMakkahTodayDateStr();
     setEditingRecordId(null);
+    setLinkedTaskId('');
     setDraftId(generateNextRiskAssessmentId(records));
     setAssessmentType('routine_activity');
     setExecutionDate(today);
@@ -497,6 +611,9 @@ export function RiskAssessmentView({
     setSelectedHazards({});
     setHazardDetails({});
     setChemicalNameSds('');
+    setExpandedCategories(
+      Object.fromEntries(HOTEL_HAZARD_CATEGORIES.map((c) => [c.key, false]))
+    );
     setHazardRows([]);
     setActiveRowIndex(0);
     setMatrixTargetMode('initial');
@@ -511,6 +628,7 @@ export function RiskAssessmentView({
 
   const startEditAssessment = (rec: RiskAssessmentRecord) => {
     setEditingRecordId(rec.id);
+    setLinkedTaskId(rec.linkedTaskId || '');
     setDraftId(rec.id);
     setAssessmentType(rec.assessmentType);
     setExecutionDate(rec.executionDate || getMakkahTodayDateStr());
@@ -531,9 +649,21 @@ export function RiskAssessmentView({
         ? [...rec.exposedGroups]
         : ['staff']
     );
-    setSelectedHazards(rec.selectedHazards ? { ...rec.selectedHazards } : {});
+    const nextSelectedHazards = rec.selectedHazards
+      ? { ...rec.selectedHazards }
+      : {};
+    setSelectedHazards(nextSelectedHazards);
     setHazardDetails(rec.hazardDetails ? { ...rec.hazardDetails } : {});
     setChemicalNameSds(rec.chemicalNameSds || '');
+    setExpandedCategories(
+      Object.fromEntries(
+        HOTEL_HAZARD_CATEGORIES.map((c) => [
+          c.key,
+          Array.isArray(nextSelectedHazards[c.key]) &&
+            nextSelectedHazards[c.key].length > 0,
+        ])
+      )
+    );
     setHazardRows(
       rec.hazardRows && rec.hazardRows.length > 0
         ? rec.hazardRows.map((r) => ({ ...r, controlTypes: [...r.controlTypes] }))
@@ -831,6 +961,7 @@ export function RiskAssessmentView({
         managerApprovedAt,
         managerNote: existingRec?.managerNote,
         managerStamp,
+        linkedTaskId: linkedTaskId || existingRec?.linkedTaskId || undefined,
         createdById: existingRec?.createdById || currentUser.id,
         createdByName: existingRec?.createdByName || assessorDisplayName,
         createdAt: existingRec?.createdAt || nowIso,
@@ -850,8 +981,13 @@ export function RiskAssessmentView({
         );
       } else if (res.ok) {
         setPermissionDenied(false);
+        if (record.linkedTaskId && onAssessmentSaved) {
+          await onAssessmentSaved(record);
+        }
         onToast?.(
-          `تم حفظ تقييم المخاطر (${record.id}) بنجاح.`,
+          record.linkedTaskId
+            ? `تم حفظ تقييم المخاطر (${record.id}) وربطه بالمهمة (${record.linkedTaskId}) ورفعه للمراجعة بنجاح.`
+            : `تم حفظ تقييم المخاطر (${record.id}) بنجاح.`,
           'success'
         );
       } else {
@@ -861,6 +997,7 @@ export function RiskAssessmentView({
         );
       }
 
+      setLinkedTaskId('');
       setMode('list');
       setSelectedRecord(record);
     } finally {
@@ -981,6 +1118,7 @@ export function RiskAssessmentView({
         dueDate: dispatchDueDate || getMakkahTodayDateStr(),
         instructions: instructionsText,
         deliveryChannel: 'not_sent',
+        taskKind: 'risk_assessment',
       });
       setDispatchModalOpen(false);
       onToast?.(
@@ -1272,6 +1410,11 @@ export function RiskAssessmentView({
                           >
                             {statusInfo.labelAr}
                           </span>
+                          {rec.linkedTaskId && (
+                            <span className="px-2 py-0.5 rounded-md bg-[#EEFBF2] border border-[#86EFAC] text-[#15803D] text-[11px] font-extrabold font-mono-tabular">
+                              مهمة: {rec.linkedTaskId}
+                            </span>
+                          )}
                         </div>
 
                         <h3 className="text-sm sm:text-base font-extrabold text-[#1E251E] leading-snug">
@@ -1288,10 +1431,16 @@ export function RiskAssessmentView({
                             <Users className="w-3.5 h-3.5 text-[#5A655A]" />
                             المنفذ: {rec.assessorName}
                           </span>
-                          <span className="inline-flex items-center gap-1 font-mono-tabular">
+                          <span className="inline-flex items-center gap-1">
                             <Calendar className="w-3.5 h-3.5 text-[#5A655A]" />
-                            التنفيذ: {rec.executionDate} · المراجعة:{' '}
-                            {rec.nextReviewDate}
+                            <span>التنفيذ:</span>
+                            <span dir="ltr" className="inline-block font-mono-tabular">
+                              {formatIsoDateYmd(rec.executionDate)}
+                            </span>
+                            <span>· المراجعة:</span>
+                            <span dir="ltr" className="inline-block font-mono-tabular">
+                              {formatIsoDateYmd(rec.nextReviewDate)}
+                            </span>
                           </span>
                           <span className="inline-flex items-center gap-1 font-bold">
                             الأخطار: {rec.hazardRows.length} · المتبقية:{' '}
@@ -1346,6 +1495,11 @@ export function RiskAssessmentView({
                 <span className="px-2.5 py-1 rounded-lg bg-[#47524A] text-[#4ADE80] text-xs font-black font-mono-tabular shrink-0">
                   {draftId}
                 </span>
+                {linkedTaskId && (
+                  <span className="px-2.5 py-1 rounded-lg bg-[#EEFBF2] border border-[#86EFAC] text-[#15803D] text-xs font-extrabold font-mono-tabular shrink-0">
+                    مرتبط بالمهمة: {linkedTaskId}
+                  </span>
+                )}
                 <span className="text-xs sm:text-sm font-extrabold text-[#1E251E] break-words min-w-0">
                   {editingRecordId ? 'تعديل تقييم مخاطر' : 'إنشاء تقييم مخاطر جديد'}
                 </span>
@@ -1483,7 +1637,7 @@ export function RiskAssessmentView({
                     selectedFloorArea === CUSTOM_AREA_OPTION;
 
                   return (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 w-full max-w-full min-w-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-start w-full max-w-full min-w-0">
                       <div className="w-full max-w-full min-w-0">
                         <label className="block text-xs font-bold text-[#3B443B] mb-1">
                           الموقع / الدور *
@@ -1507,7 +1661,7 @@ export function RiskAssessmentView({
                         </select>
                       </div>
 
-                      <div className="w-full max-w-full min-w-0 space-y-2">
+                      <div className="w-full max-w-full min-w-0">
                         <label className="block text-xs font-bold text-[#3B443B] mb-1">
                           المنطقة / الغرفة المحددة (اختياري)
                         </label>
@@ -1545,7 +1699,7 @@ export function RiskAssessmentView({
                         </select>
 
                         {isTechSelected && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-full min-w-0 pt-0.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-full min-w-0 mt-2">
                             <div className="w-full max-w-full min-w-0">
                               <select
                                 aria-label="Zone"
@@ -1592,7 +1746,7 @@ export function RiskAssessmentView({
                                 ? 'رقم الغرفة أو الموقع الفرعي (اختياري) — مثال: غرفة 101'
                                 : 'مثال: غرفة 1405 / ممر الخدمة / غرفة الغلايات'
                             }
-                            className="w-full max-w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm"
+                            className="w-full max-w-full min-w-0 mt-2 px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm"
                           />
                         )}
                       </div>
@@ -1637,11 +1791,11 @@ export function RiskAssessmentView({
                 </div>
 
                 {/* Exposed Groups */}
-                <div>
+                <div dir="rtl" className="w-full text-start">
                   <label className="block text-xs font-bold text-[#3B443B] mb-2">
                     الفئات المعرضة للخطر *
                   </label>
-                  <div className="flex flex-wrap gap-2">
+                  <div dir="rtl" className="flex flex-wrap justify-start gap-2 w-full">
                     {RISK_EXPOSED_GROUPS.map((grp) => {
                       const active = exposedGroups.includes(grp.value);
                       return (
@@ -1681,7 +1835,7 @@ export function RiskAssessmentView({
                 <div className="space-y-2.5">
                   {HOTEL_HAZARD_CATEGORIES.map((cat) => {
                     const picked = selectedHazards[cat.key] || [];
-                    const isOpen = expandedCategories[cat.key] !== false;
+                    const isOpen = Boolean(expandedCategories[cat.key]);
                     return (
                       <div
                         key={cat.key}
@@ -1695,17 +1849,22 @@ export function RiskAssessmentView({
                               [cat.key]: !isOpen,
                             }))
                           }
+                          aria-expanded={isOpen}
                           className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start bg-white hover:bg-[#F4F6F4] transition cursor-pointer"
                         >
                           <span className="text-xs sm:text-sm font-extrabold text-[#1E251E]">
                             {cat.titleAr}
                           </span>
-                          <span className="inline-flex items-center gap-2">
-                            {picked.length > 0 && (
-                              <span className="px-2 py-0.5 rounded-md bg-[#15803D] text-white text-[11px] font-extrabold">
-                                {picked.length}
-                              </span>
-                            )}
+                          <span className="inline-flex items-center gap-2 shrink-0">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
+                                picked.length > 0
+                                  ? 'bg-[#15803D] text-white'
+                                  : 'bg-[#F4F6F4] border border-[#DCE3DC] text-[#5A655A]'
+                              }`}
+                            >
+                              {picked.length} محدد
+                            </span>
                             {isOpen ? (
                               <ChevronUp className="w-4 h-4 text-[#5A655A]" />
                             ) : (
@@ -1715,8 +1874,14 @@ export function RiskAssessmentView({
                         </button>
 
                         {isOpen && (
-                          <div className="p-3.5 border-t border-[#E6ECE7] space-y-2.5">
-                            <div className="flex flex-wrap gap-2">
+                          <div
+                            dir="rtl"
+                            className="p-3.5 border-t border-[#E6ECE7] space-y-2.5 text-start"
+                          >
+                            <div
+                              dir="rtl"
+                              className="flex flex-wrap justify-start gap-2 w-full"
+                            >
                               {cat.items.map((item) => {
                                 const checked = picked.includes(item.labelAr);
                                 return (
@@ -1741,31 +1906,38 @@ export function RiskAssessmentView({
                               })}
                             </div>
 
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-full min-w-0">
-                              <input
-                                type="text"
-                                value={hazardDetails[cat.key] || ''}
-                                onChange={(e) =>
-                                  setHazardDetails((prev) => ({
-                                    ...prev,
-                                    [cat.key]: e.target.value,
-                                  }))
-                                }
-                                placeholder={`تفاصيل إضافية لـ ${cat.titleAr} (اختياري)...`}
-                                className="w-full max-w-full min-w-0 px-3 py-2 rounded-lg border border-[#D8DFD8] bg-white text-xs"
-                              />
-                              {cat.hasChemicalSdsField && (
+                            {picked.length > 0 && (
+                              <div
+                                dir="rtl"
+                                className={`grid grid-cols-1 ${
+                                  cat.hasChemicalSdsField ? 'sm:grid-cols-2' : ''
+                                } gap-2.5 w-full max-w-full min-w-0`}
+                              >
                                 <input
                                   type="text"
-                                  value={chemicalNameSds}
+                                  value={hazardDetails[cat.key] || ''}
                                   onChange={(e) =>
-                                    setChemicalNameSds(e.target.value)
+                                    setHazardDetails((prev) => ({
+                                      ...prev,
+                                      [cat.key]: e.target.value,
+                                    }))
                                   }
-                                  placeholder="اسم المادة الكيميائية / توفر نشرة السلامة (SDS)..."
-                                  className="w-full max-w-full min-w-0 px-3 py-2 rounded-lg border border-[#D8DFD8] bg-white text-xs"
+                                  placeholder={`تفاصيل إضافية لـ ${cat.titleAr} (اختياري)...`}
+                                  className="w-full max-w-full min-w-0 px-3 py-2 rounded-lg border border-[#D8DFD8] bg-white text-xs text-start"
                                 />
-                              )}
-                            </div>
+                                {cat.hasChemicalSdsField && (
+                                  <input
+                                    type="text"
+                                    value={chemicalNameSds}
+                                    onChange={(e) =>
+                                      setChemicalNameSds(e.target.value)
+                                    }
+                                    placeholder="اسم المادة الكيميائية / توفر نشرة السلامة (SDS)..."
+                                    className="w-full max-w-full min-w-0 px-3 py-2 rounded-lg border border-[#D8DFD8] bg-white text-xs text-start"
+                                  />
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1844,6 +2016,21 @@ export function RiskAssessmentView({
                           المخاطرة المتبقية
                         </button>
                       </div>
+
+                      <span className="text-[11px] font-bold text-[#3B443B] bg-[#F8FAF8] border border-[#DCE3DC] px-2.5 py-1 rounded-lg">
+                        اضغط على الخلية لتحديد:{' '}
+                        <span
+                          className={`font-extrabold ${
+                            matrixTargetMode === 'initial'
+                              ? 'text-[#47524A]'
+                              : 'text-[#15803D]'
+                          }`}
+                        >
+                          {matrixTargetMode === 'initial'
+                            ? 'المخاطرة الأولية'
+                            : 'المخاطرة المتبقية'}
+                        </span>
+                      </span>
                     </div>
                   )}
                 </div>
@@ -1940,34 +2127,6 @@ export function RiskAssessmentView({
                       );
                     }
                   )}
-                </div>
-
-                {/* Hierarchy of Controls Reference Strip */}
-                <div className="rounded-xl bg-[#F4F6F4] border border-[#DCE3DC] p-3 space-y-1.5">
-                  <div className="text-xs font-extrabold text-[#1E251E]">
-                    هرم السيطرة والتحكم (من الأعلى فعالية إلى الأقل):
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                    {HIERARCHY_OF_CONTROLS.map((ctrl, idx) => (
-                      <span
-                        key={ctrl.key}
-                        className="inline-flex items-center gap-1.5"
-                      >
-                        <span
-                          className={`px-2 py-1 rounded-md border ${
-                            ctrl.tier === 'higher'
-                              ? 'bg-[#EEFBF2] text-[#15803D] border-[#86EFAC]'
-                              : 'bg-amber-50 text-amber-900 border-amber-300'
-                          }`}
-                        >
-                          {ctrl.order}. {ctrl.labelAr}
-                        </span>
-                        {idx < HIERARCHY_OF_CONTROLS.length - 1 && (
-                          <span className="text-[#5A655A]">←</span>
-                        )}
-                      </span>
-                    ))}
-                  </div>
                 </div>
               </div>
 
@@ -2448,13 +2607,19 @@ export function RiskAssessmentView({
                       {getRoleLabel('ar', currentUser.role)}
                     </div>
                   </div>
-                  <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#DCE3DC]">
+                  <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#DCE3DC] space-y-1">
                     <div className="text-[#5A655A] font-bold">تاريخ التنفيذ والمراجعة</div>
-                    <div className="font-extrabold text-[#1E251E] font-mono-tabular mt-0.5">
-                      {executionDate}
+                    <div className="flex items-center gap-1.5 font-extrabold text-[#1E251E]">
+                      <span>تاريخ التنفيذ:</span>
+                      <bdi dir="ltr" className="inline-block font-mono-tabular">
+                        {formatIsoDateYmd(executionDate)}
+                      </bdi>
                     </div>
-                    <div className="text-[11px] text-[#5A655A] font-mono-tabular">
-                      المراجعة القادمة: {nextReviewDate}
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#5A655A]">
+                      <span>المراجعة القادمة:</span>
+                      <bdi dir="ltr" className="inline-block font-mono-tabular">
+                        {formatIsoDateYmd(nextReviewDate)}
+                      </bdi>
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#DCE3DC]">
@@ -2524,6 +2689,11 @@ export function RiskAssessmentView({
                   <span className="px-2 py-0.5 rounded bg-[#4ADE80]/20 text-[#4ADE80] text-xs font-black font-mono-tabular">
                     {selectedRecord.id}
                   </span>
+                  {selectedRecord.linkedTaskId && (
+                    <span className="px-2 py-0.5 rounded bg-white/15 text-white text-[11px] font-extrabold font-mono-tabular">
+                      مهمة: {selectedRecord.linkedTaskId}
+                    </span>
+                  )}
                   <span className="text-sm sm:text-base font-extrabold truncate">
                     تفاصيل تقييم المخاطر (HSE)
                   </span>
@@ -2603,9 +2773,15 @@ export function RiskAssessmentView({
                   <div className="font-extrabold text-[#1E251E] mt-0.5">
                     {selectedRecord.assessorName}
                   </div>
-                  <div className="text-[#5A655A] font-mono-tabular mt-0.5">
-                    التنفيذ: {selectedRecord.executionDate} · المراجعة:{' '}
-                    {selectedRecord.nextReviewDate}
+                  <div className="text-[#5A655A] mt-0.5">
+                    <span>التنفيذ: </span>
+                    <span dir="ltr" className="inline-block font-mono-tabular">
+                      {formatIsoDateYmd(selectedRecord.executionDate)}
+                    </span>
+                    <span> · المراجعة: </span>
+                    <span dir="ltr" className="inline-block font-mono-tabular">
+                      {formatIsoDateYmd(selectedRecord.nextReviewDate)}
+                    </span>
                   </div>
                   {selectedRecord.participants && (
                     <div className="text-[#5A655A] mt-0.5">
@@ -2697,8 +2873,11 @@ export function RiskAssessmentView({
 
                       <div className="flex flex-wrap gap-4 text-[#5A655A] font-bold">
                         <span>المسؤول: {row.responsiblePerson}</span>
-                        <span className="font-mono-tabular">
-                          الموعد المستهدف: {row.targetDate}
+                        <span>
+                          <span>الموعد المستهدف: </span>
+                          <span dir="ltr" className="inline-block font-mono-tabular">
+                            {formatIsoDateYmd(row.targetDate)}
+                          </span>
                         </span>
                       </div>
                     </div>
@@ -2751,11 +2930,13 @@ export function RiskAssessmentView({
                       توثيق المشرف: {selectedRecord.supervisorApprovedByName}
                     </div>
                     {selectedRecord.supervisorApprovedAt && (
-                      <div className="text-[11px] font-mono-tabular mt-0.5">
-                        {formatMakkahTimestamp(
-                          selectedRecord.supervisorApprovedAt,
-                          true
-                        )}
+                      <div className="text-[11px] mt-0.5">
+                        <span dir="ltr" className="inline-block font-mono-tabular">
+                          {formatMakkahTimestamp(
+                            selectedRecord.supervisorApprovedAt,
+                            true
+                          )}
+                        </span>
                       </div>
                     )}
                     {selectedRecord.supervisorNote && (

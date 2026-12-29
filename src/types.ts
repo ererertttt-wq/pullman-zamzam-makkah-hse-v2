@@ -95,6 +95,7 @@ export type RouteId =
   | 'users'
   | 'incident_investigation'
   | 'risk_assessment'
+  | 'active_works'
   | 'elevator_reports'
   | 'admin_minutes';
 
@@ -514,6 +515,8 @@ export interface HseTask {
   isAutoDistributed?: boolean;
   autoDistributionKey?: string;
   autoTaskTemplateId?: string;
+  taskKind?: 'risk_assessment' | 'general';
+  linkedAssessmentId?: string;
   roomMapCheckTask?: RoomMapCheckTaskMeta;
   completionNotes: string;
   photos: string[];
@@ -667,9 +670,14 @@ export interface ShiftHandoverRecord {
   completedTasksCount?: number;
   completedMapChecksCount?: number;
   netShiftTasksCount?: number;
+  approvedShiftTasksCount?: number;
+  pendingApprovalShiftTasksCount?: number;
+  pendingApprovalSummary?: string;
   shiftComplianceRate?: number;
   hotelOngoingWorkSummary?: string;
   p11OngoingSummary?: string;
+  /** Snapshot of open Active Works ("الأعمال الجارية") handed over to the incoming shift */
+  openActiveWorks?: ActiveWorkHandoverSnapshot[];
   senderSignature?: string;
   senderSignedAt: string;
   receiverSignature?: string;
@@ -887,6 +895,7 @@ export interface PerformanceAlertMetricsSnapshot {
   complianceScore: number;
   taskCompletionRate?: number;
   unexcusedAbsences?: number;
+  lateArrivalsCount?: number;
   supervisoryComplianceRate?: number;
   overdueReportsCount?: number;
   inspectionsCount?: number;
@@ -921,6 +930,7 @@ export interface PerformanceAlert {
 
 export type AdminViolationType =
   | 'call_center_no_response'
+  | 'unexcused_absence'
   | 'duty_negligence'
   | 'uniform_ppe'
   | 'attendance_delay'
@@ -1120,10 +1130,51 @@ export interface RiskAssessmentRecord {
   managerApprovedAt?: string;
   managerNote?: string;
   managerStamp?: OfficialApprovalStamp;
+  linkedTaskId?: string;
   createdById: string;
   createdByName: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export type ActiveWorkStatus = 'in_progress' | 'paused' | 'completed';
+
+export interface ActiveWorkTimelineEntry {
+  status: ActiveWorkStatus;
+  reason: string;
+  byId: string;
+  byName: string;
+  at: string;
+}
+
+export interface ActiveWorkRecord {
+  id: string;
+  floor: string;
+  zone?: string;
+  workType: string;
+  workDetail: string;
+  status: ActiveWorkStatus;
+  createdById: string;
+  createdByName: string;
+  createdAt: string;
+  lastUpdatedById: string;
+  lastUpdatedByName: string;
+  updatedAt: string;
+  completedAt?: string;
+  timeline: ActiveWorkTimelineEntry[];
+}
+
+export interface ActiveWorkHandoverSnapshot {
+  id: string;
+  floor: string;
+  zone?: string;
+  workType: string;
+  workDetail: string;
+  status: ActiveWorkStatus;
+  lastUpdatedByName: string;
+  lastUpdatedAt: string;
+  lastReason?: string;
+}
+
 
 

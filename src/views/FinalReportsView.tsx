@@ -575,12 +575,12 @@ export function FinalReportsView({
                           <CheckCircle2 className="w-3 h-3 text-[#16A34A] shrink-0" />
                           <span>مراجع من المشرف</span>
                         </span>
-                      ) : (
+                      ) : !isApproved ? (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F4F6F4] text-[#3B443B] border border-[#D8DFD8] text-[11px] font-extrabold">
                           <Clock className="w-3 h-3 text-[#3B443B] shrink-0" />
                           <span>بانتظار مراجعة المشرف</span>
                         </span>
-                      )}
+                      ) : null}
                       {isDailyLocked && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-[11px] font-extrabold">
                           <Lock className="w-3 h-3 shrink-0" />

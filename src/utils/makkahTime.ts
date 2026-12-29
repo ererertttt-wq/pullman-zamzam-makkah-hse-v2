@@ -4,11 +4,11 @@ export const MAKKAH_TIMEZONE = 'Asia/Riyadh';
 
 /**
  * Morning handover cutoff hour in Makkah (`Asia/Riyadh`) local time.
- * Night shifts begin at 23:00 and continue past midnight until 08:00.
- * Any timestamp between 00:00 and 07:59 Makkah time remains linked to
+ * Night shifts begin at 23:00 and continue past midnight until 07:00.
+ * Any timestamp between 00:00 and 06:59 Makkah time remains linked to
  * the previous calendar day's operational shift date (`shiftStartDate`).
  */
-export const NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR = 8;
+export const NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR = 7;
 
 export interface ShiftScheduleDefinition {
   id: ShiftType;
@@ -259,9 +259,9 @@ export function getMakkahDateParts(now: Date = new Date()): MakkahDateParts {
 
 /**
  * Returns the operational shift date (`YYYY-MM-DD`) in Makkah (`Asia/Riyadh`) timezone.
- * Applies the night shift cutoff rule: between 00:00 and 07:59 Makkah time,
+ * Applies the night shift cutoff rule: between 00:00 and 06:59 Makkah time,
  * the active night shift stays linked to the prior day's operational date
- * until the 08:00 morning handover cutoff.
+ * until the 07:00 morning handover cutoff.
  */
 export function getOperationalShiftDate(now: Date = new Date()): string {
   const parts = getMakkahDateParts(now);
@@ -316,13 +316,13 @@ export function getMakkahCurrentHHMM(now: Date = new Date()): string {
 
 /**
  * Detects the active operational shift using Makkah (`Asia/Riyadh`) time:
- * - Morning Shift: 08:00 – 14:59 (window 08:00 – 17:00)
- * - Evening Shift: 15:00 – 22:59 (window 15:00 – 00:00)
- * - Night Shift:   23:00 – 07:59 (window 23:00 – 08:00, anchored to shiftStartDate until 08:00 cutoff)
+ * - Morning Shift: 07:00 – 14:59
+ * - Evening Shift: 15:00 – 22:59
+ * - Night Shift:   23:00 – 06:59 (anchored to shiftStartDate until 07:00 cutoff)
  */
 export function detectActiveShift(now: Date = new Date()): ShiftType {
   const { hour } = getMakkahDateParts(now);
-  if (hour >= 8 && hour < 15) return 'morning';
+  if (hour >= NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR && hour < 15) return 'morning';
   if (hour >= 15 && hour < 23) return 'evening';
   return 'night';
 }
@@ -395,7 +395,7 @@ export function formatMakkahDateAndTimeWithShift(
     const hour = Number.parseInt(timeMatch[1], 10);
     const hhmm = `${String(hour).padStart(2, '0')}:${timeMatch[2]}`;
     const shift: ShiftType =
-      hour >= 8 && hour < 15
+      hour >= NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR && hour < 15
         ? 'morning'
         : hour >= 15 && hour < 23
           ? 'evening'
@@ -441,9 +441,9 @@ export function getMakkahYesterdayIsoDate(now: Date = new Date()): string {
 }
 
 /**
- * Checks whether the morning handover cutoff (`08:00` AM `Asia/Riyadh` on the day AFTER
+ * Checks whether the morning handover cutoff (`07:00` AM `Asia/Riyadh` on the day AFTER
  * `operationalDateIso`) has been reached or passed.
- * Because `Asia/Riyadh` is fixed UTC+3 (no DST), `08:00` Makkah equals `05:00` UTC.
+ * Because `Asia/Riyadh` is fixed UTC+3 (no DST), `07:00` Makkah equals `04:00` UTC.
  */
 export function hasPassedMakkahMorningCutoff(
   operationalDateIso: string,
@@ -454,7 +454,15 @@ export function hasPassedMakkahMorningCutoff(
   const year = Number(match[1]);
   const month = Number(match[2]);
   const day = Number(match[3]);
-  const cutoffUtcMs = Date.UTC(year, month - 1, day + 1, 5, 0, 0, 0);
+  const cutoffUtcMs = Date.UTC(
+    year,
+    month - 1,
+    day + 1,
+    NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR - 3,
+    0,
+    0,
+    0
+  );
   return now.getTime() >= cutoffUtcMs;
 }
 

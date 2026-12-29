@@ -337,6 +337,41 @@
         "updatedByName": { "type": "string", "maxLength": 200 }
       },
       "required": ["floor", "rooms", "updatedAt"]
+    },
+    "active_work": {
+      "title": "ActiveWorkRecord",
+      "description": "Tap-only ongoing hotel works tracking integrated with Shift Handover",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "floor": { "type": "string", "maxLength": 32 },
+        "zone": { "type": "string", "maxLength": 120 },
+        "workType": { "type": "string", "maxLength": 120 },
+        "workDetail": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["in_progress", "paused", "completed"] },
+        "createdById": { "type": "string", "maxLength": 128 },
+        "createdByName": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "lastUpdatedById": { "type": "string", "maxLength": 128 },
+        "lastUpdatedByName": { "type": "string", "maxLength": 200 },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "timeline": { "type": "array" }
+      },
+      "required": [
+        "id",
+        "floor",
+        "workType",
+        "workDetail",
+        "status",
+        "createdById",
+        "createdByName",
+        "createdAt",
+        "lastUpdatedById",
+        "lastUpdatedByName",
+        "updatedAt",
+        "timeline"
+      ]
     }
   },
   "firestore": {
@@ -390,6 +425,10 @@
     "/room_map_checks/{floorId}": {
       "schema": "room_map_check",
       "description": "1 compact document per hotel floor storing Escape Map and Room Phone check statuses per room"
+    },
+    "/active_works/{workId}": {
+      "schema": "active_work",
+      "description": "Tap-only ongoing hotel works tracking (open items queried lightly for nav badge, dashboard banner, and shift handovers; full 60-doc history loaded lazily)"
     }
   }
 }

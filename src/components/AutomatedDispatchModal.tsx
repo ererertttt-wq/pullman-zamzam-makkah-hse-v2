@@ -14,6 +14,7 @@ import {
   getActionStatusLabel,
   resolveReportCardMetadata,
 } from '../utils/unifiedWorkflow';
+import { buildUnifiedReportWhatsAppText } from '../utils/whatsappTemplates';
 
 interface AutomatedDispatchModalProps {
   lang: Language;
@@ -173,7 +174,7 @@ export function AutomatedDispatchModal({
 
           <a
             href={`https://wa.me/?text=${encodeURIComponent(
-              report.automatedDispatchMessage
+              buildUnifiedReportWhatsAppText(report, 'ar')
             )}`}
             target="_blank"
             rel="noopener noreferrer"

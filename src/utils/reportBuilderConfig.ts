@@ -18,7 +18,7 @@ import type {
 export const REPORT_BUILDER_CONFIG_STORAGE_KEY =
   'pullman_hse_report_builder_config_v2';
 
-export const CURRENT_REPORT_BUILDER_CONFIG_VERSION = 4;
+export const CURRENT_REPORT_BUILDER_CONFIG_VERSION = 6;
 
 export interface StaticReportTrackDefinition {
   id: 'inc' | 'rpt' | 'dly' | 'inv';
@@ -181,51 +181,20 @@ export const DEFAULT_REPORT_TYPES: CustomReportTypeOption[] = [
   },
   {
     key: 'safety_followup',
-    labelAr: 'متابعة اعمال السلامة',
+    labelAr: 'متابعة أعمال السلامة',
     workflowTrack: 'report_issue',
     category: 'report',
   },
 ];
 
 /**
- * 2-Tier Smart Selector defaults for Step 2 ("الملاحظة / الواقعة الميدانية"):
- * Tier 2A (`labelAr`): Observation Category (`تصنيف الملاحظة`)
- * Tier 2B (`details`): Specific Detail / Affected Element (`تفصيل الملاحظة / العنصر المتأثر`)
+ * Clean, non-overlapping Step 2B observation categories mapped 1-to-1 to Step 1 types:
+ * - `safety_violation` -> 6 balanced items (3×2)
+ * - `environmental_spill` (`تسرب مياه / نظافة`) -> 6 balanced items (3×2)
+ * - `technical_maintenance` (`متابعة أعمال صيانة`) -> 6 balanced items (3×2)
+ * - `field_incident` (`واقعة ميدانية`) -> 4 balanced items (2×2)
  */
 export const DEFAULT_OBSERVATION_CATEGORIES: CustomObservationCategoryOption[] = [
-  {
-    id: 'obstruction',
-    labelAr: 'إعاقة',
-    details: [
-      'باب طوارئ',
-      'ممر طوارئ أو ممر خدمة',
-      'صفاية / مجرى تصريف',
-      'صندوق خرطوم إطفاء أو طفاية حريق',
-      'لوحة كهرباء أو مفتاح تحكم',
-    ],
-  },
-  {
-    id: 'excess_storage',
-    labelAr: 'تخزين زائد / تكديس',
-    details: [
-      'مستودع',
-      'تخزين يومي في ممر خدمة أو منطقة عمل',
-      'داخل غرفة كهرباء أو ميكانيكا',
-      'تكديس بضائع قريبة من مرشات الحريق',
-      'تكديس مواد أو عربات أمام باب طوارئ',
-    ],
-  },
-  {
-    id: 'technical_maintenance',
-    labelAr: 'عطل فني / صيانة',
-    details: [
-      'تمديد كهرباء مكشوف أو محمّل',
-      'باب (عطل في الإغلاق التلقائي أو القفل)',
-      'إنارة طوارئ أو لوحة مخرج (EXIT)',
-      'مرش حريق أو كاشف دخان',
-      'تسرب مياه أو عطل في التمديدات',
-    ],
-  },
   {
     id: 'safety_violation',
     labelAr: 'مخالفة سلامة',
@@ -235,21 +204,41 @@ export const DEFAULT_OBSERVATION_CATEGORIES: CustomObservationCategoryOption[] =
       'عمل ساخن (Hot Work) بدون تصريح',
       'تدخين في منطقة غير مخصصة',
       'ترك معدات أو مواد خطرة بدون تأمين',
+      'عدم وجود حواجز أو لوحات تحذيرية',
     ],
   },
   {
     id: 'environmental_spill',
-    labelAr: 'اتساخ / تسرب / حالة بيئية',
+    labelAr: 'تسرب مياه / نظافة',
     details: [
-      'تسرب مياه من السقف أو ديكورات الجبس',
-      'تسرب مياه من وحدات التكييف (HVAC) أو مجاري التكثيف',
+      'تسرب مياه من السقف أو التكييف (HVAC)',
       'تسرب مياه من تمديدات السباكة أو دورات المياه',
-      'انزلاق / تجمع مياه أو سوائل على أرضية الممر أو المصاعد',
+      'تجمع مياه أو أرضية مبللة (خطر انزلاق)',
       'انسداد في تصريف المياه (صفاية / مجرى تصريف)',
-      'انسكاب زيوت أو شحوم أو بقايا طعام',
-      'تراكم نفايات أو مخلفات في ممر الطوارئ أو الدرج',
-      'أوساخ أو بقع أو مخلفات أعمال مقاولين في الموقع',
-      'روائح كريهة أو انسكاب مواد كيميائية/منظفات',
+      'انسكاب سوائل أو زيوت في الممرات أو مناطق الخدمة',
+      'تراكم نفايات أو مخلفات نظافة في الممرات أو الدرج',
+    ],
+  },
+  {
+    id: 'technical_maintenance',
+    labelAr: 'متابعة أعمال صيانة',
+    details: [
+      'تمديد كهرباء مكشوف أو لوحة كهربائية تحتاج صيانة',
+      'باب (عطل في الإغلاق التلقائي أو القفل)',
+      'عطل في التكييف أو التهوية (HVAC)',
+      'تلف في الأرضيات أو البلاط أو الجبس',
+      'عطل في الإنارة العامة في الممرات أو الغرف',
+      'متابعة أعمال صيانة هندسية أو مقاولة بالموقع',
+    ],
+  },
+  {
+    id: 'field_incident',
+    labelAr: 'واقعة ميدانية',
+    details: [
+      'احتجاز',
+      'إعاقة ممر / مخرج',
+      'انزلاق / سقوط',
+      'إتلاف ممتلكات / حادث عرضي',
     ],
   },
 ];
@@ -257,11 +246,12 @@ export const DEFAULT_OBSERVATION_CATEGORIES: CustomObservationCategoryOption[] =
 export const DEFAULT_SAFETY_FOLLOWUP_CATEGORIES: CustomObservationCategoryOption[] = [
   {
     id: 'first_aid_kits',
-    labelAr: 'صناديق الاسعافات الاولية',
+    labelAr: 'صناديق الإسعافات الأولية',
     details: [
       'تشييك يومي وسلامة المحتويات',
       'إعادة تعبئة نواقص المستلزمات الطبية',
       'استبدال مستلزمات منتهية الصلاحية',
+      'فحص سلامة الختم ونظافة الصندوق',
     ],
   },
   {
@@ -271,6 +261,7 @@ export const DEFAULT_SAFETY_FOLLOWUP_CATEGORIES: CustomObservationCategoryOption
       'فحص دوري لطفايات الحريق (الضغط والصلاحية)',
       'فحص بطانية الحريق في المطابخ (Fire Blanket)',
       'فحص نظام إطفاء الهود والمداخن (Kitchen Hood Suppression)',
+      'فحص نظام الأنسول (Ansul System)',
     ],
   },
   {
@@ -279,6 +270,8 @@ export const DEFAULT_SAFETY_FOLLOWUP_CATEGORIES: CustomObservationCategoryOption
     details: [
       'التأكد من خلو ممرات الهروب وأبواب الطوارئ من العوائق',
       'فحص لوحات الخروج (EXIT) وإضاءة الطوارئ',
+      'التأكد من سهولة فتح أقفال ومقابض الهروب (Panic Bar)',
+      'التأكد من إغلاق الأبواب المقاومة للحريق تلقائياً',
     ],
   },
   {
@@ -287,106 +280,82 @@ export const DEFAULT_SAFETY_FOLLOWUP_CATEGORIES: CustomObservationCategoryOption
     details: [
       'متابعة التزام المقاولين باشتراطات السلامة أثناء العمل',
       'التأكد من وجود تصريح عمل ساري المفعول (PTW)',
+      'التأكد من توفر طفاية حريق ومعدات الوقاية بموقع المقاول',
+      'التحقق من تأمين الموقع وتنظيفه بعد انتهاء العمل',
     ],
   },
 ];
 
 export const DEFAULT_FIRST_AID_COMPREHENSIVE_LOCATIONS: string[] = [
   'المكاتب الإدارية',
-  'مطعم حديقة الشاهي',
+  'مطعم حديقة الشاي',
   'مطعم الياسمين',
   'مطعم العنبر',
   'مطعم الزهراء',
 ];
 
-const LEGACY_V2_ENVIRONMENTAL_SPILL_DETAILS = new Set<string>([
-  'وجود أوساخ / بقع / غبار في مرش الحريق',
-  'انزلاق / انسكاب مياه أو سوائل على الأرضية',
-  'تراكم أوساخ أو نفايات في ممر الطوارئ',
-  'اتساخ أو انسداد في صفاية التصريف',
-  'انسكاب زيوت أو شحوم',
-]);
-
-const LEGACY_V2_FIRE_COMPONENT_LABELS: Partial<
-  Record<FireSystemComponentKey, string>
-> = {
-  smoke_detector: 'كاشف دخان',
-  fire_sprinklers: 'مرش حريق',
-  manual_call_point: 'كاسر يدوي',
-  alarm_bell: 'جرس إنذار',
-  fire_extinguisher: 'طفاية حريق',
-  fire_hose_reel: 'صندوق خرطوم',
-  fire_door: 'باب مقاوم للحريق',
-  fire_alarm_panel: 'لوحة إنذار FACP',
-  emergency_lighting: 'إضاءة طوارئ',
-};
-
 export const DEFAULT_OBSERVATION_CHIPS_BY_TYPE: Record<string, string[]> = {
   safety_violation: [
-    'إعاقة مخرج أو ممر طوارئ بعربات أو مواد',
     'باب طوارئ مفتوح أو مثبت بعائق',
-    'تخزين مواد داخل غرفة كهرباء أو ميكانيكا',
-    'تكديس بضائع قريبة من مرشات الإطفاء',
     'عدم التزام بمعدات الوقاية الشخصية (PPE)',
-    'تمديدات كهربائية مكشوفة أو محملة',
+    'عمل ساخن (Hot Work) بدون تصريح',
+    'تدخين في منطقة غير مخصصة',
+    'ترك معدات أو مواد خطرة بدون تأمين',
+    'عدم وجود حواجز أو لوحات تحذيرية',
   ],
   water_housekeeping: [
-    'تسرب مياه من السقف أو ديكورات الجبس',
-    'تسرب مياه من وحدات التكييف (HVAC) أو مجاري التكثيف',
+    'تسرب مياه من السقف أو التكييف (HVAC)',
     'تسرب مياه من تمديدات السباكة أو دورات المياه',
-    'انزلاق / تجمع مياه أو سوائل على أرضية الممر أو المصاعد',
+    'تجمع مياه أو أرضية مبللة (خطر انزلاق)',
     'انسداد في تصريف المياه (صفاية / مجرى تصريف)',
-    'انسكاب زيوت أو شحوم أو بقايا طعام',
-    'تراكم نفايات أو مخلفات في ممر الطوارئ أو الدرج',
-    'أوساخ أو بقع أو مخلفات أعمال مقاولين في الموقع',
-    'روائح كريهة أو انسكاب مواد كيميائية/منظفات',
+    'انسكاب سوائل أو زيوت في الممرات أو مناطق الخدمة',
+    'تراكم نفايات أو مخلفات نظافة في الممرات أو الدرج',
   ],
   field_incident: [
-    'حادث وشيك بدون إصابات',
-    'تلف بسيط في ممتلكات الفندق',
-    'احتجاز داخل مصعد',
-    'انقطاع تيار كهربائي جزئي',
+    'احتجاز',
+    'إعاقة ممر / مخرج',
+    'انزلاق / سقوط',
+    'إتلاف ممتلكات / حادث عرضي',
   ],
   maintenance_followup: [
-    'أعمال ساخنة / لحام بتصريح عمل',
-    'صيانة أنظمة الإطفاء والإنذار',
-    'أعمال كهرباء أو تكييف',
-    'أعمال دهان أو ترميم',
+    'تمديد كهرباء مكشوف أو لوحة كهربائية تحتاج صيانة',
+    'باب (عطل في الإغلاق التلقائي أو القفل)',
+    'عطل في التكييف أو التهوية (HVAC)',
+    'تلف في الأرضيات أو البلاط أو الجبس',
+    'عطل في الإنارة العامة في الممرات أو الغرف',
+    'متابعة أعمال صيانة هندسية أو مقاولة بالموقع',
   ],
 };
 
+// Balanced 6-item (3×2) Fire System Components grid — fire-system faults only
 export const DEFAULT_FIRE_COMPONENT_CHIPS: CustomFireComponentOption[] = [
   { labelAr: 'كاشف دخان / حرارة', key: 'smoke_detector' },
   { labelAr: 'مرش حريق (Sprinkler)', key: 'fire_sprinklers' },
-  { labelAr: 'كاسر يدوي (Manual Call Point)', key: 'manual_call_point' },
-  { labelAr: 'جرس إنذار / فلاشر (Sounder/Strobe)', key: 'alarm_bell' },
-  { labelAr: 'طفاية حريق (Fire Extinguisher)', key: 'fire_extinguisher' },
-  { labelAr: 'صندوق خرطوم حريق (Fire Hose Cabinet)', key: 'fire_hose_reel' },
-  { labelAr: 'باب مقاوم للحريق (Fire Door)', key: 'fire_door' },
-  { labelAr: 'لوحة إنذار (FACP)', key: 'fire_alarm_panel' },
+  { labelAr: 'كاسر يدوي / جرس إنذار (MCP / Sounder)', key: 'manual_call_point' },
+  { labelAr: 'لوحة إنذار الحريق (FACP)', key: 'fire_alarm_panel' },
   { labelAr: 'إضاءة طوارئ / لوحة مخرج (EXIT)', key: 'emergency_lighting' },
+  { labelAr: 'صندوق خرطوم / باب مقاوم للحريق', key: 'fire_hose_reel' },
 ];
 
+// Even 4-item (2×2) fault lists per component — zero orphan buttons on iPad
 export const DEFAULT_FIRE_FAULTS_BY_COMPONENT: Record<string, string[]> = {
   smoke_detector: [
     'وميض لمبة العطل / تنبيه صيانة (Fault LED)',
     'انبعاث إنذار كاذب متكرر',
     'كاشف مخلوع أو متدلي من السقف',
-    'وجود غطاء بلاستيكي أو غبار/دهان يحجب الحساس',
-    'تلف أو كسر في الهيكل الخارجي',
+    'وجود غطاء أو غبار/دهان يحجب الحساس',
   ],
   fire_sprinklers: [
     'تسرب أو تنقيط مياه من رأس المرش',
     'وجود عائق أو تخزين مرتفع يحجب تغطية المرش',
-    'وجود طلاء (بوية) أو أوساخ/غبار كثيف على رأس المرش',
-    'تلف ميكانيكي أو انبعاج في رأس المرش أو الإطار',
-    'غطاء الحماية (Escutcheon) مفقود أو ساقط',
+    'وجود طلاء (بوية) أو أوساخ كثيف على رأس المرش',
+    'تلف ميكانيكي أو سقوط غطاء الحماية (Escutcheon)',
   ],
   manual_call_point: [
-    'زجاج مكسور أو مضغوط (يحتاج إعادة ضبط)',
+    'زجاج كاسر مكسور أو مضغوط (يحتاج إعادة ضبط)',
     'الغطاء الواقي الشفاف مفقود أو مكسور',
+    'صوت جرس الإنذار أو الفلاشر (Strobe) لا يعمل',
     'عطل في لمبة البيان أو فصل في التوصيل',
-    'محجوب بأثاث أو لوحات إعلانية',
   ],
   alarm_bell: [
     'صوت ضعيف أو متقطع أثناء الاختبار',
@@ -399,14 +368,12 @@ export const DEFAULT_FIRE_FAULTS_BY_COMPONENT: Record<string, string[]> = {
     'انتهاء تاريخ الفحص الدوري أو الصلاحية',
     'تيلة الأمان أو الختم البلاستيكي مفقود',
     'تلف في الخرطوم أو الفوهة أو جسم الطفاية',
-    'مفقودة من موقعها أو محجوبة بعوائق',
   ],
   fire_hose_reel: [
-    'تسرب مياه من المحبس الداخلي',
-    'تشابك الخرطوم أو تمزقه أو تلف القاذف',
-    'باب الصندوق مكسور أو عالق ولا يفتح بسلاسة',
-    'الصندوق محجوب بمعدات أو عوائق',
-    'نقص في محتويات الصندوق (طفاية / مفتاح ربط)',
+    'تسرب مياه من المحبس الداخلي أو الخرطوم',
+    'باب الصندوق مكسور أو محجوب بعوائق',
+    'الباب المقاوم للحريق لا يُغلق تلقائياً (عطل الدفاش)',
+    'عطل في مقبض الهروب (Panic Bar) أو شريط منع الدخان',
   ],
   fire_door: [
     'الباب لا يُغلق تلقائياً بالكامل (عطل في الدفاش)',
@@ -418,12 +385,12 @@ export const DEFAULT_FIRE_FAULTS_BY_COMPONENT: Record<string, string[]> = {
     'ظهور إشارة عطل عام (System Trouble / Fault)',
     'صوت تنبيه داخلي مستمر في اللوحة',
     'فصل في أحد الخطوط أو المناطق (Zone Fault)',
-    'عطل في البطاريات الاحتياطية أو مصدر الطاقة',
+    'عطل في مصدر التغذية الكهربائية للوحة',
   ],
   emergency_lighting: [
     'الإضاءة مطفأة بالكامل أو ضعيفة',
-    'عطل في البطارية الاحتياطية عند انقطاع التيار',
-    'اللوحة الإرشادية مكسورة أو غير واضحة',
+    'وميض مستمر أو عطل في التغذية الكهربائية',
+    'اللوحة الإرشادية (EXIT) مكسورة أو غير واضحة',
     'مائلة أو غير مثبتة بإحكام في السقف/الجدار',
   ],
 };
@@ -689,24 +656,32 @@ export function sanitizeReportBuilderConfig(
       parsed.push({ key, labelAr, workflowTrack, category });
     }
     if (parsed.length > 0) {
+      // Upgrade hamza spelling on safety_followup for pre-v6 cached configs
+      const normalizedTypes = parsed.map((rt) =>
+        rt.key === 'safety_followup' && rt.labelAr === 'متابعة اعمال السلامة'
+          ? { ...rt, labelAr: 'متابعة أعمال السلامة' }
+          : rt
+      );
       if (
         rawVersion < 4 &&
-        !parsed.some((rt) => isSafetyFollowupReportType(rt.key, rt.labelAr))
+        !normalizedTypes.some((rt) =>
+          isSafetyFollowupReportType(rt.key, rt.labelAr)
+        )
       ) {
-        parsed.push({
+        normalizedTypes.push({
           key: 'safety_followup',
-          labelAr: 'متابعة اعمال السلامة',
+          labelAr: 'متابعة أعمال السلامة',
           workflowTrack: 'report_issue',
           category: 'report',
         });
       }
-      reportTypes = parsed;
+      reportTypes = normalizedTypes;
     }
   }
 
-  // 3. 2-Tier Observation Categories & Specific Details (Tier 2A + Tier 2B)
+  // 3. Observation Categories & Specific Details (v6 removes overlap with clean even 2B grids)
   let observationCategories = defaults.observationCategories;
-  if (Array.isArray(obj.observationCategories)) {
+  if (rawVersion >= 6 && Array.isArray(obj.observationCategories)) {
     const seenIds = new Set<string>();
     const seenLabels = new Set<string>();
     const parsed: CustomObservationCategoryOption[] = [];
@@ -726,28 +701,12 @@ export function sanitizeReportBuilderConfig(
       const fallbackDefault = DEFAULT_OBSERVATION_CATEGORIES.find(
         (d) => d.id === id || d.labelAr === labelAr
       );
-      let resolvedDetails =
+      const resolvedDetails =
         cleanedDetails.length > 0
           ? cleanedDetails
           : fallbackDefault
             ? [...fallbackDefault.details]
             : [labelAr];
-
-      // Upgrade v1/v2 environmental_spill details to the expanded v3 water/housekeeping list
-      // while preserving any custom Support (0000) additions.
-      if (
-        rawVersion < 3 &&
-        (id === 'environmental_spill' ||
-          labelAr === 'اتساخ / تسرب / حالة بيئية') &&
-        fallbackDefault
-      ) {
-        const extraCustom = cleanedDetails.filter(
-          (d) =>
-            !LEGACY_V2_ENVIRONMENTAL_SPILL_DETAILS.has(d) &&
-            !fallbackDefault.details.includes(d)
-        );
-        resolvedDetails = [...fallbackDefault.details, ...extraCustom];
-      }
 
       parsed.push({
         id,
@@ -760,7 +719,7 @@ export function sanitizeReportBuilderConfig(
     }
   }
 
-  // 3B. Dedicated Safety Follow-up Categories ("متابعة اعمال السلامة")
+  // 3B. Dedicated Safety Follow-up Categories ("متابعة أعمال السلامة")
   let safetyFollowupCategories =
     defaults.safetyFollowupCategories ||
     DEFAULT_SAFETY_FOLLOWUP_CATEGORIES.map((cat) => ({
@@ -775,9 +734,15 @@ export function sanitizeReportBuilderConfig(
       const entry = obj.safetyFollowupCategories[i];
       if (!entry || typeof entry !== 'object') continue;
       const rec = entry as Record<string, unknown>;
-      const labelAr = cleanLabel(rec.labelAr ?? rec.ar ?? rec.label);
-      if (!labelAr || seenLabels.has(labelAr)) continue;
+      let labelAr = cleanLabel(rec.labelAr ?? rec.ar ?? rec.label);
       const rawId = cleanLabel(rec.id) || `sf_cat_${i + 1}`;
+      if (
+        rawVersion < 6 &&
+        (rawId === 'first_aid_kits' || labelAr === 'صناديق الاسعافات الاولية')
+      ) {
+        labelAr = 'صناديق الإسعافات الأولية';
+      }
+      if (!labelAr || seenLabels.has(labelAr)) continue;
       const id = seenIds.has(rawId) ? `${rawId}_${i + 1}` : rawId;
       seenIds.add(id);
       seenLabels.add(labelAr);
@@ -787,15 +752,49 @@ export function sanitizeReportBuilderConfig(
       const fallbackDefault = DEFAULT_SAFETY_FOLLOWUP_CATEGORIES.find(
         (d) => d.id === id || d.labelAr === labelAr
       );
+      let resolvedDetails =
+        cleanedDetails.length > 0
+          ? cleanedDetails
+          : fallbackDefault
+            ? [...fallbackDefault.details]
+            : [labelAr];
+      if (
+        rawVersion < 6 &&
+        (id === 'restaurants_offices_fire_equipment' ||
+          labelAr === 'معدات الإطفاء في المطاعم والمكاتب') &&
+        !resolvedDetails.includes('فحص نظام الأنسول (Ansul System)')
+      ) {
+        resolvedDetails = [
+          ...resolvedDetails,
+          'فحص نظام الأنسول (Ansul System)',
+        ];
+      }
+      if (
+        rawVersion < 6 &&
+        (id === 'first_aid_kits' || isFirstAidCategory(id, labelAr)) &&
+        !resolvedDetails.includes('فحص سلامة الختم ونظافة الصندوق')
+      ) {
+        resolvedDetails = [
+          ...resolvedDetails,
+          'فحص سلامة الختم ونظافة الصندوق',
+        ];
+      }
+      if (
+        rawVersion < 6 &&
+        fallbackDefault &&
+        (id === 'emergency_exits_routes' || id === 'work_permits_contractors')
+      ) {
+        const missingDefaults = fallbackDefault.details.filter(
+          (d) => !resolvedDetails.includes(d)
+        );
+        if (missingDefaults.length > 0) {
+          resolvedDetails = [...resolvedDetails, ...missingDefaults];
+        }
+      }
       parsed.push({
         id,
         labelAr,
-        details:
-          cleanedDetails.length > 0
-            ? cleanedDetails
-            : fallbackDefault
-              ? [...fallbackDefault.details]
-              : [labelAr],
+        details: resolvedDetails,
       });
     }
     if (parsed.length > 0) {
@@ -843,9 +842,9 @@ export function sanitizeReportBuilderConfig(
     }
   }
 
-  // 5. Fire Component Chips (auto-upgrades legacy v1/v2 default labels to detailed v3 labels)
+  // 5. Fire Component Chips (upgrade pre-v6 to balanced 6-item 3×2 fire-system grid)
   let fireComponentChips = defaults.fireComponentChips;
-  if (Array.isArray(obj.fireComponentChips)) {
+  if (rawVersion >= 6 && Array.isArray(obj.fireComponentChips)) {
     const seen = new Set<string>();
     const parsed: CustomFireComponentOption[] = [];
     for (const entry of obj.fireComponentChips) {
@@ -856,21 +855,13 @@ export function sanitizeReportBuilderConfig(
         parsed.push({ labelAr, key: 'other_component' });
       } else if (entry && typeof entry === 'object') {
         const rec = entry as Record<string, unknown>;
-        let labelAr = cleanLabel(rec.labelAr ?? rec.ar);
+        const labelAr = cleanLabel(rec.labelAr ?? rec.ar);
         if (!labelAr) continue;
         const key = VALID_FIRE_COMPONENT_KEYS.has(
           rec.key as FireSystemComponentKey
         )
           ? (rec.key as FireSystemComponentKey)
           : 'other_component';
-        if (rawVersion < 3 && LEGACY_V2_FIRE_COMPONENT_LABELS[key] === labelAr) {
-          const upgraded = DEFAULT_FIRE_COMPONENT_CHIPS.find(
-            (d) => d.key === key
-          );
-          if (upgraded) {
-            labelAr = upgraded.labelAr;
-          }
-        }
         if (seen.has(labelAr)) continue;
         seen.add(labelAr);
         parsed.push({ labelAr, key });
@@ -881,7 +872,7 @@ export function sanitizeReportBuilderConfig(
     }
   }
 
-  // 6. Fire Fault Chips (global fallback) & Component-Specific Fire Fault Map
+  // 6. Fire Fault Chips (global fallback) & Component-Specific Fire Fault Map (even 4-item grids in v6)
   let fireFaultChips = defaults.fireFaultChips;
   if (Array.isArray(obj.fireFaultChips)) {
     const parsed = dedupeStrings(obj.fireFaultChips);
@@ -897,6 +888,7 @@ export function sanitizeReportBuilderConfig(
     ])
   );
   if (
+    rawVersion >= 6 &&
     obj.fireFaultsByComponent &&
     typeof obj.fireFaultsByComponent === 'object'
   ) {

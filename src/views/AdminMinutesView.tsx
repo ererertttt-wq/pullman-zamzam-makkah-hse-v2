@@ -17,7 +17,7 @@ import {
   User,
   UserCheck,
 } from 'lucide-react';
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
   buildOfficialStamp,
   OfficialDigitalStampCard,
@@ -67,6 +67,8 @@ interface AdminMinutesViewProps {
     managerDecisionNote?: string;
   }) => Promise<void> | void;
   onRequestVoidMinute: (minute: AdminViolationMinute) => void;
+  preselectedEmployeeId?: string | null;
+  preselectNonce?: number;
 }
 
 const VIOLATION_OPTIONS: Array<{
@@ -80,6 +82,11 @@ const VIOLATION_OPTIONS: Array<{
     labelAr: 'عدم الرد على كول سنتر السلامة (الرقم 13)',
     defaultPoints: 10,
     defaultCallStatus: 'no_answer',
+  },
+  {
+    id: 'unexcused_absence',
+    labelAr: 'غياب عن الوردية بدون عذر',
+    defaultPoints: 15,
   },
   {
     id: 'duty_negligence',
@@ -148,6 +155,8 @@ export function AdminMinutesView({
   onSupervisorApprove,
   onManagerApprove,
   onRequestVoidMinute,
+  preselectedEmployeeId,
+  preselectNonce,
 }: AdminMinutesViewProps) {
   const isManager =
     isSafetyManagerAccount(currentUser) || currentUser.role === 'manager';
@@ -213,16 +222,20 @@ export function AdminMinutesView({
   const [actionError, setActionError] = useState<string | null>(null);
   const [submittingAction, setSubmittingAction] = useState(false);
 
-  // Searchable employee directory (excludes core Support 0000 and Safety Manager 3569)
+  // Searchable employee directory (excludes core Support 0000, Safety Manager 3569, and QA test account #9999)
   const searchableEmployees = useMemo(() => {
     return users
       .filter(
         (u) =>
           !isSupportAccount(u) &&
+          !isQaTestAccount(u) &&
           !isSafetyManagerAccount(u) &&
           u.role !== 'manager' &&
-          u.loginId !== '0000' &&
-          u.loginId !== '3569'
+          String(u.loginId || '').trim() !== '0000' &&
+          String(u.loginId || '').trim() !== '3569' &&
+          String(u.loginId || '').trim() !== '9999' &&
+          String(u.id || '').trim().toLowerCase() !== 'core-qa-9999' &&
+          String(u.username || '').trim().toLowerCase() !== 'qa.tester'
       )
       .sort((a, b) =>
         getLocalizedUserName(a, 'ar').localeCompare(
@@ -231,6 +244,26 @@ export function AdminMinutesView({
         )
       );
   }, [users]);
+
+  // Allow quick jump from Performance & Alerts tab directly into Create Minute with that employee pre-selected
+  useEffect(() => {
+    if (!preselectedEmployeeId || !canCreateMinute) return;
+    const matched = searchableEmployees.find(
+      (emp) =>
+        emp.id === preselectedEmployeeId ||
+        String(emp.loginId || '').trim() ===
+          String(preselectedEmployeeId).trim()
+    );
+    if (!matched) return;
+    setSelectedEmployeeId(matched.id);
+    if (matched.assignedShift || matched.defaultShift) {
+      setShift(matched.assignedShift || matched.defaultShift || 'morning');
+    }
+    setEmployeeSearch('');
+    setFormError(null);
+    setFormSuccess(null);
+    setActiveTab('create');
+  }, [preselectedEmployeeId, preselectNonce, canCreateMinute, searchableEmployees]);
 
   const filteredEmployeeChoices = useMemo(() => {
     const q = employeeSearch.trim().toLowerCase();
@@ -443,8 +476,14 @@ export function AdminMinutesView({
       violationTypeLabelAr:
         violationTitle.trim() || getViolationLabel(violationType),
       safetyCallCenterExt: '13',
-      callCenterStatus,
-      callAttemptTime: callAttemptTime.trim() || timeHHMM,
+      callCenterStatus:
+        violationType === 'call_center_no_response'
+          ? callCenterStatus
+          : 'answered',
+      callAttemptTime:
+        violationType === 'call_center_no_response'
+          ? callAttemptTime.trim() || timeHHMM
+          : undefined,
       location: location.trim() || 'فندق بولمان زمزم مكة',
       summary: violationSummary.trim(),
       deductionPoints: Math.max(0, Math.min(50, Math.round(deductionPoints))),
@@ -667,7 +706,13 @@ export function AdminMinutesView({
         {/* Body */}
         <div className="p-4 sm:p-5 space-y-4">
           {/* Employee & Call Center 13 Info Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div
+            className={`grid grid-cols-1 ${
+              minute.violationType === 'call_center_no_response'
+                ? 'md:grid-cols-3'
+                : 'md:grid-cols-2'
+            } gap-3`}
+          >
             <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1">
               <p className="text-[11px] font-extrabold text-[#5F6862]">
                 بيانات الموظف المعني
@@ -700,32 +745,34 @@ export function AdminMinutesView({
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1.5">
-              <p className="text-[11px] font-extrabold text-[#5F6862]">
-                مؤشر اتصال كول سنتر السلامة (الرقم {minute.safetyCallCenterExt || '13'})
-              </p>
-              <div className="flex items-center gap-2">
-                {minute.callCenterStatus === 'answered' ? (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-black">
-                    <PhoneCall className="w-3.5 h-3.5" />
-                    <span>تم الرد على الرقم 13</span>
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-900 text-xs font-black">
-                    <PhoneMissed className="w-3.5 h-3.5" />
-                    <span>لم يتم الرد على الرقم 13</span>
-                  </span>
+            {minute.violationType === 'call_center_no_response' && (
+              <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1.5">
+                <p className="text-[11px] font-extrabold text-[#5F6862]">
+                  مؤشر اتصال كول سنتر السلامة (الرقم {minute.safetyCallCenterExt || '13'})
+                </p>
+                <div className="flex items-center gap-2">
+                  {minute.callCenterStatus === 'answered' ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 border border-emerald-300 text-emerald-900 text-xs font-black">
+                      <PhoneCall className="w-3.5 h-3.5" />
+                      <span>تم الرد على الرقم 13</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-100 border border-rose-300 text-rose-900 text-xs font-black">
+                      <PhoneMissed className="w-3.5 h-3.5" />
+                      <span>لم يتم الرد على الرقم 13</span>
+                    </span>
+                  )}
+                </div>
+                {minute.callAttemptTime && (
+                  <p className="text-[11px] font-bold text-[#4B5563]">
+                    وقت الاتصال:{' '}
+                    <span dir="ltr" className="font-mono-tabular">
+                      {minute.callAttemptTime}
+                    </span>
+                  </p>
                 )}
               </div>
-              {minute.callAttemptTime && (
-                <p className="text-[11px] font-bold text-[#4B5563]">
-                  وقت الاتصال:{' '}
-                  <span dir="ltr" className="font-mono-tabular">
-                    {minute.callAttemptTime}
-                  </span>
-                </p>
-              )}
-            </div>
+            )}
 
             <div className="p-3 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-1">
               <p className="text-[11px] font-extrabold text-[#5F6862]">
@@ -1401,72 +1448,74 @@ export function AdminMinutesView({
             </div>
           </div>
 
-          {/* 3. Safety Call Center Extension 13 Indicator */}
-          <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-[#3B443B]">
-                <PhoneCall className="w-4 h-4 text-[#4ADE80]" />
-                <span>3. حالة الاتصال بكول سنتر السلامة — الرقم (13)</span>
-              </label>
-              <span className="px-2.5 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] text-xs font-mono-tabular font-black">
-                التحويلة المعتمدة: 13
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setCallCenterStatus('answered')}
-                className={`p-3 rounded-xl border-2 text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 ${
-                  callCenterStatus === 'answered'
-                    ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
-                    : 'bg-white text-emerald-900 border-[#DCE3DC] hover:border-emerald-400'
-                }`}
-              >
-                <PhoneCall className="w-4 h-4" />
-                <span>تم الرد (الرقم 13)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setCallCenterStatus('no_answer')}
-                className={`p-3 rounded-xl border-2 text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 ${
-                  callCenterStatus === 'no_answer'
-                    ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
-                    : 'bg-white text-rose-900 border-[#DCE3DC] hover:border-rose-400'
-                }`}
-              >
-                <PhoneMissed className="w-4 h-4" />
-                <span>لم يتم الرد (الرقم 13)</span>
-              </button>
-
-              <div>
-                <label className="block text-[11px] font-extrabold text-[#5F6862] mb-1">
-                  وقت محاولة الاتصال بالرقم 13
+          {/* 3. Safety Call Center Extension 13 Indicator (ONLY when Call Center No-Response is selected) */}
+          {violationType === 'call_center_no_response' && (
+            <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-3 overflow-x-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs sm:text-sm font-black text-[#3B443B]">
+                  <PhoneCall className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                  <span>3. حالة الاتصال بكول سنتر السلامة — الرقم (13)</span>
                 </label>
-                <input
-                  type="time"
-                  value={callAttemptTime}
-                  onChange={(e) => setCallAttemptTime(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-white border border-[#DCE3DC] text-xs font-mono-tabular font-black text-[#2B332B]"
-                />
+                <span className="px-2.5 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] text-xs font-mono-tabular font-black shrink-0">
+                  التحويلة المعتمدة: 13
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setCallCenterStatus('answered')}
+                  className={`p-3 rounded-xl border-2 text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 min-w-0 ${
+                    callCenterStatus === 'answered'
+                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
+                      : 'bg-white text-emerald-900 border-[#DCE3DC] hover:border-emerald-400'
+                  }`}
+                >
+                  <PhoneCall className="w-4 h-4 shrink-0" />
+                  <span>تم الرد (الرقم 13)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setCallCenterStatus('no_answer')}
+                  className={`p-3 rounded-xl border-2 text-xs sm:text-sm font-black transition cursor-pointer flex items-center justify-center gap-2 min-w-0 ${
+                    callCenterStatus === 'no_answer'
+                      ? 'bg-rose-600 text-white border-rose-700 shadow-xs'
+                      : 'bg-white text-rose-900 border-[#DCE3DC] hover:border-rose-400'
+                  }`}
+                >
+                  <PhoneMissed className="w-4 h-4 shrink-0" />
+                  <span>لم يتم الرد (الرقم 13)</span>
+                </button>
+
+                <div className="min-w-0 w-full max-w-full overflow-hidden">
+                  <label className="block text-[11px] font-extrabold text-[#5F6862] mb-1 truncate">
+                    وقت محاولة الاتصال بالرقم 13
+                  </label>
+                  <input
+                    type="time"
+                    value={callAttemptTime}
+                    onChange={(e) => setCallAttemptTime(e.target.value)}
+                    className="block w-full max-w-full min-w-0 box-border appearance-none h-10 px-3 rounded-xl bg-white border border-[#DCE3DC] text-xs font-mono-tabular font-black text-[#2B332B]"
+                  />
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* 4. Discipline Deduction Points & Shift/Location */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-2.5">
+            <div className="p-4 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] space-y-2.5 min-w-0">
               <label className="block text-xs sm:text-sm font-black text-[#3B443B]">
-                4. نقاط الخصم من مؤشر الانضباط في ملف الموظف
+                {violationType === 'call_center_no_response' ? '4.' : '3.'} نقاط الخصم من مؤشر الانضباط في ملف الموظف
               </label>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-4 sm:grid-cols-7 gap-2 items-stretch">
                 {QUICK_DEDUCTION_CHIPS.map((pts) => (
                   <button
                     key={pts}
                     type="button"
                     onClick={() => setDeductionPoints(pts)}
-                    className={`px-3 py-1.5 rounded-lg border text-xs font-mono-tabular font-black transition cursor-pointer ${
+                    className={`h-9 px-2 rounded-lg border text-xs font-mono-tabular font-black transition cursor-pointer flex items-center justify-center ${
                       deductionPoints === pts
                         ? 'bg-rose-700 text-white border-rose-800'
                         : 'bg-white text-[#2B332B] border-[#DCE3DC] hover:border-rose-400'
@@ -1475,18 +1524,24 @@ export function AdminMinutesView({
                     -{pts}
                   </button>
                 ))}
-                <input
-                  type="number"
-                  min={0}
-                  max={50}
-                  value={deductionPoints}
-                  onChange={(e) =>
-                    setDeductionPoints(
-                      Math.max(0, Math.min(50, Number(e.target.value) || 0))
-                    )
-                  }
-                  className="w-20 h-8 px-2.5 rounded-lg bg-white border border-[#DCE3DC] text-xs font-mono-tabular font-black text-[#2B332B] text-center"
-                />
+                <div className="col-span-2 sm:col-span-1 flex items-center h-9 px-2 rounded-lg bg-white border border-[#DCE3DC] focus-within:border-[#3B443B] min-w-0">
+                  <span className="text-[11px] font-black text-[#5F6862] select-none">
+                    -
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    aria-label="نقاط خصم مخصصة"
+                    value={deductionPoints}
+                    onChange={(e) =>
+                      setDeductionPoints(
+                        Math.max(0, Math.min(50, Number(e.target.value) || 0))
+                      )
+                    }
+                    className="w-full min-w-0 h-full bg-transparent text-xs font-mono-tabular font-black text-[#2B332B] text-center focus:outline-none"
+                  />
+                </div>
               </div>
               <p className="text-[11px] font-semibold text-[#5F6862]">
                 تُخصم النقاط تلقائياً من مؤشر الانضباط للموظف فور الاعتماد النهائي من مدير السلامة.

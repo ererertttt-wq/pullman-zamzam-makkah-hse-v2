@@ -24,6 +24,7 @@ import {
   getEntryReasonText,
   isOnDutyAttendanceEntry,
 } from './attendanceHelpers';
+import { formatActiveWorkHandoverSummaryLine } from './activeWorksConfig';
 import {
   formatMakkahDateAndTimeWithShift,
   formatMakkahDateTimeWithShift,
@@ -38,11 +39,12 @@ import { sanitizeImageDataUrl } from './security';
 import {
   cleanMessageBody,
   getAttendanceLabelOfficial,
-  getDefaultShiftHours,
   getDutyManagerConfirmationLabel,
   getEquipmentCustodyLabel,
+  getExportShiftHours,
   getHospitalLabel,
   getMedicalActionLabel,
+  resolveDynamicShiftSummaryNotes,
   getMedicalCaseTypeLabel,
   getMedicalHealthStatusLabel,
   getMedicalReportingSourceLabel,
@@ -1174,7 +1176,7 @@ export async function generateShiftAttendanceCardBlob(
 ): Promise<Blob> {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
   const shiftEn = translateSystemKey(rec.shift, 'en');
-  const defaultHours = getDefaultShiftHours(rec.shift);
+  const defaultHours = getExportShiftHours(rec.shift);
   const markedEntries = (rec.entries || []).filter((e) => e.status !== 'unmarked');
   const summary = computeAttendanceSummary(markedEntries);
   const autoCount = summary.autoPresent || 0;
@@ -1206,9 +1208,10 @@ export async function generateShiftAttendanceCardBlob(
     });
   }
 
-  if (rec.notes?.trim()) {
+  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(rec);
+  if (resolvedSummaryNotes.trim()) {
     rosterRows.push({
-      ar: `الملخص التشغيلي للوردية: ${cleanMessageBody(rec.notes)}`,
+      ar: `الملخص التشغيلي للوردية: ${cleanMessageBody(resolvedSummaryNotes)}`,
       en: 'Operational Shift Summary',
     });
   }
@@ -2238,7 +2241,6 @@ export async function generateShiftHandoverCardBlob(
   _lang: Language = 'ar'
 ): Promise<Blob> {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
-  const defaultHours = getDefaultShiftHours(rec.shift);
   const mobileAr = getEquipmentCustodyLabel(rec.departmentMobileStatus, 'ar');
   const mobileEn = getEquipmentCustodyLabel(rec.departmentMobileStatus, 'en');
   const radioAr = getEquipmentCustodyLabel(rec.radioDeviceStatus, 'ar');
@@ -2288,6 +2290,18 @@ export async function generateShiftHandoverCardBlob(
     });
   }
 
+  if (Array.isArray(rec.openActiveWorks) && rec.openActiveWorks.length > 0) {
+    const formattedList = rec.openActiveWorks
+      .map((w, i) => `${i + 1}. ${formatActiveWorkHandoverSummaryLine(w)}`)
+      .join(' • ');
+    rows.push({
+      labelAr: `الأعمال القائمة المسلَّمة للوردية القادمة (${rec.openActiveWorks.length})`,
+      labelEn: `Open Active Works Handed Over (${rec.openActiveWorks.length})`,
+      valueAr: formattedList,
+      ar: `الأعمال القائمة المسلَّمة للوردية القادمة (${rec.openActiveWorks.length}): ${formattedList}`,
+    });
+  }
+
   if (rec.otherEquipmentNotes?.trim()) {
     rows.push({
       labelAr: 'عهدة وأجهزة إضافية',
@@ -2310,7 +2324,7 @@ export async function generateShiftHandoverCardBlob(
         {
           labelAr: 'الوردية',
           labelEn: 'Shift',
-          value: `${shiftAr} (${defaultHours.from}-${defaultHours.to})`,
+          value: shiftAr,
           ar: shiftAr,
           en: 'Shift',
         },
@@ -2353,7 +2367,10 @@ export async function generateShiftHandoverCardBlob(
               : 'Inspections',
           value:
             typeof rec.netShiftTasksCount === 'number'
-              ? `${rec.netShiftTasksCount} مهمة / جولة`
+              ? typeof rec.pendingApprovalShiftTasksCount === 'number' &&
+                rec.pendingApprovalShiftTasksCount > 0
+                ? `${rec.netShiftTasksCount} (معتمد ${rec.approvedShiftTasksCount ?? 0} · بانتظار الاعتماد ${rec.pendingApprovalShiftTasksCount})`
+                : `${rec.netShiftTasksCount} مهمة / جولة`
               : `${rec.completedInspectionsCount ?? 0} جولة`,
           ar: `${typeof rec.netShiftTasksCount === 'number' ? rec.netShiftTasksCount : (rec.completedInspectionsCount ?? 0)}`,
           en:

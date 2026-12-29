@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  FileWarning,
   Printer,
   ShieldAlert,
   ShieldCheck,
@@ -59,6 +60,7 @@ interface EmployeePerformanceViewProps {
   onAcknowledgeAlert: (alertId: string) => Promise<void> | void;
   onDeleteAlert?: (alertId: string) => Promise<void> | void;
   onPrintEvaluation: (evaluation: EmployeeMonthlyEvaluation) => void;
+  onDraftAdminMinute?: (user: UserAccount) => void;
 }
 
 type TrackFilter = 'all' | 'supervisor' | 'officer';
@@ -78,6 +80,7 @@ export function EmployeePerformanceView({
   onAcknowledgeAlert,
   onDeleteAlert,
   onPrintEvaluation,
+  onDraftAdminMinute,
 }: EmployeePerformanceViewProps) {
   const isAr = lang === 'ar';
   const isSafetyManager = canManagePerformanceAlerts(currentUser);
@@ -302,8 +305,8 @@ export function EmployeePerformanceView({
           </div>
           <div className="text-[10px] text-[#991B1B]/80 font-semibold mt-0.5">
             {isAr
-              ? 'مهام <80% أو امتثال إشرافي <85% أو بلاغات متأخرة'
-              : 'Tasks <80% / Supervisory <85% / Overdue Reports'}
+              ? 'مهام <80% أو امتثال إشرافي <85% أو غياب بدون عذر'
+              : 'Tasks <80% / Supervisory <85% / Unexcused Absences'}
           </div>
         </div>
 
@@ -354,6 +357,20 @@ export function EmployeePerformanceView({
                       {isAr ? 'الامتثال:' : 'Score:'}{' '}
                       {cand.metricsSnapshot.complianceScore}%
                     </span>
+                    {(cand.metricsSnapshot.unexcusedAbsences ?? 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-[#FEE2E2] text-[#991B1B] border border-[#FCA5A5] text-[10px] font-extrabold font-mono-tabular">
+                        {isAr
+                          ? `غياب بدون عذر: ${cand.metricsSnapshot.unexcusedAbsences}`
+                          : `Unexcused Absences: ${cand.metricsSnapshot.unexcusedAbsences}`}
+                      </span>
+                    )}
+                    {(cand.metricsSnapshot.lateArrivalsCount ?? 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-extrabold font-mono-tabular">
+                        {isAr
+                          ? `تأخر: ${cand.metricsSnapshot.lateArrivalsCount}`
+                          : `Late: ${cand.metricsSnapshot.lateArrivalsCount}`}
+                      </span>
+                    )}
                     {cand.alreadyIssuedInMonth && (
                       <span className="px-2 py-0.5 rounded-md bg-[#DCFCE7] text-[#166534] border border-[#86EFAC] text-[10px] font-extrabold">
                         {isAr ? 'تم إرسال التنبيه الآلي' : 'Auto Alert Sent'}
@@ -367,7 +384,19 @@ export function EmployeePerformanceView({
                   </ul>
                 </div>
 
-                <div className="shrink-0">
+                <div className="shrink-0 flex flex-wrap items-center gap-2">
+                  {onDraftAdminMinute && (
+                    <button
+                      type="button"
+                      onClick={() => onDraftAdminMinute(cand.targetUser)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FEE2E2] hover:bg-[#FCA5A5]/60 text-[#991B1B] border border-[#FCA5A5] text-xs font-extrabold transition cursor-pointer"
+                    >
+                      <FileWarning className="w-3.5 h-3.5" />
+                      <span>
+                        {isAr ? 'تحرير محضر إداري' : 'Draft Admin Minute'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -448,6 +477,9 @@ export function EmployeePerformanceView({
                     {isAr ? 'المؤشر الرئيسي' : 'Primary KPI'}
                   </th>
                   <th className="py-2.5 px-3 text-center font-extrabold">
+                    {isAr ? 'غياب بدون عذر / تأخر' : 'Absence / Late'}
+                  </th>
+                  <th className="py-2.5 px-3 text-center font-extrabold">
                     {isAr ? 'التنبيهات' : 'Alerts'}
                   </th>
                   <th className="py-2.5 px-3 text-center font-extrabold">
@@ -505,6 +537,38 @@ export function EmployeePerformanceView({
                           `Shifts ${ev.presentDays} · Tasks ${ev.tasksCompleted}/${ev.tasksAssigned} · Insp ${ev.inspectionsConducted}`
                         )}
                       </td>
+                      <td className="py-3 px-3 text-center">
+                        <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                          <span
+                            title={
+                              isAr
+                                ? 'غياب بدون عذر (مستثنى الإجازات والراحة OFF)'
+                                : 'Unexcused absences (excludes approved/sick leave & OFF)'
+                            }
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono-tabular font-extrabold border whitespace-nowrap ${
+                              ev.unexcusedAbsences > 0
+                                ? 'bg-[#FEE2E2] text-[#991B1B] border-[#FCA5A5]'
+                                : 'bg-[#F4F6F4] text-[#4B5563] border-[#D8DFD8]'
+                            }`}
+                          >
+                            {isAr ? 'غياب:' : 'Abs:'} {ev.unexcusedAbsences}
+                          </span>
+                          <span
+                            title={
+                              isAr
+                                ? 'حالات التأخر عن بداية الوردية (مستثنى الإجازات والراحة OFF)'
+                                : 'Late arrivals (excludes approved/sick leave & OFF)'
+                            }
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono-tabular font-extrabold border whitespace-nowrap ${
+                              ev.lateArrivalsCount > 0
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-[#F4F6F4] text-[#4B5563] border-[#D8DFD8]'
+                            }`}
+                          >
+                            {isAr ? 'تأخر:' : 'Late:'} {ev.lateArrivalsCount}
+                          </span>
+                        </div>
+                      </td>
                       <td
                         className="py-3 px-3 text-center font-mono-tabular font-extrabold"
                         onClick={(e) => {
@@ -530,9 +594,15 @@ export function EmployeePerformanceView({
                       </td>
                       <td className="py-3 px-3 text-center">
                         {!ev.hasAttendanceData ? (
-                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8] text-[11px] font-extrabold whitespace-nowrap">
-                            لا يوجد دوام مسجل
-                          </span>
+                          ev.unexcusedAbsences > 0 ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-[#FEE2E2] text-[#991B1B] border border-[#FCA5A5] text-[11px] font-extrabold whitespace-nowrap">
+                              {isAr ? 'غياب بدون عذر' : 'Unexcused Absence'}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-lg bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8] text-[11px] font-extrabold whitespace-nowrap">
+                              لا يوجد دوام مسجل
+                            </span>
+                          )
                         ) : (
                           <span
                             className={`inline-flex items-center px-2.5 py-0.5 rounded-lg font-mono-tabular font-black ${
@@ -614,6 +684,26 @@ export function EmployeePerformanceView({
                 )}
                 <span className="px-2.5 py-0.5 rounded-lg bg-[#EEF2EE] text-[#3B443B] text-[11px] font-extrabold font-mono-tabular">
                   الورديات الحاضرة: {activeEvaluation.presentDays}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-tabular border ${
+                    activeEvaluation.unexcusedAbsences > 0
+                      ? 'bg-[#FEE2E2] text-[#991B1B] border-[#FCA5A5]'
+                      : 'bg-[#F4F6F4] text-[#4B5563] border-[#D8DFD8]'
+                  }`}
+                >
+                  {isAr ? 'غياب بدون عذر:' : 'Unexcused Absence:'}{' '}
+                  {activeEvaluation.unexcusedAbsences}
+                </span>
+                <span
+                  className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold font-mono-tabular border ${
+                    activeEvaluation.lateArrivalsCount > 0
+                      ? 'bg-amber-50 text-amber-800 border-amber-200'
+                      : 'bg-[#F4F6F4] text-[#4B5563] border-[#D8DFD8]'
+                  }`}
+                >
+                  {isAr ? 'تأخر:' : 'Late:'}{' '}
+                  {activeEvaluation.lateArrivalsCount}
                 </span>
                 <span
                   className={`px-2.5 py-0.5 rounded-lg text-[11px] font-black font-mono-tabular border ${
@@ -779,6 +869,65 @@ export function EmployeePerformanceView({
             )}
           </div>
 
+          {/* Monthly Attendance Discipline Row (Absence & Lateness — Excludes Approved Leave, Sick Leave & Weekly OFF) */}
+          <div className="px-5 py-3.5 bg-[#F8FAF8] border-b border-[#E4E9E4] grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div
+              className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                activeEvaluation.unexcusedAbsences > 0
+                  ? 'bg-[#FEE2E2]/60 border-[#FCA5A5]'
+                  : 'bg-white border-[#D8DFD8]'
+              }`}
+            >
+              <div>
+                <div className="text-xs font-black text-[#3B443B]">
+                  {isAr ? 'غياب بدون عذر' : 'Unexcused Absences'}
+                </div>
+                <div className="text-[10px] font-semibold text-[#4B5563] mt-0.5">
+                  {isAr
+                    ? 'من كشف التحضير الشهري (تُستثنى الإجازات الرسمية والمرضية و OFF)'
+                    : 'From shift attendance (excludes approved/sick leave & OFF)'}
+                </div>
+              </div>
+              <div
+                className={`text-xl font-black font-mono-tabular shrink-0 ${
+                  activeEvaluation.unexcusedAbsences > 0
+                    ? 'text-[#991B1B]'
+                    : 'text-[#166534]'
+                }`}
+              >
+                {activeEvaluation.unexcusedAbsences}
+              </div>
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
+                activeEvaluation.lateArrivalsCount > 0
+                  ? 'bg-amber-50 border-amber-200'
+                  : 'bg-white border-[#D8DFD8]'
+              }`}
+            >
+              <div>
+                <div className="text-xs font-black text-[#3B443B]">
+                  {isAr ? 'تأخر عن الوردية' : 'Late Arrivals'}
+                </div>
+                <div className="text-[10px] font-semibold text-[#4B5563] mt-0.5">
+                  {isAr
+                    ? 'مرصود من توقيت التحضير للورديات الحاضرة (تُستثنى الإجازات و OFF)'
+                    : 'Tracked from on-duty check-ins (excludes leave & OFF)'}
+                </div>
+              </div>
+              <div
+                className={`text-xl font-black font-mono-tabular shrink-0 ${
+                  activeEvaluation.lateArrivalsCount > 0
+                    ? 'text-amber-800'
+                    : 'text-[#166534]'
+                }`}
+              >
+                {activeEvaluation.lateArrivalsCount}
+              </div>
+            </div>
+          </div>
+
           {/* Performance & Compliance Alerts Log Section */}
           <div
             ref={alertsLogSectionRef}
@@ -856,6 +1005,22 @@ export function EmployeePerformanceView({
                           <span className="text-[11px] font-mono-tabular font-bold text-[#4B5563]">
                             {al.incidentDate}
                           </span>
+                          {isSafetyManager && onDraftAdminMinute && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onDraftAdminMinute(activeEvaluation.user)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#3B443B] hover:bg-[#2F372F] text-[#4ADE80] text-[11px] font-extrabold transition cursor-pointer"
+                            >
+                              <FileWarning className="w-3.5 h-3.5" />
+                              <span>
+                                {isAr
+                                  ? 'تحرير محضر إداري'
+                                  : 'Draft Admin Minute'}
+                              </span>
+                            </button>
+                          )}
                           {isSafetyManager && onDeleteAlert && (
                             isConfirmingDelete ? (
                               <div className="inline-flex items-center gap-1.5">

@@ -82,6 +82,7 @@ interface SupervisorDailyReportViewProps {
   shiftAttendances?: ShiftAttendanceRecord[];
   inspectionAxes?: DailyInspectionAxis[];
   onManageAxes?: () => void;
+  isDailyAutoCompileReady?: boolean;
   onEnsureDailyReportForDate?: (
     targetDate: string,
     options?: { silent?: boolean; forceEvenIfPreview?: boolean }
@@ -129,21 +130,21 @@ const SHIFT_SHORT_META: Record<
   morning: {
     ar: 'شفت صباحي',
     en: 'Morning Shift',
-    hours: '08:00 - 17:00',
+    hours: '07:00 - 15:00',
     badgeAr: 'صباحي',
     badgeEn: 'Morning',
   },
   evening: {
     ar: 'شفت مسائي',
     en: 'Evening Shift',
-    hours: '15:00 - 00:00',
+    hours: '15:00 - 23:00',
     badgeAr: 'مسائي',
     badgeEn: 'Evening',
   },
   night: {
     ar: 'شفت ليلي',
     en: 'Night Shift',
-    hours: '23:00 - 08:00',
+    hours: '23:00 - 07:00',
     badgeAr: 'ليلي',
     badgeEn: 'Night',
   },
@@ -274,6 +275,7 @@ export function SupervisorDailyReportView({
   shiftAttendances = [],
   inspectionAxes,
   onManageAxes,
+  isDailyAutoCompileReady = true,
   onEnsureDailyReportForDate,
   onSubmitReport,
   onSupervisorConfirmDailyReport,
@@ -321,37 +323,95 @@ export function SupervisorDailyReportView({
     getOperationalShiftDate()
   );
   const [compilingYesterday, setCompilingYesterday] = useState(false);
-  const autoCheckedYesterdayRef = useRef<string | null>(null);
+  const autoCheckedDatesRef = useRef<Set<string>>(new Set());
 
-  // Automatic catch-up check whenever a user enters the Daily Reports screen after 07:00 AM Makkah
+  // Automatic catch-up check whenever a user enters the Daily Reports screen:
+  // Checks missing completed operational days (from latest saved report + 1 day up to yesterday's completed cycle, max 7 days)
+  // using deterministic operationalDate keys without waiting for local clock >= 07:00 for days whose 07:00 AM cutoff already passed.
   useEffect(() => {
-    if (!onEnsureDailyReportForDate) return;
+    if (!onEnsureDailyReportForDate || !isDailyAutoCompileReady) return;
+    let cancelled = false;
     const now = new Date();
-    const makkahNow = getMakkahDateParts(now);
-    if (makkahNow.hour < 7) return;
-    const yesterdayIso = getMakkahYesterdayIsoDate(now);
-    if (isDailyReportDateDeleted(yesterdayIso)) {
-      autoCheckedYesterdayRef.current = yesterdayIso;
-      return;
-    }
-    const exists = reports.some((r) => r.date === yesterdayIso);
-    if (
-      !exists &&
-      hasPassedMakkahMorningCutoff(yesterdayIso, now) &&
-      autoCheckedYesterdayRef.current !== yesterdayIso
-    ) {
-      autoCheckedYesterdayRef.current = yesterdayIso;
-      void onEnsureDailyReportForDate(yesterdayIso, { silent: true }).then(
-        (res) => {
-          // If Firestore collections were still hydrating (returned null), allow retry once ready
-          // UNLESS this operational date was explicitly deleted by the Safety Manager
-          if (!res && !isDailyReportDateDeleted(yesterdayIso)) {
-            autoCheckedYesterdayRef.current = null;
-          }
-        }
+    const latestCompletedIso = getMakkahYesterdayIsoDate(now);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(latestCompletedIso)) return;
+
+    const addCalendarDays = (iso: string, delta: number): string => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+      if (!m) return iso;
+      const dt = new Date(
+        Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + delta, 12, 0, 0)
       );
+      return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    };
+
+    const existingDates = new Set(
+      reports
+        .filter((r) => r.status !== 'cancelled' && !r.cancelledAt)
+        .map((r) =>
+          (r.date || (r as { operationalDate?: string }).operationalDate || '')
+            .trim()
+            .slice(0, 10)
+        )
+        .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+    );
+
+    const priorExistingDates = Array.from(existingDates)
+      .filter((d) => d < latestCompletedIso)
+      .sort();
+    const latestPriorDate =
+      priorExistingDates.length > 0
+        ? priorExistingDates[priorExistingDates.length - 1]
+        : null;
+
+    const minWindowDate = addCalendarDays(latestCompletedIso, -6);
+    const desiredStart = latestPriorDate
+      ? addCalendarDays(latestPriorDate, 1)
+      : latestCompletedIso;
+    const startIso = desiredStart < minWindowDate ? minWindowDate : desiredStart;
+
+    const missingDates: string[] = [];
+    for (
+      let cursor = startIso;
+      cursor <= latestCompletedIso && missingDates.length < 7;
+      cursor = addCalendarDays(cursor, 1)
+    ) {
+      if (isDailyReportDateDeleted(cursor)) {
+        autoCheckedDatesRef.current.add(cursor);
+        continue;
+      }
+      if (existingDates.has(cursor)) {
+        autoCheckedDatesRef.current.add(cursor);
+        continue;
+      }
+      if (
+        hasPassedMakkahMorningCutoff(cursor, now) &&
+        !autoCheckedDatesRef.current.has(cursor)
+      ) {
+        missingDates.push(cursor);
+      }
     }
-  }, [onEnsureDailyReportForDate, reports]);
+
+    if (missingDates.length === 0) return;
+
+    const runCatchUp = async () => {
+      for (const targetIso of missingDates) {
+        if (cancelled) break;
+        autoCheckedDatesRef.current.add(targetIso);
+        const res = await onEnsureDailyReportForDate(targetIso, {
+          silent: true,
+        });
+        // If Firestore lookup/write could not complete yet, allow retry on next render
+        if (!res && !isDailyReportDateDeleted(targetIso)) {
+          autoCheckedDatesRef.current.delete(targetIso);
+        }
+      }
+    };
+    void runCatchUp();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onEnsureDailyReportForDate, isDailyAutoCompileReady, reports]);
   const [editingReportId, setEditingReportId] = useState<string | null>(null);
 
   const [sections, setSections] = useState<Record<string, SupervisorSectionItem>>(
@@ -453,11 +513,23 @@ export function SupervisorDailyReportView({
   }, [reports]);
 
   const filteredReports = useMemo(() => {
-    if (queueFilter === 'all') return reports;
-    if (queueFilter === 'pending_supervisor') {
-      return reports.filter(isDailyReportPendingSupervisorReview);
-    }
-    return reports.filter((r) => getDailyReportEffectiveStage(r) === queueFilter);
+    const list =
+      queueFilter === 'all'
+        ? reports
+        : queueFilter === 'pending_supervisor'
+          ? reports.filter(isDailyReportPendingSupervisorReview)
+          : reports.filter(
+              (r) => getDailyReportEffectiveStage(r) === queueFilter
+            );
+    return [...list].sort((a, b) => {
+      const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (dateCmp !== 0) return dateCmp;
+      const tsCmp = String(b.submittedAt || b.updatedAt || '').localeCompare(
+        String(a.submittedAt || a.updatedAt || '')
+      );
+      if (tsCmp !== 0) return tsCmp;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
   }, [reports, queueFilter]);
 
   const updateSectionStatus = (
@@ -599,8 +671,8 @@ export function SupervisorDailyReportView({
       shouldRouteNow
         ? pastCutoff
           ? `تم إغلاق التقرير اليومي الموحد (${aggregated.completedShifts.length}/3 ورديات) وتوجيهه مباشرة إلى قائمة اعتماد مدير السلامة.`
-          : `تم إغلاق التقرير اليومي الموحد (${aggregated.completedShifts.length}/3 ورديات) وإشعار المشرف ومدير السلامة — ويصل تلقائياً لقائمة اعتماد المدير عند الساعة 08:00 صباحاً بتوقيت مكة.`
-        : `تم حفظ بيانات ${SHIFT_SHORT_META[selectedShift].ar} (${SHIFT_SHORT_META[selectedShift].hours}) في التقرير اليومي الموحد (${aggregated.completedShifts.length}/3) — يُرفع تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً بتوقيت مكة.`
+          : `تم إغلاق التقرير اليومي الموحد (${aggregated.completedShifts.length}/3 ورديات) وإشعار المشرف ومدير السلامة — ويصل تلقائياً لقائمة اعتماد المدير عند الساعة 07:00 صباحاً بتوقيت مكة.`
+        : `تم حفظ بيانات ${SHIFT_SHORT_META[selectedShift].ar} (${SHIFT_SHORT_META[selectedShift].hours}) في التقرير اليومي الموحد (${aggregated.completedShifts.length}/3) — يُرفع تلقائياً لمدير السلامة عند الساعة 07:00 صباحاً بتوقيت مكة.`
     );
     setTimeout(() => setNotice(null), 6000);
 
@@ -751,6 +823,10 @@ export function SupervisorDailyReportView({
         </span>
       );
     }
+    const stage = getDailyReportEffectiveStage(rep);
+    if (stage === 'approved' || Boolean(rep.managerApprovedAt)) {
+      return null;
+    }
     return (
       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md font-extrabold border bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8]">
         <Clock className="w-3 h-3 text-[#3B443B] shrink-0" />
@@ -765,7 +841,7 @@ export function SupervisorDailyReportView({
       const doneCount = rep.completedShifts?.length || 1;
       return (
         <span className="px-2.5 py-0.5 rounded-md font-extrabold border bg-[#F4F6F4] text-[#3B443B] border-[#D8DFD8]">
-          قيد تجميع الورديات ({doneCount}/3) — يُرفع تلقائياً الساعة 08:00
+          قيد تجميع الورديات ({doneCount}/3) — يُرفع تلقائياً الساعة 07:00
         </span>
       );
     }
@@ -856,7 +932,10 @@ export function SupervisorDailyReportView({
                   <Clock className="w-3 h-3 text-slate-300 shrink-0" />
                 )}
               </div>
-              <span className="font-mono-tabular text-[9px] opacity-80">
+              <span
+                dir="ltr"
+                className="inline-block font-mono-tabular text-[9px] opacity-80 text-start"
+              >
                 {SHIFT_SHORT_META[sh].hours}
               </span>
               {attStats.present > 0 && (
@@ -868,7 +947,9 @@ export function SupervisorDailyReportView({
               )}
               {contrib?.submittedByName && (
                 <span className="truncate text-[9px] font-bold text-slate-700">
-                  {contrib.submittedByName}
+                  {contrib.submittedByName === 'تجميع آلي (08:00 ص)'
+                    ? 'تجميع آلي (07:00 ص)'
+                    : contrib.submittedByName}
                 </span>
               )}
             </div>
@@ -897,7 +978,7 @@ export function SupervisorDailyReportView({
               <span>التقرير اليومي الموحد لعمليات السلامة (24 ساعة — 3 ورديات)</span>
             </h2>
             <p className="text-xs sm:text-sm text-[#DCE5DD] leading-relaxed">
-              {`تقرير يومي شامل موحد يجمع الورديات الثلاث (${activeAxes.length} محور فحص) — يُدمج تلقائياً ويصل مباشرة إلى قائمة اعتماد مدير السلامة عند الساعة 08:00 صباحاً بتوقيت مكة دون تعثر.`}
+              {`تقرير يومي شامل موحد يجمع الورديات الثلاث (${activeAxes.length} محور فحص) — يُدمج تلقائياً ويصل مباشرة إلى قائمة اعتماد مدير السلامة عند الساعة 07:00 صباحاً بتوقيت مكة دون تعثر.`}
             </p>
           </div>
 
@@ -907,7 +988,14 @@ export function SupervisorDailyReportView({
               disabled={compilingYesterday}
               onClick={async () => {
                 const yesterdayIso = getMakkahYesterdayIsoDate();
-                const yesterdayReport = reports.find((r) => r.date === yesterdayIso);
+                const yesterdayReport = reports.find(
+                  (r) =>
+                    (r.date || (r as { operationalDate?: string }).operationalDate || '')
+                      .trim()
+                      .slice(0, 10) === yesterdayIso &&
+                    r.status !== 'cancelled' &&
+                    !r.cancelledAt
+                );
                 if (yesterdayReport) {
                   openPreviewModal(yesterdayReport);
                   return;
@@ -1010,8 +1098,8 @@ export function SupervisorDailyReportView({
               </div>
               <div className="text-[#DCE5DD] leading-snug mt-0.5">
                 {lang === 'ar'
-                  ? 'صباحي + مسائي + ليلي ← رفع آلي 08:00 ص'
-                  : 'Morning + Evening + Night ← Auto 08:00 AM'}
+                  ? 'صباحي + مسائي + ليلي ← رفع آلي 07:00 ص'
+                  : 'Morning + Evening + Night ← Auto 07:00 AM'}
               </div>
             </div>
           </div>
@@ -1083,8 +1171,8 @@ export function SupervisorDailyReportView({
               </h3>
               <p className="text-[11px] text-slate-500 mt-0.5">
                 {selectedShift === 'night'
-                  ? 'الشفت الليلي (23:00 - 08:00) هو الوردية الأخيرة في اليوم — يُغلق التقرير اليومي الموحد ويصل تلقائياً إلى قائمة اعتماد مدير السلامة عند الساعة 08:00 صباحاً.'
-                  : 'تُدمج بيانات الصباحي (08:00 - 17:00) والمسائي (15:00 - 00:00) والليلي (23:00 - 08:00) في تقرير واحد موحد عن اليوم كامل، ويصل تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً.'}
+                  ? 'الشفت الليلي (23:00 - 07:00) هو الوردية الأخيرة في اليوم — يُغلق التقرير اليومي الموحد ويصل تلقائياً إلى قائمة اعتماد مدير السلامة عند الساعة 07:00 صباحاً.'
+                  : 'تُدمج بيانات الصباحي (07:00 - 15:00) والمسائي (15:00 - 23:00) والليلي (23:00 - 07:00) في تقرير واحد موحد عن اليوم كامل، ويصل تلقائياً لمدير السلامة عند الساعة 07:00 صباحاً.'}
               </p>
             </div>
             <button
@@ -1136,10 +1224,15 @@ export function SupervisorDailyReportView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="text-xs font-extrabold text-slate-900">
-                        {lang === 'ar'
-                          ? `${SHIFT_SHORT_META[sh].ar} (${SHIFT_SHORT_META[sh].hours})`
-                          : `${SHIFT_SHORT_META[sh].en} (${SHIFT_SHORT_META[sh].hours})`}
+                      <span className="text-xs font-extrabold text-slate-900 inline-flex items-center gap-1 flex-wrap">
+                        <span>
+                          {lang === 'ar'
+                            ? SHIFT_SHORT_META[sh].ar
+                            : SHIFT_SHORT_META[sh].en}
+                        </span>
+                        <span dir="ltr" className="inline-block font-mono-tabular">
+                          ({SHIFT_SHORT_META[sh].hours})
+                        </span>
                       </span>
                       {isLogged ? (
                         <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -1206,9 +1299,9 @@ export function SupervisorDailyReportView({
                 }}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
               >
-                <option value="morning">شفت صباحي (08:00 - 17:00)</option>
-                <option value="evening">شفت مسائي (15:00 - 00:00)</option>
-                <option value="night">شفت ليلي (23:00 - 08:00)</option>
+                <option value="morning">شفت صباحي (07:00 - 15:00)</option>
+                <option value="evening">شفت مسائي (15:00 - 23:00)</option>
+                <option value="night">شفت ليلي (23:00 - 07:00)</option>
               </select>
             </div>
 
@@ -1965,6 +2058,13 @@ export function SupervisorDailyReportView({
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EEFBF2] border border-[#4ADE80] text-[#3B443B] text-[11px] font-extrabold shrink-0">
                         <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
                         <span>{`تمت المراجعة من المشرف: ${reviewerName}`}</span>
+                      </span>
+                    ) : viewingStage === 'approved' ||
+                      isLockedViewing ||
+                      Boolean(viewingReport.managerApprovedAt) ? (
+                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#EEFBF2] border border-[#4ADE80]/60 text-[#1F4D2F] text-[11px] font-extrabold shrink-0">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                        <span>معتمد نهائياً من مدير السلامة</span>
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#F4F6F4] border border-[#D8DFD8] text-[#3B443B] text-[11px] font-extrabold shrink-0">

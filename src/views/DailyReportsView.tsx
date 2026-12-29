@@ -29,6 +29,7 @@ export interface DailyReportsViewProps {
   shiftAttendances?: ShiftAttendanceRecord[];
   inspectionAxes?: DailyInspectionAxis[];
   onManageAxes?: () => void;
+  isDailyAutoCompileReady?: boolean;
   onEnsureDailyReportForDate?: (
     targetDate: string,
     options?: { silent?: boolean; forceEvenIfPreview?: boolean }

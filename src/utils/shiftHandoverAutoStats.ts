@@ -18,6 +18,7 @@ import {
   detectActiveShift,
   getMakkahDateParts,
   getOperationalShiftDate,
+  NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR,
 } from './makkahTime';
 import {
   getHospitalLabel,
@@ -90,6 +91,10 @@ export interface EvacuationMapCheckTaskEntry {
   roomNumbers: string[];
   checkedById?: string;
   checkedByName?: string;
+  approvedRoomsCount?: number;
+  pendingApprovalRoomsCount?: number;
+  approvalStatus?: 'approved' | 'pending_supervisor' | 'mixed';
+  sourceTaskId?: string;
 }
 
 export interface ShiftHandoverStats {
@@ -100,10 +105,24 @@ export interface ShiftHandoverStats {
   medicalCasesCount: number;
   medicalCasesSummaryText: string;
   completedInspectionsCount: number;
+  approvedInspectionsCount: number;
+  pendingInspectionsCount: number;
   completedReportsCount: number;
+  approvedReportsCount: number;
+  pendingReportsCount: number;
   completedTasksCount: number;
+  approvedTasksCount: number;
+  pendingTasksCount: number;
   completedMapChecksCount: number;
+  approvedMapChecksCount: number;
+  pendingMapChecksCount: number;
   completedMapRoomsCount: number;
+  approvedMapRoomsCount: number;
+  pendingMapRoomsCount: number;
+  approvedTotalCount: number;
+  pendingApprovalTotalCount: number;
+  approvedSummaryText: string;
+  pendingApprovalSummaryText: string;
   netShiftTasksCount: number;
   compliantChecklistItemsCount: number;
   totalInspectedChecklistItemsCount: number;
@@ -127,11 +146,11 @@ interface ShiftWindowBounds {
 
 /**
  * Computes exact UTC millisecond bounds for a shift on `dateIso` (`YYYY-MM-DD`)
- * strictly in Makkah (`Asia/Riyadh`, fixed UTC+3 with no DST):
- * - Morning (`08:00 - 17:00`): `08:00` to `16:59:59.999` Makkah (`05:00` to `14:00` UTC)
- * - Evening (`15:00 - 00:00`): `15:00` to `23:59:59.999` Makkah (`12:00` to `21:00` UTC)
- * - Night   (`23:00 - 08:00`): `23:00` of `dateIso` to `07:59:59.999` of `dateIso + 1`
- *                              (`20:00` UTC of `dateIso` to `05:00` UTC of `dateIso + 1`)
+ * strictly in Makkah (`Asia/Riyadh`, fixed UTC+3 with no DST) using the `07:00` operational cutoff:
+ * - Morning: `07:00` to `16:59:59.999` Makkah (`04:00` to `14:00` UTC)
+ * - Evening: `15:00` to `23:59:59.999` Makkah (`12:00` to `21:00` UTC)
+ * - Night:   `23:00` of `dateIso` to `06:59:59.999` of `dateIso + 1`
+ *            (`20:00` UTC of `dateIso` to `04:00` UTC of `dateIso + 1`)
  */
 export function getMakkahShiftWindowBounds(
   dateIso: string,
@@ -142,6 +161,7 @@ export function getMakkahShiftWindowBounds(
   const y = Number(match[1]);
   const m = Number(match[2]);
   const d = Number(match[3]);
+  const cutoffUtcHour = NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR - 3;
 
   const nextDayUtc = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0));
   const nextCalendarDate = `${nextDayUtc.getUTCFullYear()}-${String(
@@ -150,7 +170,7 @@ export function getMakkahShiftWindowBounds(
 
   if (shiftType === 'morning') {
     return {
-      startUtcMs: Date.UTC(y, m - 1, d, 5, 0, 0, 0),
+      startUtcMs: Date.UTC(y, m - 1, d, cutoffUtcHour, 0, 0, 0),
       endUtcMs: Date.UTC(y, m - 1, d, 14, 0, 0, 0),
       operationalDate: dateIso,
       nextCalendarDate,
@@ -166,7 +186,7 @@ export function getMakkahShiftWindowBounds(
   }
   return {
     startUtcMs: Date.UTC(y, m - 1, d, 20, 0, 0, 0),
-    endUtcMs: Date.UTC(y, m - 1, d + 1, 5, 0, 0, 0),
+    endUtcMs: Date.UTC(y, m - 1, d + 1, cutoffUtcHour, 0, 0, 0),
     operationalDate: dateIso,
     nextCalendarDate,
   };
@@ -340,28 +360,79 @@ export function extractEvacuationMapCheckTasks(
   );
 }
 
+export function isReportApprovedStatus(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  return (
+    s === 'approved' ||
+    s === 'approved_by_supervisor' ||
+    s === 'closed' ||
+    s === 'completed'
+  );
+}
+
+export function isReportPendingApprovalStatus(status?: string): boolean {
+  const s = String(status || '').trim().toLowerCase();
+  return (
+    s === 'pending_supervisor' ||
+    s === 'completed_by_staff' ||
+    s === 'open' ||
+    s === 'pending_manager'
+  );
+}
+
+export function isTaskApprovedStatus(status?: HseTask['status']): boolean {
+  return status === 'approved' || status === 'approved_by_supervisor';
+}
+
+export function isTaskPendingApprovalStatus(
+  status?: HseTask['status']
+): boolean {
+  return status === 'pending_supervisor' || status === 'completed_by_staff';
+}
+
+export function isRoomMapEntryPendingSupervisor(entry: RoomMapEntry): boolean {
+  if (entry.supervisorConfirmStatus === 'pending_supervisor') return true;
+  if (
+    entry.supervisorConfirmStatus === 'confirmed' ||
+    entry.source === 'supervisor' ||
+    Boolean(entry.approvedAt) ||
+    Boolean(entry.approvedById)
+  ) {
+    return false;
+  }
+  if (entry.source === 'vacant_quick_check') {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Extracts standalone completed floor evacuation map checks strictly inside
  * a specific shift window `(dateIso, shiftType)` for Shift Handover stats.
+ * Groups by `(floor, approvalBucket)` so Approved vs. Pending Supervisor Approval
+ * checks are counted accurately without double-counting executed map-check tasks.
  */
 export function extractEvacuationMapCheckTasksForShiftWindow(
   roomMapChecks: Record<string, FloorRoomMapDoc> | null | undefined,
   dateIso: string,
   shiftType: ShiftType,
-  existingTasks: HseTask[] = []
+  existingTasks: HseTask[] = [],
+  countedMapTaskIds?: Set<string>
 ): EvacuationMapCheckTaskEntry[] {
   if (!roomMapChecks) return [];
   const bounds = getMakkahShiftWindowBounds(dateIso, shiftType);
   if (!bounds) return [];
 
-  const existingTaskIds = new Set(
-    existingTasks
-      .filter((tk) => tk.status !== 'cancelled')
-      .map((tk) => String(tk.id || '').trim())
-      .filter(Boolean)
-  );
+  const skipTaskIds =
+    countedMapTaskIds ??
+    new Set(
+      existingTasks
+        .filter((tk) => tk.status !== 'cancelled' && isTaskExecutedStatus(tk.status))
+        .map((tk) => String(tk.id || '').trim())
+        .filter(Boolean)
+    );
 
-  const groupedByFloor = new Map<string, EvacuationMapCheckTaskEntry>();
+  const groupedByFloorAndStatus = new Map<string, EvacuationMapCheckTaskEntry>();
 
   for (const [docKey, docVal] of Object.entries(roomMapChecks)) {
     if (!docVal || !docVal.rooms) continue;
@@ -370,17 +441,23 @@ export function extractEvacuationMapCheckTasksForShiftWindow(
 
     for (const [roomNo, entry] of Object.entries(docVal.rooms)) {
       if (!entry || !entry.map || !entry.phone) continue;
-      if (entry.taskId && existingTaskIds.has(entry.taskId.trim())) {
+      if (entry.taskId && skipTaskIds.has(entry.taskId.trim())) {
         continue;
       }
       const tsIso = resolveRoomMapEntryTimestampIso(entry, docVal.updatedAt);
       if (!tsIso || !isIsoTimestampInShiftWindow(tsIso, bounds)) continue;
 
       const isRoomCompliant = entry.map === 'OK' && entry.phone === 'OK';
-      const existing = groupedByFloor.get(floor);
+      const isPending = isRoomMapEntryPendingSupervisor(entry);
+      const approvalStatus: 'approved' | 'pending_supervisor' = isPending
+        ? 'pending_supervisor'
+        : 'approved';
+      const groupKey = `${floor}__${approvalStatus}`;
+
+      const existing = groupedByFloorAndStatus.get(groupKey);
       if (!existing) {
-        groupedByFloor.set(floor, {
-          id: `MAP-${floor}-${bounds.operationalDate}-${shiftType}`,
+        groupedByFloorAndStatus.set(groupKey, {
+          id: `MAP-${floor}-${bounds.operationalDate}-${shiftType}-${approvalStatus}`,
           floor,
           operationalDate: bounds.operationalDate,
           shiftType,
@@ -388,6 +465,9 @@ export function extractEvacuationMapCheckTasksForShiftWindow(
           checkedRoomsCount: 1,
           compliantRoomsCount: isRoomCompliant ? 1 : 0,
           issueRoomsCount: isRoomCompliant ? 0 : 1,
+          approvedRoomsCount: isPending ? 0 : 1,
+          pendingApprovalRoomsCount: isPending ? 1 : 0,
+          approvalStatus,
           roomNumbers: [roomNo],
           checkedById: entry.checkedById || docVal.updatedById,
           checkedByName: entry.checkedByName || docVal.updatedByName,
@@ -398,6 +478,12 @@ export function extractEvacuationMapCheckTasksForShiftWindow(
           existing.compliantRoomsCount += 1;
         } else {
           existing.issueRoomsCount += 1;
+        }
+        if (isPending) {
+          existing.pendingApprovalRoomsCount =
+            (existing.pendingApprovalRoomsCount || 0) + 1;
+        } else {
+          existing.approvedRoomsCount = (existing.approvedRoomsCount || 0) + 1;
         }
         if (!existing.roomNumbers.includes(roomNo)) {
           existing.roomNumbers.push(roomNo);
@@ -411,7 +497,7 @@ export function extractEvacuationMapCheckTasksForShiftWindow(
     }
   }
 
-  return Array.from(groupedByFloor.values()).sort((a, b) =>
+  return Array.from(groupedByFloorAndStatus.values()).sort((a, b) =>
     a.floor.localeCompare(b.floor, undefined, { numeric: true })
   );
 }
@@ -430,22 +516,32 @@ function isMedicalCaseInShiftWindow(
 
   if (hm && /^\d{4}-\d{2}-\d{2}$/.test(dateClean)) {
     if (shiftType === 'morning') {
-      return dateClean === bounds.operationalDate && hm.hour >= 8 && hm.hour < 17;
+      return (
+        dateClean === bounds.operationalDate &&
+        hm.hour >= NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR &&
+        hm.hour < 17
+      );
     }
     if (shiftType === 'evening') {
       return (
         dateClean === bounds.operationalDate && hm.hour >= 15 && hm.hour < 24
       );
     }
-    // Night shift (23:00 of selected date through 07:59 of next calendar day):
+    // Night shift (23:00 of selected date through 06:59 of next calendar day):
     if (dateClean === bounds.operationalDate && hm.hour >= 23) {
       return true;
     }
-    if (dateClean === bounds.nextCalendarDate && hm.hour < 8) {
+    if (
+      dateClean === bounds.nextCalendarDate &&
+      hm.hour < NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR
+    ) {
       return true;
     }
-    // Also support operational-date-tagged night cases (00:00 - 07:59 saved with operational shift date)
-    if (dateClean === bounds.operationalDate && hm.hour < 8) {
+    // Also support operational-date-tagged night cases (00:00 - 06:59 saved with operational shift date)
+    if (
+      dateClean === bounds.operationalDate &&
+      hm.hour < NIGHT_SHIFT_HANDOVER_CUTOFF_HOUR
+    ) {
       if (mc.createdAt) {
         return isIsoTimestampInShiftWindow(mc.createdAt, bounds);
       }
@@ -524,6 +620,33 @@ export function extractInspectionChecklistCounts(
   };
 }
 
+function formatShiftWorkBreakdownArabic(counts: {
+  inspections: number;
+  reports: number;
+  tasks: number;
+  mapChecks: number;
+  mapRooms?: number;
+}): string {
+  const parts: string[] = [];
+  if (counts.inspections > 0) {
+    parts.push(`${counts.inspections} جولة`);
+  }
+  if (counts.reports > 0) {
+    parts.push(`${counts.reports} بلاغ`);
+  }
+  if (counts.tasks > 0) {
+    parts.push(`${counts.tasks} مهمة`);
+  }
+  if (counts.mapChecks > 0) {
+    parts.push(
+      counts.mapRooms && counts.mapRooms > 0
+        ? `${counts.mapChecks} تشييك خريطة (${counts.mapRooms} غرفة)`
+        : `${counts.mapChecks} تشييك خريطة`
+    );
+  }
+  return parts.join(' / ');
+}
+
 // الدالة الرئيسية لحساب إحصائيات الشفت تلقائياً أثناء إعداد تقرير تسليم العهدة
 // تُحتسب الإحصائيات ونسبة الامتثال بدقة وفق النطاق الزمني للوردية (operationalDate, shiftType) فقط — دون ربطها بأفراد محددين.
 export function calculateShiftHandoverStats(params: {
@@ -534,9 +657,14 @@ export function calculateShiftHandoverStats(params: {
   inspections: InspectionRecord[];
   assignedShiftByEmployeeId?: Record<string, ShiftType>;
   additionalReportsCount?: number;
+  additionalReportsApprovedCount?: number;
+  additionalReportsPendingCount?: number;
   shiftTasksTotalCount?: number;
   shiftTasksCompletedCount?: number;
+  shiftTasksApprovedCount?: number;
+  shiftTasksPendingCount?: number;
   completedMapChecks?: EvacuationMapCheckTaskEntry[];
+  openMapCheckTasksCount?: number;
   now?: Date;
 }): ShiftHandoverStats {
   const {
@@ -546,9 +674,14 @@ export function calculateShiftHandoverStats(params: {
     medicalCases,
     inspections,
     additionalReportsCount = 0,
+    additionalReportsApprovedCount,
+    additionalReportsPendingCount,
     shiftTasksTotalCount = 0,
     shiftTasksCompletedCount = 0,
+    shiftTasksApprovedCount,
+    shiftTasksPendingCount,
     completedMapChecks = [],
+    openMapCheckTasksCount = 0,
     now = new Date(),
   } = params;
 
@@ -566,17 +699,31 @@ export function calculateShiftHandoverStats(params: {
       medicalCasesCount: 0,
       medicalCasesSummaryText: 'لا توجد حالات إسعافية مسجلة خلال هذه الوردية.',
       completedInspectionsCount: 0,
+      approvedInspectionsCount: 0,
+      pendingInspectionsCount: 0,
       completedReportsCount: 0,
+      approvedReportsCount: 0,
+      pendingReportsCount: 0,
       completedTasksCount: 0,
+      approvedTasksCount: 0,
+      pendingTasksCount: 0,
       completedMapChecksCount: 0,
+      approvedMapChecksCount: 0,
+      pendingMapChecksCount: 0,
       completedMapRoomsCount: 0,
+      approvedMapRoomsCount: 0,
+      pendingMapRoomsCount: 0,
+      approvedTotalCount: 0,
+      pendingApprovalTotalCount: 0,
+      approvedSummaryText: '',
+      pendingApprovalSummaryText: '',
       netShiftTasksCount: 0,
       compliantChecklistItemsCount: 0,
       totalInspectedChecklistItemsCount: 0,
       shiftComplianceRate: 0,
       isFutureShift: true,
       handledEventsSummaryText:
-        'إحصائية الشفت التلقائية (0 موظف حاضر): لم تبدأ الوردية بعد — صافي مهام الوردية (0) بنسبة إنجاز وامتثال للشفت (0%).',
+        'إحصائية الشفت التلقائية (0 موظف حاضر): لم تبدأ الوردية بعد — إجمالي أعمال الوردية (0) — المعتمدة (0) | بانتظار اعتماد المشرف (0) — بنسبة إنجاز وامتثال للشفت (0%).',
       followUpNotesCount: 0,
       followUpNotesLines: [],
       followUpNotesText: '',
@@ -659,28 +806,89 @@ export function calculateShiftHandoverStats(params: {
           )
           .join(' | ');
 
-  // 3. حصر الجولات التفتيشية المنفذة وفق النطاق الزمني الدقيق للوردية (operationalDate, shiftType) فقط
-  const shiftInspections = inspections.filter((insp) =>
-    isInspectionInShiftWindow(insp, bounds)
+  // 3. حصر الجولات التفتيشية المنفذة وفق النطاق الزمني الدقيق للوردية (المعتمدة + بانتظار اعتماد المشرف)
+  const shiftInspections = inspections.filter(
+    (insp) =>
+      isInspectionInShiftWindow(insp, bounds) &&
+      (isReportApprovedStatus(insp.status) ||
+        isReportPendingApprovalStatus(insp.status))
   );
 
-  const completedInspectionsCount = shiftInspections.length;
-  const completedReportsCount = Math.max(0, additionalReportsCount);
-  const completedTasksCount = Math.max(0, shiftTasksCompletedCount);
-  const completedMapChecksCount = completedMapChecks.length;
-  const completedMapRoomsCount = completedMapChecks.reduce(
-    (acc, item) => acc + item.checkedRoomsCount,
-    0
-  );
+  const approvedInspectionsCount = shiftInspections.filter((insp) =>
+    isReportApprovedStatus(insp.status)
+  ).length;
+  const pendingInspectionsCount = shiftInspections.filter((insp) =>
+    isReportPendingApprovalStatus(insp.status)
+  ).length;
+  const completedInspectionsCount =
+    approvedInspectionsCount + pendingInspectionsCount;
 
-  // صافي مهام وإنجازات الشفت = كل جولة تفتيشية + بلاغ ميداني + مهمة ميدانية + فحص خريطة هروب/تلفون خلال نافذة الوردية
-  const netShiftTasksCount =
-    completedInspectionsCount +
-    completedReportsCount +
-    completedTasksCount +
-    completedMapChecksCount;
+  // البلاغات الميدانية (المعتمدة + بانتظار اعتماد المشرف)
+  const approvedReportsCount =
+    typeof additionalReportsApprovedCount === 'number'
+      ? Math.max(0, additionalReportsApprovedCount)
+      : Math.max(0, additionalReportsCount);
+  const pendingReportsCount =
+    typeof additionalReportsPendingCount === 'number'
+      ? Math.max(0, additionalReportsPendingCount)
+      : 0;
+  const completedReportsCount = approvedReportsCount + pendingReportsCount;
 
-  // 4. حساب نسبة امتثال وإنجاز الشفت الفعلية عبر كافة أنشطة نافذة الوردية (جولات، بلاغات، مهام، وفحوصات خرائط الهروب)
+  // المهام الميدانية (المعتمدة + بانتظار اعتماد المشرف)
+  const approvedTasksCount =
+    typeof shiftTasksApprovedCount === 'number'
+      ? Math.max(0, shiftTasksApprovedCount)
+      : Math.max(0, shiftTasksCompletedCount);
+  const pendingTasksCount =
+    typeof shiftTasksPendingCount === 'number'
+      ? Math.max(0, shiftTasksPendingCount)
+      : 0;
+  const completedTasksCount = approvedTasksCount + pendingTasksCount;
+
+  // فحوصات خرائط الهروب والغرف (المعتمدة + بانتظار اعتماد المشرف)
+  let approvedMapChecksCount = 0;
+  let pendingMapChecksCount = 0;
+  let approvedMapRoomsCount = 0;
+  let pendingMapRoomsCount = 0;
+  for (const mapItem of completedMapChecks) {
+    if (mapItem.approvalStatus === 'pending_supervisor') {
+      pendingMapChecksCount += 1;
+      pendingMapRoomsCount +=
+        typeof mapItem.pendingApprovalRoomsCount === 'number'
+          ? mapItem.pendingApprovalRoomsCount
+          : mapItem.checkedRoomsCount;
+    } else if (mapItem.approvalStatus === 'mixed') {
+      approvedMapChecksCount += 1;
+      pendingMapChecksCount += 1;
+      approvedMapRoomsCount += mapItem.approvedRoomsCount ?? 0;
+      pendingMapRoomsCount += mapItem.pendingApprovalRoomsCount ?? 0;
+    } else {
+      approvedMapChecksCount += 1;
+      approvedMapRoomsCount +=
+        typeof mapItem.approvedRoomsCount === 'number'
+          ? mapItem.approvedRoomsCount
+          : mapItem.checkedRoomsCount;
+    }
+  }
+  const completedMapChecksCount =
+    approvedMapChecksCount + pendingMapChecksCount;
+  const completedMapRoomsCount = approvedMapRoomsCount + pendingMapRoomsCount;
+
+  const approvedTotalCount =
+    approvedInspectionsCount +
+    approvedReportsCount +
+    approvedTasksCount +
+    approvedMapChecksCount;
+  const pendingApprovalTotalCount =
+    pendingInspectionsCount +
+    pendingReportsCount +
+    pendingTasksCount +
+    pendingMapChecksCount;
+
+  // إجمالي أعمال الوردية (المعتمدة + بانتظار اعتماد المشرف)
+  const netShiftTasksCount = approvedTotalCount + pendingApprovalTotalCount;
+
+  // 4. حساب نسبة امتثال وإنجاز الشفت الفعلية عبر كافة أنشطة نافذة الوردية (المعتمدة + بانتظار الاعتماد + المهام المفتوحة)
   // ولا يُفترض أبداً 95% أو 100% عند عدم وجود أنشطة في الشفت
   let compliantChecklistItemsCount = 0;
   let totalInspectedChecklistItemsCount = 0;
@@ -710,14 +918,14 @@ export function calculateShiftHandoverStats(params: {
     totalInspectedChecklistItemsCount += completedReportsCount;
   }
 
-  // إضافة المهام الميدانية الخاصة بالوردية
+  // إضافة المهام الميدانية الخاصة بالوردية (المعتمدة + بانتظار الاعتماد ضمن إجمالي المهام المسندة للوردية)
   const safeTasksTotal = Math.max(shiftTasksTotalCount, completedTasksCount);
   if (safeTasksTotal > 0) {
     compliantChecklistItemsCount += completedTasksCount;
     totalInspectedChecklistItemsCount += safeTasksTotal;
   }
 
-  // إضافة فحوصات خرائط الهروب والهواتف المنفذة خلال الوردية
+  // إضافة فحوصات خرائط الهروب والهواتف المنفذة خلال الوردية (المعتمدة + بانتظار الاعتماد)
   for (const mapCheck of completedMapChecks) {
     if (mapCheck.checkedRoomsCount > 0) {
       compliantChecklistItemsCount += mapCheck.compliantRoomsCount;
@@ -728,8 +936,14 @@ export function calculateShiftHandoverStats(params: {
     }
   }
 
+  // مهام فحص الخرائط المسندة للوردية ولم تُنفذ بعد تدخل في المقام حتى لا تُضخم نسبة الإنجاز
+  const safeOpenMapTasks = Math.max(0, openMapCheckTasksCount);
+  if (safeOpenMapTasks > 0) {
+    totalInspectedChecklistItemsCount += safeOpenMapTasks;
+  }
+
   const shiftComplianceRate =
-    (netShiftTasksCount === 0 && safeTasksTotal === 0) ||
+    (netShiftTasksCount === 0 && safeTasksTotal === 0 && safeOpenMapTasks === 0) ||
     totalInspectedChecklistItemsCount === 0
       ? 0
       : Math.round(
@@ -741,24 +955,36 @@ export function calculateShiftHandoverStats(params: {
     presentEntries.length > 0
       ? ` — آلي: ${autoPresentStaffCount} | يدوي: ${manualPresentStaffCount}`
       : '';
-  const activityParts: string[] = [
-    `جولات تفتيشية (${completedInspectionsCount})`,
-  ];
-  if (completedReportsCount > 0) {
-    activityParts.push(`بلاغات ميدانية (${completedReportsCount})`);
-  }
-  if (completedTasksCount > 0) {
-    activityParts.push(`مهام ميدانية (${completedTasksCount})`);
-  }
-  if (completedMapChecksCount > 0) {
-    activityParts.push(
-      `فحص خرائط الهروب (${completedMapChecksCount} طابق / ${completedMapRoomsCount} غرفة)`
-    );
-  }
+
+  const approvedSummaryText = formatShiftWorkBreakdownArabic({
+    inspections: approvedInspectionsCount,
+    reports: approvedReportsCount,
+    tasks: approvedTasksCount,
+    mapChecks: approvedMapChecksCount,
+    mapRooms: approvedMapRoomsCount,
+  });
+
+  const pendingApprovalSummaryText = formatShiftWorkBreakdownArabic({
+    inspections: pendingInspectionsCount,
+    reports: pendingReportsCount,
+    tasks: pendingTasksCount,
+    mapChecks: pendingMapChecksCount,
+    mapRooms: pendingMapRoomsCount,
+  });
+
+  const approvedSegment =
+    approvedTotalCount > 0
+      ? `المعتمدة (${approvedTotalCount}): ${approvedSummaryText}`
+      : 'المعتمدة (0)';
+
+  const pendingSegment =
+    pendingApprovalTotalCount > 0
+      ? `بانتظار اعتماد المشرف (${pendingApprovalTotalCount}): ${pendingApprovalSummaryText}`
+      : 'بانتظار اعتماد المشرف (0)';
 
   const handledEventsSummaryText =
     `إحصائية الشفت التلقائية (${presentEntries.length} موظف حاضر${breakdownNote}): ` +
-    `صافي مهام الوردية المنجزة (${netShiftTasksCount}) — ${activityParts.join('، ')} — بنسبة إنجاز وامتثال للشفت (${shiftComplianceRate}%).`;
+    `إجمالي أعمال الوردية (${netShiftTasksCount}) — ${approvedSegment} | ${pendingSegment} — بنسبة إنجاز وامتثال للشفت (${shiftComplianceRate}%).`;
 
   return {
     presentStaffCount: presentEntries.length,
@@ -768,10 +994,24 @@ export function calculateShiftHandoverStats(params: {
     medicalCasesCount,
     medicalCasesSummaryText,
     completedInspectionsCount,
+    approvedInspectionsCount,
+    pendingInspectionsCount,
     completedReportsCount,
+    approvedReportsCount,
+    pendingReportsCount,
     completedTasksCount,
+    approvedTasksCount,
+    pendingTasksCount,
     completedMapChecksCount,
+    approvedMapChecksCount,
+    pendingMapChecksCount,
     completedMapRoomsCount,
+    approvedMapRoomsCount,
+    pendingMapRoomsCount,
+    approvedTotalCount,
+    pendingApprovalTotalCount,
+    approvedSummaryText,
+    pendingApprovalSummaryText,
     netShiftTasksCount,
     compliantChecklistItemsCount,
     totalInspectedChecklistItemsCount,
@@ -1231,6 +1471,11 @@ function isTaskInShiftWindow(
 ): boolean {
   if (tk.status === 'cancelled') return false;
 
+  const taskCreatedOpDate =
+    tk.createdAt && Number.isFinite(Date.parse(tk.createdAt))
+      ? getOperationalShiftDate(new Date(tk.createdAt))
+      : '';
+
   // 1. Any task submitted/completed/approved during this exact shift window belongs to this shift
   if (isTaskExecutedStatus(tk.status)) {
     const completionTimestamps = [
@@ -1239,24 +1484,123 @@ function isTaskInShiftWindow(
       tk.updatedAt,
       tk.createdAt,
     ];
-    if (completionTimestamps.some((iso) => isIsoTimestampInShiftWindow(iso, bounds))) {
+    const inTargetBounds = completionTimestamps.some((iso) =>
+      isIsoTimestampInShiftWindow(iso, bounds)
+    );
+    if (inTargetBounds) {
+      // During shift overlap hours (e.g. 15:00-17:00 or 23:00-00:00), keep an explicitly
+      // shift-tagged task strictly on its own assigned shift if its timestamp also fits that shift.
+      if (tk.shift && tk.shift !== shiftType) {
+        const assignedBounds = getMakkahShiftWindowBounds(dateIso, tk.shift);
+        const fitsAssignedShift =
+          assignedBounds &&
+          completionTimestamps.some((iso) =>
+            isIsoTimestampInShiftWindow(iso, assignedBounds)
+          );
+        if (fitsAssignedShift) {
+          return false;
+        }
+      }
       return true;
     }
   }
 
   // 2. Tasks explicitly assigned to this shift window `(operationalDate, shiftType)`
+  // Honor Asia/Riyadh 08:00 operational-day cutoff using `createdAt` before calendar `dueDate`.
   if (tk.shift) {
     if (tk.shift !== shiftType) return false;
-    const taskOpDate =
-      extractMakkahDateKey(tk.dueDate) ||
-      (tk.createdAt && Number.isFinite(Date.parse(tk.createdAt))
-        ? getOperationalShiftDate(new Date(tk.createdAt))
-        : '');
+    const taskOpDate = taskCreatedOpDate || extractMakkahDateKey(tk.dueDate);
     return taskOpDate === dateIso;
   }
 
   // 3. Fallback strictly to creation timestamp inside shift window
   return isIsoTimestampInShiftWindow(tk.createdAt, bounds);
+}
+
+function buildMapCheckEntryFromTask(
+  tk: HseTask,
+  dateIso: string,
+  shiftType: ShiftType,
+  roomMapChecks?: Record<string, FloorRoomMapDoc> | null
+): EvacuationMapCheckTaskEntry | null {
+  if (!tk.roomMapCheckTask || !isTaskExecutedStatus(tk.status)) return null;
+  const floor = String(tk.roomMapCheckTask.floor || tk.floor || '')
+    .trim()
+    .toUpperCase();
+  if (!floor) return null;
+
+  const isApproved = isTaskApprovedStatus(tk.status);
+  const approvalStatus: 'approved' | 'pending_supervisor' = isApproved
+    ? 'approved'
+    : 'pending_supervisor';
+
+  const completedResults = tk.roomMapCheckTask.completedResults || {};
+  const resultEntries = Object.entries(completedResults).filter(
+    ([, res]) => Boolean(res && res.map && res.phone)
+  );
+
+  let checkedRoomsCount = 0;
+  let compliantRoomsCount = 0;
+  let issueRoomsCount = 0;
+  const roomNumbers: string[] = [];
+
+  if (resultEntries.length > 0) {
+    for (const [roomNo, res] of resultEntries) {
+      checkedRoomsCount += 1;
+      roomNumbers.push(roomNo);
+      if (res.map === 'OK' && res.phone === 'OK') {
+        compliantRoomsCount += 1;
+      } else {
+        issueRoomsCount += 1;
+      }
+    }
+  } else if (roomMapChecks) {
+    // Fallback to room_map_checks entries explicitly linked via `entry.taskId === tk.id`
+    const floorDoc =
+      roomMapChecks[floor] ||
+      Object.values(roomMapChecks).find(
+        (d) => String(d?.floor || '').trim().toUpperCase() === floor
+      );
+    if (floorDoc?.rooms) {
+      for (const [roomNo, entry] of Object.entries(floorDoc.rooms)) {
+        if (!entry || entry.taskId?.trim() !== tk.id) continue;
+        checkedRoomsCount += 1;
+        roomNumbers.push(roomNo);
+        if (entry.map === 'OK' && entry.phone === 'OK') {
+          compliantRoomsCount += 1;
+        } else {
+          issueRoomsCount += 1;
+        }
+      }
+    }
+  }
+
+  if (checkedRoomsCount === 0 && tk.roomMapCheckTask.roomNumbers?.length > 0) {
+    checkedRoomsCount = tk.roomMapCheckTask.roomNumbers.length;
+    compliantRoomsCount = checkedRoomsCount;
+    roomNumbers.push(...tk.roomMapCheckTask.roomNumbers);
+  }
+
+  const checkedAt =
+    tk.approvedAt || tk.reviewedAt || tk.updatedAt || tk.createdAt;
+
+  return {
+    id: `MAPTASK-${tk.id}`,
+    floor,
+    operationalDate: dateIso,
+    shiftType,
+    checkedAt,
+    checkedRoomsCount,
+    compliantRoomsCount,
+    issueRoomsCount,
+    approvedRoomsCount: isApproved ? checkedRoomsCount : 0,
+    pendingApprovalRoomsCount: isApproved ? 0 : checkedRoomsCount,
+    approvalStatus,
+    sourceTaskId: tk.id,
+    roomNumbers,
+    checkedById: tk.assignedToId,
+    checkedByName: tk.assignedToName,
+  };
 }
 
 /**
@@ -1405,14 +1749,32 @@ export function computeShiftHandoverStatsFromAppState(params: {
     .filter((r) => r.category === 'inspection')
     .map((r) => {
       const counts = extractInspectionChecklistCounts(r);
-      const createdParts = r.createdAt
-        ? getMakkahDateParts(new Date(r.createdAt))
-        : null;
+      const createdParts =
+        r.createdAt && Number.isFinite(Date.parse(r.createdAt))
+          ? getMakkahDateParts(new Date(r.createdAt))
+          : null;
+
+      let fallbackDate = createdParts
+        ? createdParts.isoDate
+        : extractMakkahDateKey(r.createdAt);
+      let fallbackTime = createdParts ? createdParts.hhmm : undefined;
+      if (!createdParts) {
+        const dtLine = extractStructuredNoteField(r.notes || '', [
+          'التاريخ والوقت',
+        ]);
+        const dtMatch = /(\d{4}-\d{2}-\d{2})\s*[·\-]\s*(\d{1,2}:\d{2})/.exec(
+          dtLine
+        );
+        if (dtMatch) {
+          fallbackDate = dtMatch[1];
+          fallbackTime = dtMatch[2];
+        }
+      }
 
       return {
         id: r.id,
-        date: createdParts ? createdParts.isoDate : extractMakkahDateKey(r.createdAt),
-        time: createdParts ? createdParts.hhmm : undefined,
+        date: fallbackDate,
+        time: fallbackTime,
         createdAt: r.createdAt,
         floor: r.floor,
         zone: r.locationZone,
@@ -1430,11 +1792,19 @@ export function computeShiftHandoverStatsFromAppState(params: {
     });
 
   // Non-inspection field reports & incidents submitted strictly within this shift window
-  const additionalReportsCount = bounds
+  const shiftFieldReports = bounds
     ? activeReports.filter(
         (r) => r.category !== 'inspection' && isReportInShiftWindow(r, bounds)
-      ).length
-    : 0;
+      )
+    : [];
+  const additionalReportsApprovedCount = shiftFieldReports.filter((r) =>
+    isReportApprovedStatus(r.status)
+  ).length;
+  const additionalReportsPendingCount = shiftFieldReports.filter((r) =>
+    isReportPendingApprovalStatus(r.status)
+  ).length;
+  const additionalReportsCount =
+    additionalReportsApprovedCount + additionalReportsPendingCount;
 
   // Tasks belonging strictly to this shift window `(operationalDate, shiftType)`
   const shiftTasks = bounds
@@ -1442,18 +1812,55 @@ export function computeShiftHandoverStatsFromAppState(params: {
         isTaskInShiftWindow(tk, normalizedDateKey, shiftType, bounds)
       )
     : [];
-  const shiftTasksCompletedCount = shiftTasks.filter((tk) =>
-    isTaskExecutedStatus(tk.status)
-  ).length;
 
-  // Standalone completed floor evacuation map/phone checks strictly within this shift window
-  // (deduplicated against `tasks` so task-linked checks are never double-counted)
-  const completedMapChecks = extractEvacuationMapCheckTasksForShiftWindow(
+  // Separate regular field tasks vs. evacuation-map check tasks so map tasks are explicitly counted as map checks
+  const regularShiftTasks = shiftTasks.filter((tk) => !tk.roomMapCheckTask);
+  const shiftMapCheckTasks = shiftTasks.filter((tk) =>
+    Boolean(tk.roomMapCheckTask)
+  );
+
+  const shiftTasksApprovedCount = regularShiftTasks.filter((tk) =>
+    isTaskApprovedStatus(tk.status)
+  ).length;
+  const shiftTasksPendingCount = regularShiftTasks.filter((tk) =>
+    isTaskPendingApprovalStatus(tk.status)
+  ).length;
+  const shiftTasksCompletedCount =
+    shiftTasksApprovedCount + shiftTasksPendingCount;
+
+  // Executed evacuation-map check tasks in this shift (both Approved AND Pending Supervisor Approval)
+  const taskMapCheckEntries: EvacuationMapCheckTaskEntry[] = [];
+  const countedMapTaskIds = new Set<string>();
+  let openMapCheckTasksCount = 0;
+
+  for (const tk of shiftMapCheckTasks) {
+    if (isTaskExecutedStatus(tk.status)) {
+      const entry = buildMapCheckEntryFromTask(
+        tk,
+        normalizedDateKey,
+        shiftType,
+        roomMapChecks
+      );
+      if (entry) {
+        taskMapCheckEntries.push(entry);
+        countedMapTaskIds.add(tk.id.trim());
+      }
+    } else {
+      openMapCheckTasksCount += 1;
+    }
+  }
+
+  // Standalone floor evacuation map / quick vacant room checks strictly within this shift window
+  // (deduplicated strictly against `countedMapTaskIds` so task-linked checks are never double-counted or dropped)
+  const standaloneMapChecks = extractEvacuationMapCheckTasksForShiftWindow(
     roomMapChecks,
     normalizedDateKey,
     shiftType,
-    tasks
+    tasks,
+    countedMapTaskIds
   );
+
+  const completedMapChecks = [...taskMapCheckEntries, ...standaloneMapChecks];
 
   const baseStats = calculateShiftHandoverStats({
     date: normalizedDateKey,
@@ -1462,9 +1869,14 @@ export function computeShiftHandoverStatsFromAppState(params: {
     medicalCases: mappedMedicalCases,
     inspections: mappedInspections,
     additionalReportsCount,
-    shiftTasksTotalCount: shiftTasks.length,
+    additionalReportsApprovedCount,
+    additionalReportsPendingCount,
+    shiftTasksTotalCount: regularShiftTasks.length,
     shiftTasksCompletedCount,
+    shiftTasksApprovedCount,
+    shiftTasksPendingCount,
     completedMapChecks,
+    openMapCheckTasksCount,
     now,
   });
 

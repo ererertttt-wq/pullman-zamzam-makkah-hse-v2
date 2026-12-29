@@ -9,6 +9,7 @@ import {
 } from './pullmanCardEngine';
 import { triggerBlobDownload } from './reportExport';
 import { escapeHtml, sanitizeCsvCell } from './security';
+import { formatConciseWhatsAppCaption } from './whatsappTemplates';
 
 function getKpiPerformanceColor(pct: number): string {
   if (pct >= 80) return '#16A34A';
@@ -33,27 +34,21 @@ function getEmployeeTierLabel(
 }
 
 /**
- * Concise 4-line executive accompanying share message (strictly no double asterisks).
+ * Concise 3-line Arabic WhatsApp caption for KPI infographic card shares.
  */
 export function buildKpiShareText(
   summary: KpiSummary,
-  lang: Language
+  _lang: Language = 'ar'
 ): string {
-  if (lang === 'ar') {
-    return [
-      `*فندق بولمان زمزم مكة | إدارة السلامة (HSE)*`,
-      `📊 *تقرير مؤشر الأداء والامتثال* — ${summary.scopeLabelAr}`,
-      `• الامتثال العام: *${summary.hotelComplianceRate}%* | الإنجاز الكلي: *${summary.overallCompletionRate}%* | تغطية الطوابق: *${summary.floorCoverageRate}%* (${summary.coveredFloorsCount}/${summary.totalFloorsCount})`,
-      `_(مرفق بطاقة المؤشرات التفصيلية الكاملة للقسم)_`,
-    ].join('\n');
-  }
-
-  return [
-    `*Pullman Zamzam Makkah | HSE Department*`,
-    `📊 *Performance & Compliance KPI Report* — ${summary.scopeLabelEn}`,
-    `• Overall Compliance: *${summary.hotelComplianceRate}%* | Completion: *${summary.overallCompletionRate}%* | Floor Coverage: *${summary.floorCoverageRate}%* (${summary.coveredFloorsCount}/${summary.totalFloorsCount})`,
-    `_(Full department KPI infographic card attached)_`,
-  ].join('\n');
+  const datePart = summary.generatedAt?.slice(0, 10) || '';
+  return formatConciseWhatsAppCaption({
+    shortDocType: 'مؤشرات الأداء والامتثال',
+    refId: datePart,
+    shortLocationOrShiftOrDate: summary.scopeLabelAr || 'التقرير الشهري',
+    shortPersonLabel: 'الامتثال',
+    arabicNameOnly: `${summary.hotelComplianceRate}%`,
+    shortStatus: `الإنجاز ${summary.overallCompletionRate}%`,
+  });
 }
 
 function drawRoundedRect(

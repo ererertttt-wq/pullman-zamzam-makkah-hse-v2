@@ -28,6 +28,7 @@ import {
   PERFORMANCE_ALERT_CATEGORIES,
 } from '../utils/employeePerformanceMetrics';
 import { canManagePerformanceAlerts } from '../utils/permissions';
+import { buildPerformanceAlertWhatsAppText } from '../utils/whatsappTemplates';
 
 interface PerformanceAlertsModalProps {
   open: boolean;
@@ -113,6 +114,22 @@ export function PerformanceAlertsModal({
     () => evaluableUsers.find((u) => u.id === targetUserId) || null,
     [evaluableUsers, targetUserId]
   );
+
+  const formattedWhatsAppCaption = useMemo(() => {
+    if (!selectedTarget) return '';
+    const catAr = getPerformanceAlertCategoryLabel(
+      category,
+      'ar',
+      customCategoryLabel
+    );
+    const sevAr = getPerformanceAlertSeverityLabel(severity, 'ar');
+    return buildPerformanceAlertWhatsAppText({
+      targetUserName: getLocalizedUserName(selectedTarget, 'ar'),
+      incidentDate,
+      categoryLabelAr: catAr,
+      severityLabelAr: sevAr,
+    });
+  }, [selectedTarget, category, customCategoryLabel, severity, incidentDate]);
 
   const formattedDispatchText = useMemo(() => {
     if (!selectedTarget) return '';
@@ -254,7 +271,7 @@ export function PerformanceAlertsModal({
 
   const handleCopyWhatsAppText = async () => {
     try {
-      await navigator.clipboard.writeText(formattedDispatchText);
+      await navigator.clipboard.writeText(formattedWhatsAppCaption);
       setCopiedWa(true);
       onToast?.(
         isAr ? 'تم نسخ نص الإشعار لمشاركته عبر واتساب' : 'Notice text copied for WhatsApp',
@@ -266,7 +283,7 @@ export function PerformanceAlertsModal({
     }
   };
 
-  const waHref = `https://wa.me/?text=${encodeURIComponent(formattedDispatchText)}`;
+  const waHref = `https://wa.me/?text=${encodeURIComponent(formattedWhatsAppCaption)}`;
 
   return (
     <div

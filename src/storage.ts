@@ -2113,6 +2113,7 @@ function sanitizeNotifications(
 
 const VALID_ADMIN_VIOLATION_TYPES: AdminViolationType[] = [
   'call_center_no_response',
+  'unexcused_absence',
   'duty_negligence',
   'uniform_ppe',
   'attendance_delay',

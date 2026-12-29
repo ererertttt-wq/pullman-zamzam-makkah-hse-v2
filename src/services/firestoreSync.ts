@@ -9,6 +9,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -20,6 +21,7 @@ import {
   writeBatch,
   type CollectionReference,
   type DocumentData,
+  type Query,
   type QueryConstraint,
   type QuerySnapshot,
 } from 'firebase/firestore';
@@ -62,6 +64,7 @@ import {
   isAttendanceExcludedEntry,
   isConfirmedAttendanceStatus,
   matchesAttendanceEntryUser,
+  resolveCanonicalAttendanceStatus,
 } from '../utils/attendanceHelpers';
 import { buildShiftAttendanceDocId } from '../utils/viewHelpers';
 import {
@@ -104,6 +107,9 @@ import {
   saveCachedAutoTaskConfig,
 } from '../utils/autoTaskDistributor';
 import type {
+  ActiveWorkRecord,
+  ActiveWorkStatus,
+  ActiveWorkTimelineEntry,
   AdminViolationMinute,
   DailyInspectionAxis,
   DropdownOptionsConfig,
@@ -228,6 +234,8 @@ const ROOM_MAP_CHECKS_COLLECTION = 'room_map_checks';
 const LOCAL_ROOM_MAP_CHECKS_KEY = 'pullman_hse_room_map_checks_v1';
 const RISK_ASSESSMENTS_COLLECTION = 'risk_assessments';
 const LOCAL_RISK_ASSESSMENTS_KEY = 'pullman_hse_risk_assessments_v1';
+const ACTIVE_WORKS_COLLECTION = 'active_works';
+const LOCAL_ACTIVE_WORKS_KEY = 'pullman_hse_active_works_v1';
 
 const MAX_BATCH_OPS = 400;
 const MAX_COLLECTION_DOCS = 150;
@@ -239,6 +247,7 @@ const MAX_SHIFT_HANDOVERS_DOCS = 60;
 const MAX_DAILY_REPORTS_DOCS = 60;
 const MAX_PERFORMANCE_ALERTS_DOCS = 80;
 const MAX_ADMIN_MINUTES_DOCS = 100;
+const MAX_ACTIVE_WORKS_DOCS = 60;
 const MAX_USERS_DOCS = 120;
 const MAX_NOTIFICATIONS_DOCS = 8;
 const MAX_EMERGENCY_NOTIFICATIONS_DOCS = 5;
@@ -4044,8 +4053,10 @@ export async function saveSupervisorDailyReportToFirestore(
 }
 
 /**
- * Checks Cloud Firestore directly (bounded query, limit 1) for an existing
- * Daily Unified Operations Report matching `targetDate` (`YYYY-MM-DD`).
+ * Checks Cloud Firestore directly (bounded query) for ANY existing active
+ * Daily Unified Operations Report matching `targetDate` (`YYYY-MM-DD`) by
+ * operationalDate (`date` or `operationalDate` field, regardless of doc ID format
+ * such as legacy `DLY-2026-00XX` / `SUP-DLY-...` or new `DLY-YYYY-MM-DD`).
  * Prevents duplicate auto-compilation across concurrent sessions or devices.
  */
 export async function findDailyReportByDateInFirestore(
@@ -4055,29 +4066,79 @@ export async function findDailyReportByDateInFirestore(
   report: SupervisorDailyReport | null;
   checkedCloud: boolean;
 }> {
-  const cleanDate = (targetDate || '').trim();
+  const cleanDate = (targetDate || '').trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
     return { found: false, report: null, checkedCloud: false };
   }
+  const pickActiveReport = (
+    rawList: Array<Record<string, unknown>>
+  ): SupervisorDailyReport | null => {
+    const sanitized = sanitizeSupervisorDailyReports(rawList).filter(
+      (dr) => !isRecordDeleted(dr) && dr.status !== 'cancelled' && !dr.cancelledAt
+    );
+    if (sanitized.length === 0) return null;
+    // Prefer an approved report if multiple exist for that operationalDate
+    return (
+      sanitized.find((dr) => dr.status === 'approved' || Boolean(dr.managerApprovedAt)) ||
+      sanitized[0]
+    );
+  };
   try {
-    const q = query(
+    // 1. Primary lookup by `date` field (matches legacy DLY-2026-00XX, SUP-DLY-*, and DLY-YYYY-MM-DD)
+    const byDateQuery = query(
       collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
       where('date', '==', cleanDate),
-      limit(1)
+      limit(5)
     );
-    const snap = await getDocs(q);
-    if (snap.empty) {
-      return { found: false, report: null, checkedCloud: true };
+    const byDateSnap = await getDocs(byDateQuery);
+    if (!byDateSnap.empty) {
+      const active = pickActiveReport(
+        byDateSnap.docs.map((d) => ({
+          ...(d.data() as Record<string, unknown>),
+          id: d.id,
+        }))
+      );
+      if (active) {
+        return { found: true, report: active, checkedCloud: true };
+      }
     }
-    const rawDoc = snap.docs[0];
-    const sanitized = sanitizeSupervisorDailyReports([
-      { ...(rawDoc.data() as Record<string, unknown>), id: rawDoc.id },
-    ]).filter((dr) => !isRecordDeleted(dr));
-    return {
-      found: sanitized.length > 0,
-      report: sanitized[0] || null,
-      checkedCloud: true,
-    };
+
+    // 2. Fallback lookup by `operationalDate` field in case any record stored it there
+    const byOperationalDateQuery = query(
+      collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
+      where('operationalDate', '==', cleanDate),
+      limit(5)
+    );
+    const byOpDateSnap = await getDocs(byOperationalDateQuery);
+    if (!byOpDateSnap.empty) {
+      const active = pickActiveReport(
+        byOpDateSnap.docs.map((d) => ({
+          ...(d.data() as Record<string, unknown>),
+          id: d.id,
+        }))
+      );
+      if (active) {
+        return { found: true, report: active, checkedCloud: true };
+      }
+    }
+
+    // 3. Direct check for deterministic doc ID `DLY-YYYY-MM-DD`
+    const deterministicSnap = await getDoc(
+      doc(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION, `DLY-${cleanDate}`)
+    );
+    if (deterministicSnap.exists()) {
+      const active = pickActiveReport([
+        {
+          ...(deterministicSnap.data() as Record<string, unknown>),
+          id: deterministicSnap.id,
+        },
+      ]);
+      if (active) {
+        return { found: true, report: active, checkedCloud: true };
+      }
+    }
+
+    return { found: false, report: null, checkedCloud: true };
   } catch (err) {
     console.warn(
       '[Pullman HSE] Could not query supervisor_daily_reports by date:',
@@ -6637,6 +6698,7 @@ export async function recordAutoLoginCheckInToFirestore(params: {
           offLeave?: number;
           sickLeave?: number;
           absent?: number;
+          unmarked?: number;
         }
   ) => string;
   fallbackRecord: ShiftAttendanceRecord;
@@ -6781,6 +6843,9 @@ export async function recordAutoLoginCheckInToFirestore(params: {
                     (summary.dayOff || 0) + (summary.officialLeave || 0),
                   sickLeave: summary.sickLeave || 0,
                   absent: summary.absent || 0,
+                  unmarked: nextEntries.filter(
+                    (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+                  ).length,
                 })
               : targetExisting.notes,
           entries: nextEntries,
@@ -6860,7 +6925,18 @@ export async function deleteShiftAttendanceEntryFromFirestore(params: {
   actorId: string;
   actorName: string;
   canUnlock?: boolean;
-  notesBuilder: (presentCount: number) => string;
+  notesBuilder: (
+    counts:
+      | number
+      | {
+          present: number;
+          substitute?: number;
+          offLeave?: number;
+          sickLeave?: number;
+          absent?: number;
+          unmarked?: number;
+        }
+  ) => string;
 }): Promise<{
   result: FirestoreWriteResult;
   record?: ShiftAttendanceRecord;
@@ -6905,12 +6981,29 @@ export async function deleteShiftAttendanceEntryFromFirestore(params: {
           (e) => !matchesTarget(e)
         );
         const summary = computeAttendanceSummary(nextEntries);
+        const nextUnmarked = nextEntries.filter(
+          (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+        ).length;
         const nextRecord: ShiftAttendanceRecord = stripUndefinedDeep({
           ...existing,
           id: existing.id,
           entries: nextEntries,
           summary,
-          notes: params.notesBuilder(summary.present),
+          notes:
+            !existing.notes ||
+            existing.notes.trim().startsWith(
+              'تم استلام الوردية وتوزيع الكادر المتواجد'
+            )
+              ? params.notesBuilder({
+                  present: summary.present,
+                  substitute: summary.substitute || 0,
+                  offLeave:
+                    (summary.dayOff || 0) + (summary.officialLeave || 0),
+                  sickLeave: summary.sickLeave || 0,
+                  absent: summary.absent || 0,
+                  unmarked: nextUnmarked,
+                })
+              : existing.notes,
           editedById: params.actorId,
           editedByName: params.actorName,
           updatedBy: params.actorName,
@@ -6961,12 +7054,24 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
   fromShift: ShiftType;
   toShift: ShiftType;
   entry: ShiftAttendanceEntry;
+  seedTargetEntries?: ShiftAttendanceEntry[];
   targetShiftFrom: string;
   targetShiftTo: string;
   actorId: string;
   actorName: string;
   canUnlock?: boolean;
-  notesBuilder: (presentCount: number) => string;
+  notesBuilder: (
+    counts:
+      | number
+      | {
+          present: number;
+          substitute?: number;
+          offLeave?: number;
+          sickLeave?: number;
+          absent?: number;
+          unmarked?: number;
+        }
+  ) => string;
 }): Promise<{
   result: FirestoreWriteResult;
   sourceRecord?: ShiftAttendanceRecord;
@@ -6996,6 +7101,32 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
       return true;
     }
     return false;
+  };
+
+  const resolveSummaryNotes = (
+    rosterEntries: ShiftAttendanceEntry[],
+    rosterSummary: ReturnType<typeof computeAttendanceSummary>,
+    existingNotes?: string
+  ): string => {
+    const cleanExisting = (existingNotes || '').trim();
+    if (
+      cleanExisting &&
+      !cleanExisting.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')
+    ) {
+      return cleanExisting;
+    }
+    const unmarked = rosterEntries.filter(
+      (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+    ).length;
+    return params.notesBuilder({
+      present: rosterSummary.present,
+      substitute: rosterSummary.substitute || 0,
+      offLeave:
+        (rosterSummary.dayOff || 0) + (rosterSummary.officialLeave || 0),
+      sickLeave: rosterSummary.sickLeave || 0,
+      absent: rosterSummary.absent || 0,
+      unmarked,
+    });
   };
 
   try {
@@ -7037,7 +7168,11 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
             id: fromDocId,
             entries: nextFromEntries,
             summary: nextFromSummary,
-            notes: params.notesBuilder(nextFromSummary.present),
+            notes: resolveSummaryNotes(
+              nextFromEntries,
+              nextFromSummary,
+              fromExisting.notes
+            ),
             editedById: params.actorId,
             editedByName: params.actorName,
             updatedBy: params.actorName,
@@ -7057,9 +7192,16 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
           markedByName: params.actorName,
         });
 
-        const existingToEntries = Array.isArray(toExisting?.entries)
-          ? toExisting.entries.filter((e) => !matchesTarget(e))
-          : [];
+        const baseTargetEntries = toExisting
+          ? Array.isArray(toExisting.entries)
+            ? toExisting.entries
+            : []
+          : Array.isArray(params.seedTargetEntries)
+            ? params.seedTargetEntries
+            : [];
+        const existingToEntries = baseTargetEntries.filter(
+          (e) => !matchesTarget(e)
+        );
         const nextToEntries = [...existingToEntries, transferredEntry];
         const nextToSummary = computeAttendanceSummary(nextToEntries);
 
@@ -7076,7 +7218,11 @@ export async function transferShiftAttendanceEntryInFirestore(params: {
           editedByName: params.actorName,
           updatedBy: params.actorName,
           editedAt: nowIso,
-          notes: toExisting?.notes || params.notesBuilder(nextToSummary.present),
+          notes: resolveSummaryNotes(
+            nextToEntries,
+            nextToSummary,
+            toExisting?.notes
+          ),
           entries: nextToEntries,
           summary: nextToSummary,
         });
@@ -9936,6 +10082,88 @@ export async function patchFloorRoomMapChecksInFirestore(params: {
 }
 
 /**
+ * Resets/clears a single targeted room or map point inside `room_map_checks/{floor}`
+ * using Firestore `deleteField()` so it loses its completion mark (✓) immediately
+ * across all supervisors and can be re-inspected and re-submitted cleanly.
+ */
+export async function resetFloorRoomMapCheckInFirestore(params: {
+  floor: string;
+  roomKey: string;
+  actorId: string;
+  actorName: string;
+}): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
+  const cleanFloor = params.floor.trim().toUpperCase();
+  const cleanRoom = params.roomKey.trim();
+  if (!cleanFloor || !cleanRoom) {
+    return { ok: false, mode: activeStorageMode, error: 'invalid-target' };
+  }
+
+  const nowIso = new Date().toISOString();
+
+  if (writeQuotaExhausted) return quotaBlockedResult();
+
+  const floorRef = doc(firestoreDb, ROOM_MAP_CHECKS_COLLECTION, cleanFloor);
+  try {
+    await withWriteTimeout(
+      updateDoc(floorRef, {
+        floor: cleanFloor,
+        [`rooms.${cleanRoom}`]: deleteField(),
+        updatedAt: nowIso,
+        updatedById: params.actorId,
+        updatedByName: params.actorName,
+      })
+    );
+    const localAll = loadLocalRoomMapChecksCache();
+    if (localAll[cleanFloor]?.rooms?.[cleanRoom]) {
+      const nextRooms = { ...localAll[cleanFloor].rooms };
+      delete nextRooms[cleanRoom];
+      localAll[cleanFloor] = {
+        ...localAll[cleanFloor],
+        rooms: nextRooms,
+        updatedAt: nowIso,
+        updatedById: params.actorId,
+        updatedByName: params.actorName,
+      };
+      saveLocalRoomMapChecksCache(localAll);
+    }
+    invalidateCollectionReadCache(ROOM_MAP_CHECKS_COLLECTION);
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    const code = String((err as { code?: string })?.code || '').toLowerCase();
+    if (code === 'not-found' || code.includes('not-found')) {
+      const localAll = loadLocalRoomMapChecksCache();
+      if (localAll[cleanFloor]?.rooms?.[cleanRoom]) {
+        const nextRooms = { ...localAll[cleanFloor].rooms };
+        delete nextRooms[cleanRoom];
+        localAll[cleanFloor] = {
+          ...localAll[cleanFloor],
+          rooms: nextRooms,
+          updatedAt: nowIso,
+        };
+        saveLocalRoomMapChecksCache(localAll);
+      }
+      invalidateCollectionReadCache(ROOM_MAP_CHECKS_COLLECTION);
+      return { ok: true, mode: activeStorageMode };
+    }
+    if (isPermissionDeniedError(err)) {
+      logFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `${ROOM_MAP_CHECKS_COLLECTION}/${cleanFloor}`
+      );
+      return {
+        ok: false,
+        mode: activeStorageMode,
+        permissionDenied: true,
+        error: 'permission-denied',
+      };
+    }
+    return handleWriteError(err);
+  }
+}
+
+/**
  * Quota-safe real-time listener for all floor room-map check documents (`room_map_checks`, max 40 docs).
  * Mount ONLY while the Escape Route patrol panel is open; always call the returned unsubscribe on unmount.
  */
@@ -10039,11 +10267,24 @@ function sanitizeRiskAssessmentRecord(
   const r = raw as Record<string, unknown>;
   const id = normalizeInput(r.id) || docId;
   if (!id) return null;
+  const cleanFloor = normalizeInput(r.floor).slice(0, 32) || 'P11';
+  const cleanDepartment =
+    normalizeInput(r.department).slice(0, 200) || 'إدارة السلامة والصحة المهنية';
+  const cleanAssessorName =
+    normalizeInput(r.assessorName).slice(0, 200) || 'موظف السلامة';
+  const cleanActivity =
+    normalizeInput(r.activityDescription).slice(0, 2000) || 'تقييم مخاطر ميداني';
   return stripUndefinedDeep({
     ...(r as unknown as RiskAssessmentRecord),
     id,
-    hazardRows: Array.isArray(r.hazardRows) ? r.hazardRows : [],
-    exposedGroups: Array.isArray(r.exposedGroups) ? r.exposedGroups : [],
+    floor: cleanFloor,
+    department: cleanDepartment,
+    assessorName: cleanAssessorName,
+    activityDescription: cleanActivity,
+    hazardRows: Array.isArray(r.hazardRows) ? r.hazardRows.slice(0, 100) : [],
+    exposedGroups: Array.isArray(r.exposedGroups)
+      ? r.exposedGroups.slice(0, 8)
+      : [],
     selectedHazards:
       r.selectedHazards && typeof r.selectedHazards === 'object'
         ? (r.selectedHazards as Record<string, string[]>)
@@ -10191,6 +10432,411 @@ export async function saveRiskAssessmentToFirestore(
     return handleWriteError(err);
   }
 }
+
+/* ========================================================================== *
+ * ACTIVE WORKS TRACKING (`active_works/{workId}`)
+ * 100% Tap-Only Ongoing Hotel Works integrated with Shift Handover
+ * - Open works (`in_progress` | `paused`) queried lightly (typically 0-5 docs)
+ * - Full history (max 60 newest-first) loaded lazily ONLY on the Active Works screen
+ * ========================================================================== */
+
+function normalizeActiveWorkStatus(raw: unknown): ActiveWorkStatus {
+  if (raw === 'paused' || raw === 'completed') return raw;
+  return 'in_progress';
+}
+
+function sanitizeActiveWorkRecord(
+  docId: string,
+  raw: unknown
+): ActiveWorkRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const id = normalizeInput(r.id) || docId;
+  if (!id) return null;
+  const floor = normalizeInput(r.floor).slice(0, 32) || 'P11';
+  const zone = normalizeInput(r.zone).slice(0, 120) || undefined;
+  const workType = normalizeInput(r.workType).slice(0, 120) || 'أعمال صيانة';
+  const workDetail =
+    normalizeInput(r.workDetail).slice(0, 160) || 'متابعة موقع';
+  const status = normalizeActiveWorkStatus(r.status);
+  const createdAt =
+    typeof r.createdAt === 'string' && r.createdAt
+      ? r.createdAt
+      : new Date().toISOString();
+  const updatedAt =
+    typeof r.updatedAt === 'string' && r.updatedAt ? r.updatedAt : createdAt;
+  const createdById = normalizeInput(r.createdById).slice(0, 128) || 'system';
+  const createdByName =
+    normalizeInput(r.createdByName).slice(0, 200) || 'فريق السلامة';
+  const lastUpdatedById =
+    normalizeInput(r.lastUpdatedById).slice(0, 128) || createdById;
+  const lastUpdatedByName =
+    normalizeInput(r.lastUpdatedByName).slice(0, 200) || createdByName;
+  const completedAt =
+    typeof r.completedAt === 'string' && r.completedAt.trim()
+      ? r.completedAt.trim().slice(0, 64)
+      : undefined;
+
+  const rawTimeline = Array.isArray(r.timeline) ? r.timeline : [];
+  const timeline: ActiveWorkTimelineEntry[] = rawTimeline
+    .slice(-60)
+    .map((entry) => {
+      const e = (entry && typeof entry === 'object'
+        ? entry
+        : {}) as Record<string, unknown>;
+      return {
+        status: normalizeActiveWorkStatus(e.status),
+        reason: normalizeInput(e.reason).slice(0, 200) || 'تحديث الحالة',
+        byId: normalizeInput(e.byId).slice(0, 128) || lastUpdatedById,
+        byName: normalizeInput(e.byName).slice(0, 200) || lastUpdatedByName,
+        at:
+          typeof e.at === 'string' && e.at.trim()
+            ? e.at.trim().slice(0, 64)
+            : updatedAt,
+      };
+    });
+
+  return stripUndefinedDeep({
+    id,
+    floor,
+    zone,
+    workType,
+    workDetail,
+    status,
+    createdById,
+    createdByName,
+    createdAt,
+    lastUpdatedById,
+    lastUpdatedByName,
+    updatedAt,
+    completedAt,
+    timeline,
+  }) as ActiveWorkRecord;
+}
+
+function sortActiveWorksPinnedOpenDesc(
+  items: ActiveWorkRecord[]
+): ActiveWorkRecord[] {
+  return [...items].sort((a, b) => {
+    const aOpen = a.status === 'in_progress' || a.status === 'paused' ? 0 : 1;
+    const bOpen = b.status === 'in_progress' || b.status === 'paused' ? 0 : 1;
+    if (aOpen !== bOpen) return aOpen - bOpen;
+    return String(b.updatedAt || b.createdAt || '').localeCompare(
+      String(a.updatedAt || a.createdAt || '')
+    );
+  });
+}
+
+function loadLocalActiveWorksCache(): ActiveWorkRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ACTIVE_WORKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: ActiveWorkRecord[] = [];
+    for (const item of parsed) {
+      const clean = sanitizeActiveWorkRecord(
+        String((item as { id?: unknown })?.id || ''),
+        item
+      );
+      if (clean) out.push(clean);
+    }
+    return sortActiveWorksPinnedOpenDesc(out);
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalActiveWorksCache(items: ActiveWorkRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      LOCAL_ACTIVE_WORKS_KEY,
+      JSON.stringify(
+        sortActiveWorksPinnedOpenDesc(items).slice(0, MAX_ACTIVE_WORKS_DOCS)
+      )
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export interface ActiveWorksLoadResult {
+  records: ActiveWorkRecord[];
+  permissionDenied: boolean;
+  error?: string;
+  fromCache?: boolean;
+}
+
+/**
+ * Extracts a clean, displayable Firestore error code (e.g. `permission-denied`,
+ * `failed-precondition`, `unavailable`, `resource-exhausted`).
+ */
+function extractActiveWorksErrorCode(err: unknown): string {
+  if (isPermissionDeniedError(err)) return 'permission-denied';
+  if (isQuotaExceededError(err)) return 'resource-exhausted';
+  const rawCode = (err as { code?: unknown })?.code;
+  if (typeof rawCode === 'string' && rawCode.trim()) {
+    return rawCode.trim();
+  }
+  const rawMsg = (err as { message?: unknown })?.message;
+  if (typeof rawMsg === 'string' && rawMsg.trim()) {
+    return rawMsg.trim().slice(0, 80);
+  }
+  return 'unknown-error';
+}
+
+/**
+ * Simple capped Firestore query for `active_works` (`limit(60)` only — NO compound
+ * `where` + `orderBy` composite index required). All sorting & open-work pinning is
+ * performed deterministically in JavaScript via `sortActiveWorksPinnedOpenDesc`.
+ */
+async function fetchActiveWorksSnap(
+  maxDocs: number,
+  fromServer: boolean
+): Promise<QuerySnapshot<DocumentData>> {
+  const simpleQuery: Query<DocumentData> = query(
+    collection(firestoreDb, ACTIVE_WORKS_COLLECTION),
+    limit(maxDocs)
+  );
+  if (!fromServer) {
+    return getDocs(simpleQuery);
+  }
+  try {
+    return await getDocsFromServer(simpleQuery);
+  } catch (err) {
+    if (
+      isQuotaExceededError(err) ||
+      isPermissionDeniedError(err) ||
+      extractActiveWorksErrorCode(err) === 'failed-precondition'
+    ) {
+      throw err;
+    }
+    // Only fall back to local/default SDK read when offline/unavailable
+    throw err;
+  }
+}
+
+/**
+ * Lightweight query fetching open active works (`in_progress` | `paused`) using a
+ * simple capped `limit(60)` query with in-memory filtering & sorting (zero composite indexes).
+ */
+export async function loadOpenActiveWorksFromFirestore(options?: {
+  forceRefresh?: boolean;
+}): Promise<ActiveWorksLoadResult> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const cacheKey = `${ACTIVE_WORKS_COLLECTION}:open`;
+  const result = await runCachedCollectionRead<ActiveWorksLoadResult>(
+    cacheKey,
+    async () => {
+      const localOpenFallback = loadLocalActiveWorksCache().filter(
+        (w) => w.status === 'in_progress' || w.status === 'paused'
+      );
+      try {
+        const snap = await fetchActiveWorksSnap(
+          MAX_ACTIVE_WORKS_DOCS,
+          forceRefresh
+        );
+        const remoteMap = new Map<string, ActiveWorkRecord>();
+        for (const d of snap.docs) {
+          const clean = sanitizeActiveWorkRecord(d.id, d.data());
+          if (clean) remoteMap.set(clean.id, clean);
+        }
+        const sortedAll = sortActiveWorksPinnedOpenDesc(
+          Array.from(remoteMap.values())
+        );
+        saveLocalActiveWorksCache(sortedAll);
+        const sortedOpen = sortedAll.filter(
+          (w) => w.status === 'in_progress' || w.status === 'paused'
+        );
+        return {
+          records: sortedOpen,
+          permissionDenied: false,
+          fromCache: false,
+        };
+      } catch (err) {
+        const errCode = extractActiveWorksErrorCode(err);
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+        }
+        const permissionDenied = isPermissionDeniedError(err);
+        logFirestoreError(err, OperationType.LIST, ACTIVE_WORKS_COLLECTION);
+        return {
+          records: localOpenFallback,
+          permissionDenied,
+          error: errCode,
+          fromCache: true,
+        };
+      }
+    },
+    forceRefresh
+  );
+
+  if (result.permissionDenied || result.error) {
+    invalidateCollectionReadCache(ACTIVE_WORKS_COLLECTION);
+  }
+  return result;
+}
+
+/**
+ * Loads Active Works (`active_works`, capped at 60 docs) with a simple `limit(60)` query
+ * and in-memory sorting (open works pinned at top, newest first). When `forceRefresh` is true
+ * (clicking "تحديث"), explicitly fetches fresh documents from Cloud Firestore server.
+ */
+export async function loadActiveWorksFromFirestore(options?: {
+  forceRefresh?: boolean;
+}): Promise<ActiveWorksLoadResult> {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  if (forceRefresh) {
+    invalidateCollectionReadCache(ACTIVE_WORKS_COLLECTION);
+  }
+  const cacheKey = `${ACTIVE_WORKS_COLLECTION}:all`;
+  const result = await runCachedCollectionRead<ActiveWorksLoadResult>(
+    cacheKey,
+    async () => {
+      const localFallback = loadLocalActiveWorksCache();
+      try {
+        const snap = await fetchActiveWorksSnap(
+          MAX_ACTIVE_WORKS_DOCS,
+          forceRefresh
+        );
+        const remoteMap = new Map<string, ActiveWorkRecord>();
+        for (const d of snap.docs) {
+          const clean = sanitizeActiveWorkRecord(d.id, d.data());
+          if (clean) remoteMap.set(clean.id, clean);
+        }
+        const sorted = sortActiveWorksPinnedOpenDesc(
+          Array.from(remoteMap.values())
+        );
+        saveLocalActiveWorksCache(sorted);
+        return {
+          records: sorted,
+          permissionDenied: false,
+          fromCache: false,
+        };
+      } catch (err) {
+        const errCode = extractActiveWorksErrorCode(err);
+        if (isQuotaExceededError(err)) {
+          setWriteQuotaExhausted(true);
+        }
+        const permissionDenied = isPermissionDeniedError(err);
+        logFirestoreError(err, OperationType.LIST, ACTIVE_WORKS_COLLECTION);
+        return {
+          records: localFallback,
+          permissionDenied,
+          error: errCode,
+          fromCache: true,
+        };
+      }
+    },
+    forceRefresh
+  );
+
+  if (result.permissionDenied || result.error) {
+    invalidateCollectionReadCache(ACTIVE_WORKS_COLLECTION);
+  }
+  return result;
+}
+
+/**
+ * Real-time bounded Cloud Firestore listener for `active_works` using a simple `limit(60)` query
+ * (NO compound `where`/`orderBy` composite index required). Attached ONCE while "الأعمال الجارية"
+ * is open and cleaned up on unmount.
+ */
+export function subscribeActiveWorks(
+  onUpdate: (records: ActiveWorkRecord[]) => void,
+  onError?: (info: { permissionDenied: boolean; error: string }) => void
+): () => void {
+  const simpleQuery: Query<DocumentData> = query(
+    collection(firestoreDb, ACTIVE_WORKS_COLLECTION),
+    limit(MAX_ACTIVE_WORKS_DOCS)
+  );
+  return onSnapshot(
+    simpleQuery,
+    (snap) => {
+      const remoteMap = new Map<string, ActiveWorkRecord>();
+      for (const d of snap.docs) {
+        const clean = sanitizeActiveWorkRecord(d.id, d.data());
+        if (clean) remoteMap.set(clean.id, clean);
+      }
+      const sorted = sortActiveWorksPinnedOpenDesc(
+        Array.from(remoteMap.values())
+      );
+      saveLocalActiveWorksCache(sorted);
+      setCachedCollectionRead<ActiveWorksLoadResult>(
+        `${ACTIVE_WORKS_COLLECTION}:all`,
+        {
+          records: sorted,
+          permissionDenied: false,
+          fromCache: false,
+        }
+      );
+      onUpdate(sorted);
+    },
+    (err) => {
+      if (isQuotaExceededError(err)) {
+        setWriteQuotaExhausted(true);
+      }
+      const permissionDenied = isPermissionDeniedError(err);
+      const errCode = extractActiveWorksErrorCode(err);
+      logFirestoreError(err, OperationType.LIST, ACTIVE_WORKS_COLLECTION);
+      onError?.({ permissionDenied, error: errCode });
+    }
+  );
+}
+
+/**
+ * Saves or updates a single Active Work document in `active_works/{id}`.
+ * Immediately updates local offline cache and invalidates the 60s read cache.
+ */
+export async function saveActiveWorkToFirestore(
+  record: ActiveWorkRecord
+): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
+  const cleanRecord = sanitizeActiveWorkRecord(record.id, record);
+  if (!cleanRecord) {
+    return { ok: false, mode: activeStorageMode, error: 'invalid-record' };
+  }
+
+  const localExisting = loadLocalActiveWorksCache().filter(
+    (item) => item.id !== cleanRecord.id
+  );
+  saveLocalActiveWorksCache([cleanRecord, ...localExisting]);
+  invalidateCollectionReadCache(ACTIVE_WORKS_COLLECTION);
+
+  try {
+    await setDoc(
+      doc(firestoreDb, ACTIVE_WORKS_COLLECTION, cleanRecord.id),
+      stripUndefinedDeep(cleanRecord)
+    );
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    if (isPermissionDeniedError(err)) {
+      logFirestoreError(
+        err,
+        OperationType.WRITE,
+        `${ACTIVE_WORKS_COLLECTION}/${cleanRecord.id}`
+      );
+      return {
+        ok: false,
+        mode: activeStorageMode,
+        permissionDenied: true,
+        error: 'permission-denied',
+      };
+    }
+    logFirestoreError(
+      err,
+      OperationType.WRITE,
+      `${ACTIVE_WORKS_COLLECTION}/${cleanRecord.id}`
+    );
+    return handleWriteError(err);
+  }
+}
+
 
 
 

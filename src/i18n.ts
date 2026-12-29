@@ -59,9 +59,9 @@ export const TRANSLATIONS = {
     categoryReport: 'تقرير سلامة',
     categoryIncident: 'بلاغ / ملاحظة سلامة',
     categoryInspection: 'جولة تفتيش طابق',
-    shiftMorning: 'الوردية الصباحية (08:00 - 17:00)',
-    shiftEvening: 'الوردية المسائية (15:00 - 00:00)',
-    shiftNight: 'الوردية الليلية (23:00 - 08:00)',
+    shiftMorning: 'الوردية الصباحية (\u200E07:00 - 15:00\u200E)',
+    shiftEvening: 'الوردية المسائية (\u200E15:00 - 23:00\u200E)',
+    shiftNight: 'الوردية الليلية (\u200E23:00 - 07:00\u200E)',
   },
   en: {
     hotelName: 'Pullman Zamzam Makkah',
@@ -120,9 +120,9 @@ export const TRANSLATIONS = {
     categoryReport: 'Safety Report',
     categoryIncident: 'Incident / Hazard',
     categoryInspection: 'Floor Inspection',
-    shiftMorning: 'Morning Shift (08:00 - 17:00)',
-    shiftEvening: 'Evening Shift (15:00 - 00:00)',
-    shiftNight: 'Night Shift (23:00 - 08:00)',
+    shiftMorning: 'Morning Shift (07:00 - 15:00)',
+    shiftEvening: 'Evening Shift (15:00 - 23:00)',
+    shiftNight: 'Night Shift (23:00 - 07:00)',
   },
 } as const;
 

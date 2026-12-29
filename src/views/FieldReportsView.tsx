@@ -99,7 +99,9 @@ import { buildAutomatedBilingualDispatchMessage } from '../utils/unifiedWorkflow
 
 export interface FirstAidTaskDispatchAssignment {
   location: string;
+  floor?: string;
   assigneeId: string;
+  assigneeIds?: string[];
 }
 
 export interface FirstAidTaskDispatchPayload {
@@ -373,7 +375,7 @@ export function FieldReportsView({
     string[]
   >(() => [firstAidLocations[0] || 'المكاتب الإدارية']);
   const [firstAidLocationAssignees, setFirstAidLocationAssignees] = useState<
-    Record<string, string>
+    Record<string, string[]>
   >({});
   const [selectedFloors, setSelectedFloors] = useState<string[]>(() =>
     floors.includes('01') ? ['01'] : [floors[0] || '01']
@@ -450,25 +452,71 @@ export function FieldReportsView({
 
   const displayedObsCategories = useMemo(() => {
     if (isSafetyFollowupMode) return safetyFollowupCategories;
-    if (!isFieldIncidentMode) return observationCategories;
-    const hasEntrapment = observationCategories.some(
-      (cat) => cat.id === 'entrapment' || cat.labelAr.trim() === 'احتجاز'
-    );
-    if (hasEntrapment) return observationCategories;
-    return [
-      ...observationCategories,
-      {
-        id: 'entrapment',
-        labelAr: 'احتجاز',
-        details: ['غرفة', 'دورات المياه', 'مكتب إداري', 'مستودعات'],
-      },
-    ];
+
+    const currentKey = activeTypeMeta?.key || reportType;
+    const currentLabel = activeTypeMeta?.labelAr || '';
+    const isWaterHousekeeping =
+      currentKey === 'water_housekeeping' ||
+      currentLabel.includes('تسرب') ||
+      currentLabel.includes('تسريب') ||
+      currentLabel.includes('نظافة');
+
+    if (currentKey === 'safety_violation') {
+      const cat = observationCategories.find(
+        (c) => c.id === 'safety_violation' || c.labelAr.includes('مخالفة سلامة')
+      );
+      return cat ? [cat] : observationCategories.slice(0, 1);
+    }
+
+    if (isWaterHousekeeping) {
+      const cat = observationCategories.find(
+        (c) =>
+          c.id === 'environmental_spill' ||
+          c.labelAr.includes('تسرب') ||
+          c.labelAr.includes('نظافة')
+      );
+      return cat ? [cat] : observationCategories.slice(0, 1);
+    }
+
+    if (currentKey === 'maintenance_followup') {
+      const cat = observationCategories.find(
+        (c) =>
+          c.id === 'technical_maintenance' || c.labelAr.includes('صيانة')
+      );
+      return cat ? [cat] : observationCategories.slice(0, 1);
+    }
+
+    if (isFieldIncidentMode) {
+      const cat = observationCategories.find(
+        (c) => c.id === 'field_incident' || c.labelAr.includes('واقعة ميدانية')
+      );
+      if (cat) return [cat];
+      return [
+        {
+          id: 'field_incident',
+          labelAr: 'واقعة ميدانية',
+          details: [
+            'احتجاز',
+            'إعاقة ممر / مخرج',
+            'انزلاق / سقوط',
+            'إتلاف ممتلكات / حادث عرضي',
+          ],
+        },
+      ];
+    }
+
+    return observationCategories;
   }, [
     isSafetyFollowupMode,
     isFieldIncidentMode,
+    activeTypeMeta?.key,
+    activeTypeMeta?.labelAr,
+    reportType,
     safetyFollowupCategories,
     observationCategories,
   ]);
+
+  const showTier2A = displayedObsCategories.length > 1;
 
   const activeObsCategory = useMemo(
     () =>
@@ -484,9 +532,15 @@ export function FieldReportsView({
   const isEntrapmentCategorySelected = useMemo(
     () =>
       isFieldIncidentMode &&
-      (activeObsCategory?.id === 'entrapment' ||
+      (selectedObsDetail.includes('احتجاز') ||
+        activeObsCategory?.id === 'entrapment' ||
         activeObsCategory?.labelAr?.trim() === 'احتجاز'),
-    [isFieldIncidentMode, activeObsCategory?.id, activeObsCategory?.labelAr]
+    [
+      isFieldIncidentMode,
+      selectedObsDetail,
+      activeObsCategory?.id,
+      activeObsCategory?.labelAr,
+    ]
   );
 
   const isFirstAidComprehensiveLocationMode = useMemo(
@@ -539,10 +593,16 @@ export function FieldReportsView({
   useEffect(() => {
     if (firstAidLocations.length === 0) return;
     setSelectedFirstAidLocations((prev) => {
-      const valid = prev.filter((loc) => firstAidLocations.includes(loc));
+      const valid = prev.filter(
+        (loc) =>
+          firstAidLocations.includes(loc) ||
+          DEFAULT_SPECIAL_FLOORS.includes(loc) ||
+          DEFAULT_NUMERIC_FLOORS.includes(loc) ||
+          floors.includes(loc)
+      );
       return valid.length === prev.length ? prev : valid;
     });
-  }, [firstAidLocations]);
+  }, [firstAidLocations, floors]);
 
   useEffect(() => {
     if (
@@ -1351,6 +1411,19 @@ export function FieldReportsView({
       : `الدور ${selectedFloorsLabel}`;
   }, [normalizedSelectedFloors, selectedFloorsLabel]);
 
+  const canonicalFirstAidFloors = useMemo(
+    () => [...specialFloorChips, ...numericFloorChips],
+    [specialFloorChips, numericFloorChips]
+  );
+
+  const canonicalFirstAidFloorSet = useMemo(
+    () => new Set(canonicalFirstAidFloors),
+    [canonicalFirstAidFloors]
+  );
+
+  const formatFirstAidLocationDisplay = (locName: string): string =>
+    canonicalFirstAidFloorSet.has(locName) ? `الدور ${locName}` : locName;
+
   const handleToggleFirstAidLocation = (locName: string) => {
     setFormError(null);
     setSelectedFirstAidLocations((prev) => {
@@ -1358,15 +1431,59 @@ export function FieldReportsView({
         return prev.filter((item) => item !== locName);
       }
       const next = [...prev, locName];
-      return firstAidLocations
+      const orderedCatalog = [...firstAidLocations, ...canonicalFirstAidFloors];
+      return orderedCatalog
         .filter((item) => next.includes(item))
-        .concat(next.filter((item) => !firstAidLocations.includes(item)));
+        .concat(next.filter((item) => !orderedCatalog.includes(item)));
     });
   };
 
+  const handleToggleFirstAidLocationAssignee = (
+    locName: string,
+    staffId: string
+  ) => {
+    setFormError(null);
+    setFirstAidLocationAssignees((prev) => {
+      const current = prev[locName] || [];
+      const exists = current.includes(staffId);
+      const nextIds = exists
+        ? current.filter((id) => id !== staffId)
+        : [...current, staffId];
+      return {
+        ...prev,
+        [locName]: nextIds,
+      };
+    });
+  };
+
+  const handleApplyFirstAidAssigneesToAll = (sourceIds: string[]) => {
+    if (sourceIds.length === 0) return;
+    setFormError(null);
+    setFirstAidLocationAssignees((prev) => {
+      const next = { ...prev };
+      for (const loc of selectedFirstAidLocations) {
+        next[loc] = [...sourceIds];
+      }
+      return next;
+    });
+  };
+
+  const selectedFirstAidFloors = useMemo(
+    () =>
+      selectedFirstAidLocations.filter((loc) =>
+        canonicalFirstAidFloorSet.has(loc)
+      ),
+    [selectedFirstAidLocations, canonicalFirstAidFloorSet]
+  );
+
   const selectedFirstAidLocationsLabel = useMemo(
-    () => selectedFirstAidLocations.join('، '),
-    [selectedFirstAidLocations]
+    () =>
+      selectedFirstAidLocations
+        .map((loc) =>
+          canonicalFirstAidFloorSet.has(loc) ? `الدور ${loc}` : loc
+        )
+        .join('، '),
+    [selectedFirstAidLocations, canonicalFirstAidFloorSet]
   );
 
   const formattedLocation = useMemo(() => {
@@ -1401,7 +1518,9 @@ export function FieldReportsView({
   ]);
 
   const resolvedFloorValue = isFirstAidComprehensiveLocationMode
-    ? 'عام'
+    ? selectedFirstAidFloors.length > 0
+      ? selectedFirstAidFloors.join('، ')
+      : 'عام'
     : selectedFloorsLabel;
 
   const resolvedZoneValue = isFirstAidComprehensiveLocationMode
@@ -1512,15 +1631,16 @@ export function FieldReportsView({
           ? 'technical_maintenance'
           : nextType === 'safety_violation'
             ? 'safety_violation'
-            : null;
+            : nextType === 'field_incident'
+              ? 'field_incident'
+              : null;
       if (suggestedCatId) {
         const matchedCat =
           observationCategories.find((c) => c.id === suggestedCatId) ||
           (isWaterHousekeeping
             ? observationCategories.find(
                 (c) =>
-                  c.labelAr === 'اتساخ / تسرب / حالة بيئية' ||
-                  c.labelAr.includes('اتساخ / تسرب')
+                  c.labelAr.includes('تسرب') || c.labelAr.includes('نظافة')
               )
             : undefined);
         if (matchedCat) {
@@ -1630,14 +1750,29 @@ export function FieldReportsView({
         ? [
             `المواقع والموظفون المكلّفون (${selectedFirstAidLocations.length}):`,
             ...selectedFirstAidLocations.map((locName) => {
-              const assigneeId = firstAidLocationAssignees[locName] || '';
-              const assignee = assignableFirstAidStaff.find(
-                (s) => s.id === assigneeId || s.loginId === assigneeId
-              );
-              const assigneeLabel = assignee
-                ? `${cleanArabicReporterName(getLocalizedUserName(assignee, 'ar') || assignee.name)} (#${assignee.loginId})`
-                : 'لم يتم اختيار الموظف المكلّف بعد';
-              return `• ${locName} — الموظف المكلّف: ${assigneeLabel}`;
+              const locDisplay = formatFirstAidLocationDisplay(locName);
+              const assigneeIds = firstAidLocationAssignees[locName] || [];
+              const assignees = assigneeIds
+                .map((aid) =>
+                  assignableFirstAidStaff.find(
+                    (s) => s.id === aid || s.loginId === aid
+                  )
+                )
+                .filter((s): s is UserAccount => Boolean(s));
+              const assigneeLabel =
+                assignees.length > 0
+                  ? assignees
+                      .map(
+                        (a) =>
+                          `${cleanArabicReporterName(getLocalizedUserName(a, 'ar') || a.name)} (#${a.loginId})`
+                      )
+                      .join('، ')
+                  : 'لم يتم اختيار الموظف المكلّف بعد';
+              const assigneeHeading =
+                assignees.length > 1
+                  ? `الموظفون المكلّفون (${assignees.length})`
+                  : 'الموظف المكلّف';
+              return `• ${locDisplay} — ${assigneeHeading}: ${assigneeLabel}`;
             }),
             `درجة الخطورة: ${getSeverityLabel('ar', selectedSeverity)}`,
             'جهة التلقي / الرصد: رصد ميداني — إدارة السلامة',
@@ -1729,16 +1864,20 @@ export function FieldReportsView({
         setFormError('يرجى اختيار موقع واحد على الأقل لصناديق الإسعافات الأولية.');
         return;
       }
-      const unassignedSites = selectedFirstAidLocations.filter((locName) => {
-        const assigneeId = (firstAidLocationAssignees[locName] || '').trim();
-        if (!assigneeId) return true;
-        return !assignableFirstAidStaff.some(
-          (s) => s.id === assigneeId || s.loginId === assigneeId
-        );
-      });
+      const unassignedSites = selectedFirstAidLocations
+        .filter((locName) => {
+          const assigneeIds = firstAidLocationAssignees[locName] || [];
+          const validCount = assigneeIds.filter((aid) =>
+            assignableFirstAidStaff.some(
+              (s) => s.id === aid || s.loginId === aid
+            )
+          ).length;
+          return validCount === 0;
+        })
+        .map((locName) => formatFirstAidLocationDisplay(locName));
       if (unassignedSites.length > 0) {
         setFormError(
-          `يرجى اختيار الموظف المكلّف لكل موقع محدد: ${unassignedSites.join('، ')}.`
+          `يرجى اختيار موظف مكلّف واحد على الأقل لكل موقع محدد: ${unassignedSites.join('، ')}.`
         );
         return;
       }
@@ -1831,10 +1970,18 @@ export function FieldReportsView({
 
     const firstAidTaskAssignments: FirstAidTaskDispatchAssignment[] =
       isFirstAidComprehensiveLocationMode
-        ? selectedFirstAidLocations.map((locName) => ({
-            location: locName,
-            assigneeId: firstAidLocationAssignees[locName] || '',
-          }))
+        ? selectedFirstAidLocations.map((locName) => {
+            const assigneeIds = (
+              firstAidLocationAssignees[locName] || []
+            ).filter(Boolean);
+            const isHotelFloor = canonicalFirstAidFloorSet.has(locName);
+            return {
+              location: formatFirstAidLocationDisplay(locName),
+              ...(isHotelFloor ? { floor: locName } : {}),
+              assigneeId: assigneeIds[0] || '',
+              assigneeIds,
+            };
+          })
         : [];
     const cleanExtraNoteSnapshot = normalizeInput(optionalExtraNote);
 
@@ -2160,7 +2307,7 @@ export function FieldReportsView({
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             {reportTypes.map((opt) => {
               const selected = reportType === opt.key;
               const IconComp = getReportTypeIcon(opt.key);
@@ -2391,7 +2538,7 @@ export function FieldReportsView({
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {fireComponentChips.map((comp, idx) => {
                     const picked = selectedFireComponentLabel === comp.labelAr;
                     const isEditingThis =
@@ -2421,7 +2568,7 @@ export function FieldReportsView({
                                 resetSupportInlineEditors();
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] w-40 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] flex-1 min-w-0 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
                           />
                           <button
                             type="button"
@@ -2445,7 +2592,7 @@ export function FieldReportsView({
                     return (
                       <div
                         key={`${comp.labelAr}-${idx}`}
-                        className={`inline-flex items-center rounded-xl border transition overflow-hidden ${
+                        className={`flex items-center justify-between rounded-xl border transition overflow-hidden ${
                           picked
                             ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
                             : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
@@ -2454,9 +2601,12 @@ export function FieldReportsView({
                         <button
                           type="button"
                           onClick={() => handleSelectFireComponent(comp.labelAr)}
-                          className="px-3 py-2 text-xs font-extrabold cursor-pointer"
+                          className="flex-1 text-start px-3.5 py-2.5 text-xs sm:text-sm font-extrabold flex items-center justify-between gap-2 cursor-pointer"
                         >
-                          {comp.labelAr}
+                          <span className="leading-snug">{comp.labelAr}</span>
+                          {picked && (
+                            <Check className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                          )}
                         </button>
                         {isSupportUser && (
                           <span
@@ -2589,7 +2739,7 @@ export function FieldReportsView({
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {activeFireFaultChips.map((fault, idx) => {
                     const picked = selectedFireFault === fault;
                     const isEditingThis =
@@ -2619,7 +2769,7 @@ export function FieldReportsView({
                                 resetSupportInlineEditors();
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] w-44 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] flex-1 min-w-0 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
                           />
                           <button
                             type="button"
@@ -2643,7 +2793,7 @@ export function FieldReportsView({
                     return (
                       <div
                         key={`${fault}-${idx}`}
-                        className={`inline-flex items-center rounded-xl border transition overflow-hidden ${
+                        className={`flex items-center justify-between rounded-xl border transition overflow-hidden ${
                           picked
                             ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
                             : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
@@ -2652,9 +2802,12 @@ export function FieldReportsView({
                         <button
                           type="button"
                           onClick={() => setSelectedFireFault(fault)}
-                          className="px-3 py-2 text-xs font-extrabold cursor-pointer"
+                          className="flex-1 text-start px-3.5 py-2.5 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 cursor-pointer"
                         >
-                          {fault}
+                          <span className="leading-snug">{fault}</span>
+                          {picked && (
+                            <Check className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                          )}
                         </button>
                         {isSupportUser && (
                           <span
@@ -2724,7 +2877,8 @@ export function FieldReportsView({
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Tier 2A — Observation Category (تصنيف الملاحظة) */}
+              {/* Tier 2A — Observation Category (hidden when Step 1 maps directly to 2B) */}
+              {showTier2A && (
               <div className="space-y-2 rounded-xl bg-[#F8FAF8] border border-[#DCE3DC] p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2783,7 +2937,7 @@ export function FieldReportsView({
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {displayedObsCategories.map((cat) => {
                     const picked = activeObsCategory?.id === cat.id;
                     const isEditingThis =
@@ -2813,7 +2967,7 @@ export function FieldReportsView({
                                 resetSupportInlineEditors();
                               }
                             }}
-                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] w-44 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] flex-1 min-w-0 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
                           />
                           <button
                             type="button"
@@ -2837,7 +2991,7 @@ export function FieldReportsView({
                     return (
                       <div
                         key={cat.id}
-                        className={`inline-flex items-center rounded-xl border-2 transition overflow-hidden ${
+                        className={`flex items-center justify-between rounded-xl border-2 transition overflow-hidden ${
                           picked
                             ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
                             : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
@@ -2846,11 +3000,11 @@ export function FieldReportsView({
                         <button
                           type="button"
                           onClick={() => handleSelectObsCategory(cat.id)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold cursor-pointer"
+                          className="flex-1 text-start inline-flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs sm:text-sm font-extrabold cursor-pointer"
                         >
-                          <span>{cat.labelAr}</span>
+                          <span className="leading-snug">{cat.labelAr}</span>
                           {picked && (
-                            <Check className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+                            <Check className="w-4 h-4 text-[#4ADE80] shrink-0" />
                           )}
                         </button>
                         {isSupportUser && (
@@ -2922,6 +3076,7 @@ export function FieldReportsView({
                   })}
                 </div>
               </div>
+              )}
 
               {/* Tier 2B — Specific Detail / Affected Element (تفصيل الملاحظة / العنصر المتأثر) */}
               <div className="space-y-2.5">
@@ -2982,7 +3137,7 @@ export function FieldReportsView({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {activeObsDetails.map((detail, idx) => {
                     const picked = selectedObsDetail === detail;
                     const isEditingThis =
@@ -3182,7 +3337,7 @@ export function FieldReportsView({
               </span>
               <label className="text-xs sm:text-sm font-extrabold text-[#3B443B]">
                 {isFirstAidComprehensiveLocationMode
-                  ? 'الموقع (المواقع الشاملة) *'
+                  ? 'الموقع (المواقع الشاملة والأدوار) *'
                   : 'الموقع (الدور / المنطقة) *'}
               </label>
             </div>
@@ -3197,7 +3352,11 @@ export function FieldReportsView({
                   <Plus className="w-3 h-3" />
                   <span>إضافة خيار</span>
                 </button>
-              ) : null
+              ) : (
+                <span className="text-[11px] font-bold text-[#5A655A]">
+                  يمكنك اختيار موقع أو دور واحد أو أكثر
+                </span>
+              )
             ) : (
               <span className="text-[11px] font-bold text-[#5A655A]">
                 يمكنك اختيار دور واحد أو عدة أدوار معاً
@@ -3242,190 +3401,357 @@ export function FieldReportsView({
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-2">
-                {firstAidLocations.map((locName, idx) => {
-                  const picked = selectedFirstAidLocations.includes(locName);
-                  const isEditingThis =
-                    isSupportUser &&
-                    editingTarget?.section === 'first_aid_location' &&
-                    editingTarget.idOrIndex === idx;
-                  const isDeletingThis =
-                    isSupportUser &&
-                    deletingTarget?.section === 'first_aid_location' &&
-                    deletingTarget.idOrIndex === idx;
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-[#5A655A]">
+                  المواقع السريعة (المطاعم والمكاتب)
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {firstAidLocations.map((locName, idx) => {
+                    const picked = selectedFirstAidLocations.includes(locName);
+                    const isEditingThis =
+                      isSupportUser &&
+                      editingTarget?.section === 'first_aid_location' &&
+                      editingTarget.idOrIndex === idx;
+                    const isDeletingThis =
+                      isSupportUser &&
+                      deletingTarget?.section === 'first_aid_location' &&
+                      deletingTarget.idOrIndex === idx;
 
-                  if (isEditingThis) {
+                    if (isEditingThis) {
+                      return (
+                        <div
+                          key={`edit-fa-loc-${idx}`}
+                          className="p-1.5 rounded-xl border-2 border-[#4ADE80] bg-[#EEFBF2] flex items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            value={editDraftText}
+                            onChange={(e) => setEditDraftText(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleSupportSaveEdit();
+                              } else if (e.key === 'Escape') {
+                                resetSupportInlineEditors();
+                              }
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] w-44 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                          />
+                          <button
+                            type="button"
+                            disabled={supportConfigBusy}
+                            onClick={() => void handleSupportSaveEdit()}
+                            className="px-2 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold cursor-pointer"
+                          >
+                            حفظ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={resetSupportInlineEditors}
+                            className="px-2 py-1 rounded-lg bg-white border border-[#CBD5CC] text-[#5A655A] text-[11px] font-bold cursor-pointer"
+                          >
+                            إلغاء
+                          </button>
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
-                        key={`edit-fa-loc-${idx}`}
-                        className="p-1.5 rounded-xl border-2 border-[#4ADE80] bg-[#EEFBF2] flex items-center gap-1.5"
+                        key={`${locName}-${idx}`}
+                        className={`inline-flex items-center rounded-xl border-2 transition overflow-hidden ${
+                          picked
+                            ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:bg-[#F4F6F4] hover:border-[#3B443B]'
+                        }`}
                       >
-                        <input
-                          type="text"
-                          value={editDraftText}
-                          onChange={(e) => setEditDraftText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleSupportSaveEdit();
-                            } else if (e.key === 'Escape') {
-                              resetSupportInlineEditors();
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg border border-[#CBD5CC] bg-white text-xs font-bold text-[#1E251E] w-44 focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
-                        />
                         <button
                           type="button"
-                          disabled={supportConfigBusy}
-                          onClick={() => void handleSupportSaveEdit()}
-                          className="px-2 py-1 rounded-lg bg-[#3B443B] text-[#4ADE80] text-[11px] font-extrabold cursor-pointer"
+                          onClick={() => handleToggleFirstAidLocation(locName)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold cursor-pointer"
                         >
-                          حفظ
+                          <MapPin
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              picked ? 'text-[#4ADE80]' : 'text-[#3B443B]'
+                            }`}
+                          />
+                          <span>{locName}</span>
+                          {picked && (
+                            <Check className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
+                          )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={resetSupportInlineEditors}
-                          className="px-2 py-1 rounded-lg bg-white border border-[#CBD5CC] text-[#5A655A] text-[11px] font-bold cursor-pointer"
-                        >
-                          إلغاء
-                        </button>
+                        {isSupportUser && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-1 border-s text-[10px] font-bold ${
+                              picked
+                                ? 'border-white/15 bg-black/15'
+                                : 'border-[#DCE3DC] bg-[#F8FAF8]'
+                            }`}
+                          >
+                            {isDeletingThis ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={supportConfigBusy}
+                                  onClick={() =>
+                                    void handleSupportConfirmDelete(
+                                      'first_aid_location',
+                                      idx
+                                    )
+                                  }
+                                  className="px-1.5 py-0.5 rounded bg-rose-600 text-white cursor-pointer"
+                                >
+                                  حذف
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeletingTarget(null)}
+                                  className="px-1.5 py-0.5 rounded bg-white text-[#3B443B] border border-[#CBD5CC] cursor-pointer"
+                                >
+                                  لا
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    startSupportEdit(
+                                      'first_aid_location',
+                                      idx,
+                                      locName
+                                    )
+                                  }
+                                  className="p-1 rounded hover:bg-black/10 cursor-pointer"
+                                  title="تعديل"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDeletingTarget({
+                                      section: 'first_aid_location',
+                                      idOrIndex: idx,
+                                    })
+                                  }
+                                  className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                          </span>
+                        )}
                       </div>
                     );
-                  }
+                  })}
+                </div>
+              </div>
 
-                  return (
-                    <div
-                      key={`${locName}-${idx}`}
-                      className={`inline-flex items-center rounded-xl border-2 transition overflow-hidden ${
-                        picked
-                          ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
-                          : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:bg-[#F4F6F4] hover:border-[#3B443B]'
-                      }`}
-                    >
+              {/* Canonical Hotel Floors Picker (P11–P13, M1–M2, 01–33) */}
+              <div className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#3B443B]">
+                    أدوار الفندق ({specialFloorChips.join(' · ')} · 01 – 33)
+                  </span>
+                  {selectedFirstAidFloors.length > 0 && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-[11px] font-extrabold">
+                      الأدوار المختارة ({selectedFirstAidFloors.length})
+                    </span>
+                  )}
+                </div>
+
+                {/* Podium & Mezzanine Row (P11, P12, P13, M1, M2) */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {specialFloorChips.map((fl) => {
+                    const active = selectedFirstAidLocations.includes(fl);
+                    return (
                       <button
+                        key={`fa-special-fl-${fl}`}
                         type="button"
-                        onClick={() => handleToggleFirstAidLocation(locName)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold cursor-pointer"
+                        title={formatOfficialFieldFloorOption(fl)}
+                        onClick={() => handleToggleFirstAidLocation(fl)}
+                        className={`min-w-[46px] px-2.5 py-1.5 rounded-lg border font-mono-tabular text-xs font-extrabold transition cursor-pointer ${
+                          active
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#4ADE80] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:border-[#3B443B]'
+                        }`}
                       >
-                        <MapPin
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            picked ? 'text-[#4ADE80]' : 'text-[#3B443B]'
-                          }`}
-                        />
-                        <span>{locName}</span>
-                        {picked && (
-                          <Check className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
-                        )}
+                        {fl}
                       </button>
-                      {isSupportUser && (
+                    );
+                  })}
+                </div>
+
+                {/* Tower Floors Grid (01 – 33) */}
+                <div className="grid grid-cols-6 sm:grid-cols-9 md:grid-cols-11 gap-1.5">
+                  {numericFloorChips.map((fl) => {
+                    const active = selectedFirstAidLocations.includes(fl);
+                    return (
+                      <button
+                        key={`fa-num-fl-${fl}`}
+                        type="button"
+                        title={formatOfficialFieldFloorOption(fl)}
+                        onClick={() => handleToggleFirstAidLocation(fl)}
+                        className={`py-1.5 rounded-lg border font-mono-tabular text-xs font-extrabold transition text-center cursor-pointer ${
+                          active
+                            ? 'bg-[#3B443B] text-[#4ADE80] border-[#4ADE80] shadow-xs'
+                            : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
+                        }`}
+                      >
+                        {fl}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {selectedFirstAidFloors.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#DCE3DC]/70">
+                    {selectedFirstAidFloors.map((fl) => {
+                      const label = getOfficialFieldFloorLabel(fl);
+                      if (!label) return null;
+                      return (
                         <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-1 border-s text-[10px] font-bold ${
-                            picked
-                              ? 'border-white/15 bg-black/15'
-                              : 'border-[#DCE3DC] bg-[#F8FAF8]'
-                          }`}
+                          key={`fa-fl-desc-${fl}`}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#DCE3DC] text-[11px] font-bold text-[#3B443B]"
                         >
-                          {isDeletingThis ? (
-                            <>
-                              <button
-                                type="button"
-                                disabled={supportConfigBusy}
-                                onClick={() =>
-                                  void handleSupportConfirmDelete(
-                                    'first_aid_location',
-                                    idx
-                                  )
-                                }
-                                className="px-1.5 py-0.5 rounded bg-rose-600 text-white cursor-pointer"
-                              >
-                                حذف
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setDeletingTarget(null)}
-                                className="px-1.5 py-0.5 rounded bg-white text-[#3B443B] border border-[#CBD5CC] cursor-pointer"
-                              >
-                                لا
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  startSupportEdit(
-                                    'first_aid_location',
-                                    idx,
-                                    locName
-                                  )
-                                }
-                                className="p-1 rounded hover:bg-black/10 cursor-pointer"
-                                title="تعديل"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setDeletingTarget({
-                                    section: 'first_aid_location',
-                                    idOrIndex: idx,
-                                  })
-                                }
-                                className="p-1 rounded text-rose-500 hover:bg-rose-50 cursor-pointer"
-                                title="حذف"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </>
-                          )}
+                          <span className="font-mono-tabular font-extrabold text-[#16A34A]">
+                            {fl}
+                          </span>
+                          <span>— {label}</span>
                         </span>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {selectedFirstAidLocations.length > 0 && (
-                <div className="space-y-2">
-                  {selectedFirstAidLocations.map((locName) => (
-                    <div
-                      key={`fa-assign-${locName}`}
-                      className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center"
-                    >
-                      <label
-                        htmlFor={`fa-assignee-${locName}`}
-                        className="md:col-span-4 text-xs font-extrabold text-[#3B443B]"
+                <div className="space-y-2.5">
+                  {selectedFirstAidLocations.map((locName) => {
+                    const locDisplay = formatFirstAidLocationDisplay(locName);
+                    const floorSubLabel = canonicalFirstAidFloorSet.has(locName)
+                      ? getOfficialFieldFloorLabel(locName)
+                      : '';
+                    const selectedStaffIds = (
+                      firstAidLocationAssignees[locName] || []
+                    ).filter((aid) =>
+                      assignableFirstAidStaff.some(
+                        (s) => s.id === aid || s.loginId === aid
+                      )
+                    );
+
+                    return (
+                      <div
+                        key={`fa-assign-${locName}`}
+                        className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3 space-y-2.5"
                       >
-                        {locName} *
-                      </label>
-                      <div className="md:col-span-8">
-                        <select
-                          id={`fa-assignee-${locName}`}
-                          value={firstAidLocationAssignees[locName] || ''}
-                          onChange={(e) => {
-                            const nextVal = e.target.value;
-                            setFirstAidLocationAssignees((prev) => ({
-                              ...prev,
-                              [locName]: nextVal,
-                            }));
-                            setFormError(null);
-                          }}
-                          className="w-full h-11 px-3.5 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
-                        >
-                          <option value="">اختر الموظف المكلّف</option>
-                          {assignableFirstAidStaff.map((staff) => (
-                            <option key={staff.id} value={staff.id}>
-                              {cleanArabicReporterName(
-                                getLocalizedUserName(staff, 'ar') || staff.name
-                              )}{' '}
-                              ({getRoleLabel('ar', staff.role)} · #{staff.loginId})
-                            </option>
-                          ))}
-                        </select>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-extrabold text-[#3B443B]">
+                              {locDisplay} *
+                            </span>
+                            {floorSubLabel && (
+                              <span className="text-[11px] font-semibold text-[#5A655A] truncate max-w-[260px] sm:max-w-[360px]">
+                                ({floorSubLabel})
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold ${
+                                selectedStaffIds.length > 0
+                                  ? 'bg-[#3B443B] text-[#4ADE80]'
+                                  : 'bg-white border border-[#DCE3DC] text-[#5A655A]'
+                              }`}
+                            >
+                              الموظفون المكلّفون ({selectedStaffIds.length})
+                            </span>
+                            {selectedFirstAidLocations.length > 1 &&
+                              selectedStaffIds.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleApplyFirstAidAssigneesToAll(
+                                      selectedStaffIds
+                                    )
+                                  }
+                                  className="px-2 py-0.5 rounded-lg border border-[#CBD5CC] bg-white hover:border-[#3B443B] text-[11px] font-bold text-[#3B443B] cursor-pointer"
+                                >
+                                  تطبيق على جميع المواقع
+                                </button>
+                              )}
+                            {selectedStaffIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFirstAidLocationAssignees((prev) => ({
+                                    ...prev,
+                                    [locName]: [],
+                                  }));
+                                  setFormError(null);
+                                }}
+                                className="text-[11px] font-bold text-[#5A655A] hover:text-[#3B443B] underline cursor-pointer"
+                              >
+                                مسح
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                          {assignableFirstAidStaff.map((staff) => {
+                            const picked = selectedStaffIds.includes(staff.id);
+                            const staffNameAr = cleanArabicReporterName(
+                              getLocalizedUserName(staff, 'ar') || staff.name
+                            );
+                            return (
+                              <button
+                                key={`fa-staff-${locName}-${staff.id}`}
+                                type="button"
+                                onClick={() =>
+                                  handleToggleFirstAidLocationAssignee(
+                                    locName,
+                                    staff.id
+                                  )
+                                }
+                                className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-right text-xs font-extrabold transition cursor-pointer ${
+                                  picked
+                                    ? 'bg-[#3B443B] text-white border-[#4ADE80] shadow-xs'
+                                    : 'bg-white text-[#3B443B] border-[#DCE3DC] hover:bg-[#F4F6F4] hover:border-[#3B443B]'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                      picked
+                                        ? 'bg-[#15803D] border-[#4ADE80] text-white'
+                                        : 'bg-[#F8FAF8] border-[#CBD5CC]'
+                                    }`}
+                                  >
+                                    {picked && (
+                                      <Check className="w-3 h-3 text-white" />
+                                    )}
+                                  </span>
+                                  <span className="truncate">{staffNameAr}</span>
+                                </span>
+                                <span
+                                  dir="ltr"
+                                  className={`font-mono-tabular text-[11px] font-bold shrink-0 ${
+                                    picked ? 'text-[#4ADE80]' : 'text-[#5A655A]'
+                                  }`}
+                                >
+                                  #{staff.loginId}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

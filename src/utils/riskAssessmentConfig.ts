@@ -362,3 +362,46 @@ export function generateNextRiskAssessmentId(
   }
   return `RA-${targetYear}-${String(maxNum + 1).padStart(4, '0')}`;
 }
+
+export function isRiskAssessmentTask(
+  task?: { title?: string; taskKind?: string } | null
+): boolean {
+  if (!task) return false;
+  if (task.taskKind === 'risk_assessment') return true;
+  const title = String(task.title || '').trim();
+  return (
+    title.startsWith('إجراء تقييم مخاطر HSE') ||
+    title.startsWith('إجراء تقييم مخاطر') ||
+    /^conduct\s+hse\s+risk\s+assessment/i.test(title)
+  );
+}
+
+export function extractRiskTaskActivity(task?: {
+  title?: string;
+  area?: string;
+  instructions?: string;
+} | null): string {
+  if (!task) return '';
+  const instructions = String(task.instructions || '');
+  const instrMatch = /النشاط\s*\/\s*العملية\s*المطلوب\s*تقييمها:\s*(.+)/.exec(
+    instructions
+  );
+  if (instrMatch && instrMatch[1].trim()) {
+    return instrMatch[1].trim();
+  }
+  const title = String(task.title || '').trim();
+  const stripped = title
+    .replace(/^إجراء تقييم مخاطر\s*HSE\s*[—–-]\s*/i, '')
+    .replace(/^إجراء تقييم مخاطر\s*[—–-]\s*/i, '')
+    .replace(/^Conduct HSE Risk Assessment\s*[—–-]\s*/i, '')
+    .trim();
+  if (stripped && stripped !== title && !/^الدور\s+/i.test(stripped)) {
+    return stripped;
+  }
+  const area = String(task.area || '').trim();
+  if (area && !/^الدور\s+/i.test(area)) {
+    return area;
+  }
+  return title;
+}
+

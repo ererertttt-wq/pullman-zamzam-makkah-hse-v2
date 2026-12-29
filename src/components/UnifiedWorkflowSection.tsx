@@ -28,9 +28,14 @@ import {
   getActionStatusLabel,
   getExecutingPartyLabel,
   getFireComponentLabel,
+  getWorkflowTrackLabel,
   REPORT_RECEIVER_OPTIONS,
   WORKFLOW_TRACK_OPTIONS,
 } from '../utils/unifiedWorkflow';
+import {
+  formatConciseWhatsAppCaption,
+  formatDeduplicatedLocation,
+} from '../utils/whatsappTemplates';
 
 export interface UnifiedWorkflowState {
   workflowTrack: UnifiedWorkflowTrack;
@@ -112,6 +117,26 @@ export function UnifiedWorkflowSection({
         area,
         issuerName,
         issuerRoleAr,
+      })
+    : '';
+
+  const conciseWhatsAppCaption = isAutomatedDispatchReady
+    ? formatConciseWhatsAppCaption({
+        shortDocType:
+          sourceSection === 'inspections'
+            ? 'جولة تفتيش'
+            : getWorkflowTrackLabel(value.workflowTrack, 'ar'),
+        shortLocationOrShiftOrDate: formatDeduplicatedLocation([
+          floor ? `الطابق ${floor}` : '',
+          locationZone,
+          area,
+        ]),
+        shortPersonLabel: 'بواسطة',
+        arabicNameOnly: issuerName || 'فريق السلامة',
+        shortStatus: getActionStatusLabel(
+          value.actionStatus as UnifiedActionStatus,
+          'ar'
+        ),
       })
     : '';
 
@@ -558,7 +583,7 @@ export function UnifiedWorkflowSection({
                   <span>{copiedMsg ? 'تم نسخ الرسالة' : 'نسخ الرسالة الموحدة'}</span>
                 </button>
                 <a
-                  href={`https://wa.me/?text=${encodeURIComponent(automatedMessage)}`}
+                  href={`https://wa.me/?text=${encodeURIComponent(conciseWhatsAppCaption || automatedMessage)}`}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs"

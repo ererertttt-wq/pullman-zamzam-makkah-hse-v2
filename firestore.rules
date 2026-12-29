@@ -520,5 +520,32 @@ service cloud.firestore {
         && isValidRiskAssessmentDoc(request.resource.data, docId);
       allow delete: if false;
     }
+
+    function isValidActiveWorkDoc(data, docId) {
+      return data.id == docId
+        && isNonEmptyString(data.floor, 32)
+        && (!('zone' in data) || (data.zone is string && data.zone.size() <= 120))
+        && isNonEmptyString(data.workType, 120)
+        && isNonEmptyString(data.workDetail, 160)
+        && data.status in ['in_progress', 'paused', 'completed']
+        && isNonEmptyString(data.createdById, 128)
+        && isNonEmptyString(data.createdByName, 200)
+        && isNonEmptyString(data.createdAt, 64)
+        && isNonEmptyString(data.lastUpdatedById, 128)
+        && isNonEmptyString(data.lastUpdatedByName, 200)
+        && isNonEmptyString(data.updatedAt, 64)
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && data.timeline is list
+        && data.timeline.size() <= 60;
+    }
+
+    // Active Works Tracking (الأعمال الجارية)
+    match /active_works/{docId} {
+      allow read: if canAccessApp();
+      allow create, update: if canAccessApp()
+        && isValidId(docId)
+        && isValidActiveWorkDoc(request.resource.data, docId);
+      allow delete: if false;
+    }
   }
 }

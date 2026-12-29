@@ -19,6 +19,7 @@ import {
   getEntryReasonText,
   isOnDutyAttendanceEntry,
 } from '../utils/attendanceHelpers';
+import { formatActiveWorkHandoverSummaryLine } from '../utils/activeWorksConfig';
 import {
   formatMakkahDateAndTimeWithShift,
   formatMakkahDateTimeWithShift,
@@ -32,9 +33,9 @@ import {
 } from '../utils/unifiedWorkflow';
 import {
   cleanMessageBody,
-  getDefaultShiftHours,
   getDutyManagerConfirmationLabel,
   getEquipmentCustodyLabel,
+  getExportShiftHours,
   getHospitalLabel,
   getMedicalActionLabel,
   getMedicalCaseTypeLabel,
@@ -43,6 +44,7 @@ import {
   getPatientGenderLabel,
   getPatientTypeLabel,
   getPriorityLabelOfficial,
+  resolveDynamicShiftSummaryNotes,
   translateSystemKey,
 } from '../utils/whatsappTemplates';
 import { PullmanBrandMark } from './PullmanBrand';
@@ -609,7 +611,6 @@ export function buildShiftHandoverOfficialCard(
   rec: ShiftHandoverRecord
 ): OfficialPullmanCardData {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
-  const defaultHours = getDefaultShiftHours(rec.shift);
   const mobileAr = getEquipmentCustodyLabel(rec.departmentMobileStatus, 'ar');
   const radioAr = getEquipmentCustodyLabel(rec.radioDeviceStatus, 'ar');
   const isConfirmed = rec.status === 'confirmed';
@@ -655,6 +656,16 @@ export function buildShiftHandoverOfficialCard(
     });
   }
 
+  if (Array.isArray(rec.openActiveWorks) && rec.openActiveWorks.length > 0) {
+    summaryRows.push({
+      labelAr: `الأعمال القائمة المسلَّمة للوردية القادمة (${rec.openActiveWorks.length})`,
+      labelEn: `Open Active Works Handed Over (${rec.openActiveWorks.length})`,
+      value: rec.openActiveWorks
+        .map((w, i) => `${i + 1}. ${formatActiveWorkHandoverSummaryLine(w)}`)
+        .join('\n'),
+    });
+  }
+
   if (rec.otherEquipmentNotes?.trim()) {
     summaryRows.push({
       labelAr: 'عهدة وأجهزة إضافية',
@@ -677,7 +688,7 @@ export function buildShiftHandoverOfficialCard(
       {
         labelAr: 'الوردية',
         labelEn: 'Shift',
-        value: `${shiftAr} (${defaultHours.from}-${defaultHours.to})`,
+        value: shiftAr,
       },
       {
         labelAr: 'تاريخ ووقت التسليم',
@@ -710,7 +721,10 @@ export function buildShiftHandoverOfficialCard(
             : 'Inspections',
         value:
           typeof rec.netShiftTasksCount === 'number'
-            ? `${rec.netShiftTasksCount} مهمة / جولة`
+            ? typeof rec.pendingApprovalShiftTasksCount === 'number' &&
+              rec.pendingApprovalShiftTasksCount > 0
+              ? `${rec.netShiftTasksCount} (معتمد ${rec.approvedShiftTasksCount ?? 0} · بانتظار الاعتماد ${rec.pendingApprovalShiftTasksCount})`
+              : `${rec.netShiftTasksCount} مهمة / جولة`
             : `${rec.completedInspectionsCount ?? 0} جولة`,
       },
       {
@@ -1224,7 +1238,7 @@ export function buildShiftAttendanceOfficialCard(
 ): OfficialPullmanCardData {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
   const shiftEn = translateSystemKey(rec.shift, 'en');
-  const defaultHours = getDefaultShiftHours(rec.shift);
+  const defaultHours = getExportShiftHours(rec.shift);
   const markedEntries = (rec.entries || []).filter((e) => e.status !== 'unmarked');
   const summary = computeAttendanceSummary(markedEntries);
   const substituteCount = summary.substitute || 0;
@@ -1249,11 +1263,12 @@ export function buildShiftAttendanceOfficialCard(
     };
   });
 
-  if (rec.notes?.trim()) {
+  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(rec);
+  if (resolvedSummaryNotes.trim()) {
     summaryRows.push({
       labelAr: 'الملخص التشغيلي للوردية',
       labelEn: 'Operational Shift Summary',
-      value: cleanMessageBody(rec.notes),
+      value: cleanMessageBody(resolvedSummaryNotes),
     });
   }
 

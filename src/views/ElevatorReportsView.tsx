@@ -18,6 +18,10 @@ import type {
   SeverityLevel,
   UnifiedWorkflowPayload,
 } from '../types';
+import {
+  buildUnifiedReportWhatsAppText,
+  formatConciseWhatsAppCaption,
+} from '../utils/whatsappTemplates';
 
 // --- القوائم الثابتة ---
 export const ELEVATOR_CATEGORIES = [
@@ -212,8 +216,31 @@ ${personCondition}.`;
 - تم إبلاغ الشركة المشغلة (ميتسوبيشي): ${isMitsubishiNotified}`;
   };
 
+  const generateConciseWhatsAppCaption = () => {
+    const { dateStr } = getMakkahNowParts();
+    const elevatorLabel =
+      category === 'المصعد الكبير'
+        ? 'المصعد الكبير'
+        : `${category} (${selectedElevator})`;
+    const isEntrapment = faultType === 'احتجاز';
+    const shortStatus = isEntrapment
+      ? isReleased === 'نعم'
+        ? 'تم فك الاحتجاز'
+        : 'قيد المعالجة'
+      : isStopped === 'نعم'
+        ? 'متوقف عن الخدمة'
+        : 'تم الإبلاغ';
+    return formatConciseWhatsAppCaption({
+      shortDocType: isEntrapment ? 'احتجاز مصعد' : 'بلاغ مصعد',
+      shortLocationOrShiftOrDate: `${elevatorLabel} — ${dateStr.replace(/\//g, '-')}`,
+      shortPersonLabel: 'بواسطة',
+      arabicNameOnly: 'فريق السلامة',
+      shortStatus,
+    });
+  };
+
   const handleCopy = async () => {
-    const ok = await copyTextSafely(generateWhatsAppText());
+    const ok = await copyTextSafely(generateConciseWhatsAppCaption());
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
@@ -815,9 +842,7 @@ ${personCondition}.`;
                             type="button"
                             onClick={async () => {
                               const textToCopy =
-                                rep.automatedDispatchMessage ||
-                                rep.notes ||
-                                rep.title;
+                                buildUnifiedReportWhatsAppText(rep, 'ar');
                               const ok = await copyTextSafely(textToCopy);
                               if (ok) {
                                 setCopiedHistoryId(rep.id);
@@ -884,7 +909,7 @@ ${personCondition}.`;
                       type="button"
                       onClick={async () => {
                         const textToCopy =
-                          rep.automatedDispatchMessage || rep.notes || rep.title;
+                          buildUnifiedReportWhatsAppText(rep, 'ar');
                         const ok = await copyTextSafely(textToCopy);
                         if (ok) {
                           setCopiedHistoryId(rep.id);

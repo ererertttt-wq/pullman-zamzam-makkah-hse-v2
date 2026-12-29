@@ -78,6 +78,7 @@ import {
   computeWholeHourCheckout,
   getDefaultShiftHours,
   normalizeWholeHour,
+  resolveDynamicShiftSummaryNotes,
   WHOLE_HOUR_OPTIONS,
 } from '../utils/whatsappTemplates';
 
@@ -710,6 +711,9 @@ export function ShiftAttendanceView({
     const nextBuilt = buildIsolatedShiftEntries(selectedShift, saved);
     setEntries(nextBuilt);
     const savedSummary = computeAttendanceSummary(nextBuilt);
+    const savedUnmarked = nextBuilt.filter(
+      (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+    ).length;
     const hasCustomSavedNotes = Boolean(
       saved?.notes &&
         !saved.notes.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')
@@ -724,6 +728,7 @@ export function ShiftAttendanceView({
               (savedSummary.dayOff || 0) + (savedSummary.officialLeave || 0),
             sickLeave: savedSummary.sickLeave || 0,
             absent: savedSummary.absent || 0,
+            unmarked: savedUnmarked,
           })
     );
     setNotesTouched(hasCustomSavedNotes);
@@ -978,7 +983,7 @@ export function ShiftAttendanceView({
     };
   }, [entries]);
 
-  // Keep operational summary synced automatically in real time with all 5 status counts
+  // Keep operational summary synced automatically in real time with all status counts
   useEffect(() => {
     if (!notesTouched) {
       setNotes(
@@ -988,6 +993,7 @@ export function ShiftAttendanceView({
           offLeave: liveStats.offLeave,
           sickLeave: liveStats.sickLeave,
           absent: liveStats.absent,
+          unmarked: liveStats.unmarked,
         })
       );
     }
@@ -997,6 +1003,7 @@ export function ShiftAttendanceView({
     liveStats.offLeave,
     liveStats.sickLeave,
     liveStats.absent,
+    liveStats.unmarked,
     notesTouched,
   ]);
 
@@ -1103,6 +1110,11 @@ export function ShiftAttendanceView({
               : row.shiftTo
                 ? normalizeWholeHour(row.shiftTo, defaults.to)
                 : computeWholeHourCheckout(from);
+          const preservedTransferNote = (row.notes || '')
+            .trim()
+            .startsWith('منقول من')
+            ? row.notes?.trim()
+            : undefined;
           return {
             ...row,
             status: nextStatus,
@@ -1112,7 +1124,7 @@ export function ShiftAttendanceView({
             checkInTimeLabel: row.checkInTimeLabel || nowClock,
             verificationMethod: 'manual' as const,
             reason: undefined,
-            notes: undefined,
+            notes: preservedTransferNote,
             markedById: currentUser.id,
             markedByName: actorName,
           };
@@ -1386,6 +1398,9 @@ export function ShiftAttendanceView({
       .filter((e) => !isExcludedEntry(e, users))
       .map((e) => normalizeEntryForShift(e, rec.shift, false));
     const loadedSummary = computeAttendanceSummary(normalizedLoaded);
+    const loadedUnmarked = normalizedLoaded.filter(
+      (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+    ).length;
     const isCustomNotes = Boolean(
       rec.notes &&
         !rec.notes.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')
@@ -1400,6 +1415,7 @@ export function ShiftAttendanceView({
               (loadedSummary.dayOff || 0) + (loadedSummary.officialLeave || 0),
             sickLeave: loadedSummary.sickLeave || 0,
             absent: loadedSummary.absent || 0,
+            unmarked: loadedUnmarked,
           });
 
     loadedFromArchiveRef.current = {
@@ -1494,6 +1510,11 @@ export function ShiftAttendanceView({
       const cleanReason = isAbsent ? (ent.reason || '').trim() : undefined;
       const keepShiftHours =
         isOnDutyAttendanceEntry({ status: canonical }) || canonical === 'unmarked';
+      const preservedTransferNote =
+        isOnDutyAttendanceEntry({ status: canonical }) &&
+        (ent.notes || '').trim().startsWith('منقول من')
+          ? ent.notes?.trim()
+          : undefined;
       return {
         ...ent,
         status: canonical,
@@ -1506,17 +1527,21 @@ export function ShiftAttendanceView({
               ? undefined
               : 'manual',
         reason: cleanReason,
-        notes: cleanReason,
+        notes: isAbsent ? cleanReason : preservedTransferNote,
       };
     });
 
     const summary = computeAttendanceSummary(normalizedEntries);
+    const unmarkedCount = normalizedEntries.filter(
+      (ent) => resolveCanonicalAttendanceStatus(ent) === 'unmarked'
+    ).length;
     const autoSummaryText = buildAutoArabicShiftSummary({
       present: summary.present,
       substitute: summary.substitute || 0,
       offLeave: (summary.dayOff || 0) + (summary.officialLeave || 0),
       sickLeave: summary.sickLeave || 0,
       absent: summary.absent || 0,
+      unmarked: unmarkedCount,
     });
     const resolvedNotes = notesTouched && notes.trim() ? notes.trim() : autoSummaryText;
     const actorName =
@@ -1678,6 +1703,11 @@ export function ShiftAttendanceView({
                       ? `دخول تلقائي ${entry.checkInTimeLabel}`
                       : `Auto login ${entry.checkInTimeLabel}`}
                   </span>
+                </span>
+              )}
+              {inDutySection && entry.notes?.trim() && (
+                <span className="px-1.5 py-0.5 rounded bg-[#DBEAFE] text-[#1E40AF] text-[10px] font-bold">
+                  {entry.notes.trim()}
                 </span>
               )}
             </div>
@@ -2050,9 +2080,22 @@ export function ShiftAttendanceView({
           const Icon = tab.icon;
           const isActive = selectedShift === tab.id;
           const savedForTab = todayRecordsByShift[tab.id];
+          const tabFilteredEntries = savedForTab
+            ? (savedForTab.entries || []).filter(
+                (e) => !isExcludedEntry(e, users)
+              )
+            : [];
           const tabSummary = savedForTab
-            ? computeAttendanceSummary(savedForTab.entries || [])
+            ? computeAttendanceSummary(tabFilteredEntries)
             : null;
+          const tabUnmarked = savedForTab
+            ? tabFilteredEntries.filter(
+                (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+              ).length
+            : 0;
+          const tabOnDuty = tabSummary
+            ? tabSummary.present + (tabSummary.substitute || 0)
+            : 0;
           return (
             <button
               key={tab.id}
@@ -2093,16 +2136,28 @@ export function ShiftAttendanceView({
                   </div>
                 </div>
                 {tabSummary && (
-                  <span
-                    className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold font-mono-tabular ${
-                      isActive
-                        ? 'bg-[#4ADE80] text-[#3B443B]'
-                        : 'bg-[#DCFCE7] text-[#166534]'
-                    }`}
-                  >
-                    {tabSummary.present + (tabSummary.substitute || 0)}{' '}
-                    {isAr ? 'مباشر' : 'on duty'}
-                  </span>
+                  <div className="hidden sm:flex items-center gap-1 shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold font-mono-tabular ${
+                        isActive
+                          ? 'bg-[#4ADE80] text-[#3B443B]'
+                          : 'bg-[#DCFCE7] text-[#166534]'
+                      }`}
+                    >
+                      {tabOnDuty} {isAr ? 'مباشر' : 'on duty'}
+                    </span>
+                    {tabUnmarked > 0 && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold font-mono-tabular ${
+                          isActive
+                            ? 'bg-white/15 text-white'
+                            : 'bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8]'
+                        }`}
+                      >
+                        {isAr ? 'بانتظار:' : 'Pending:'} {tabUnmarked}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             </button>
@@ -2367,6 +2422,7 @@ export function ShiftAttendanceView({
                       offLeave: liveStats.offLeave,
                       sickLeave: liveStats.sickLeave,
                       absent: liveStats.absent,
+                      unmarked: liveStats.unmarked,
                     })
                   );
                 }}
@@ -2412,6 +2468,12 @@ export function ShiftAttendanceView({
                 {isAr ? 'غائب:' : 'Absent:'}{' '}
                 <span className="font-mono-tabular">{liveStats.absent}</span>
               </span>
+              {liveStats.unmarked > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8]">
+                  {isAr ? 'بانتظار التحضير:' : 'Pending:'}{' '}
+                  <span className="font-mono-tabular">{liveStats.unmarked}</span>
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -2518,10 +2580,16 @@ export function ShiftAttendanceView({
         ) : (
           <div className="divide-y divide-[#E4E9E4]">
             {archivedRecords.slice(0, 20).map((rec) => {
-              const sum = computeAttendanceSummary(rec.entries || []);
+              const filteredRecEntries = (rec.entries || []).filter(
+                (e) => !isExcludedEntry(e, users)
+              );
+              const sum = computeAttendanceSummary(filteredRecEntries);
               const offLeave = (sum.dayOff || 0) + (sum.officialLeave || 0);
               const sickLeave = sum.sickLeave || 0;
               const substituteCount = sum.substitute || 0;
+              const unmarkedCount = filteredRecEntries.filter(
+                (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
+              ).length;
               const rowLocked = isRecordLockedAfterApproval(rec);
               const canEditRow =
                 hasRosterAccess && (!rowLocked || canUnlockRoster);
@@ -2569,6 +2637,11 @@ export function ShiftAttendanceView({
                       <span className="px-2 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B]">
                         {isAr ? 'غائب' : 'Absent'}: {sum.absent}
                       </span>
+                      {unmarkedCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8]">
+                          {isAr ? 'بانتظار التحضير' : 'Pending'}: {unmarkedCount}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -2855,66 +2928,110 @@ export function ShiftAttendanceView({
                 </button>
               </div>
             </div>
-            <div className="p-5 overflow-y-auto space-y-3">
-              <div className="divide-y divide-[#E4E9E4] rounded-xl border border-[#D8DFD8]">
-                {(previewRecord.entries || [])
-                  .filter((ent) => !isExcludedEntry(ent, users))
-                  .map((ent, idx) => {
-                    const st = resolveCanonicalAttendanceStatus(ent);
-                    const present = isOnDutyAttendanceEntry(ent);
-                    const absReason =
-                      st === 'absent' ? getEntryReasonText(ent, lang) : '';
-                    return (
-                      <div
-                        key={`${ent.userId}-${idx}`}
-                        className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
-                      >
-                        <div>
-                          <div className="font-extrabold text-[#3B443B]">
-                            {ent.userName}
-                            {ent.loginId ? ` (#${ent.loginId})` : ''}
+            {(() => {
+              const previewEntries = (previewRecord.entries || []).filter(
+                (ent) => !isExcludedEntry(ent, users)
+              );
+              const previewSum = computeAttendanceSummary(previewEntries);
+              const previewSub = previewSum.substitute || 0;
+              const previewOffLeave =
+                (previewSum.dayOff || 0) + (previewSum.officialLeave || 0);
+              const previewSick = previewSum.sickLeave || 0;
+              const previewUnmarked = previewEntries.filter(
+                (ent) => resolveCanonicalAttendanceStatus(ent) === 'unmarked'
+              ).length;
+              const dynamicPreviewNotes = resolveDynamicShiftSummaryNotes(
+                previewRecord,
+                previewEntries
+              );
+              return (
+                <div className="p-5 overflow-y-auto space-y-3">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                    <span className="px-2 py-0.5 rounded bg-[#4ADE80] text-[#1B241D]">
+                      {isAr ? 'حاضر' : 'Present'}: {previewSum.present}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#DBEAFE] text-[#1E40AF]">
+                      {isAr ? 'بديل' : 'Sub'}: {previewSub}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#EEF2EE] text-[#3B443B]">
+                      {isAr ? 'إجازة / راحة' : 'Leave/Off'}: {previewOffLeave}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E]">
+                      {isAr ? 'إجازة مرضية' : 'Sick'}: {previewSick}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B]">
+                      {isAr ? 'غائب' : 'Absent'}: {previewSum.absent}
+                    </span>
+                    {previewUnmarked > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-[#F4F6F4] text-[#4B5563] border border-[#D8DFD8]">
+                        {isAr ? 'بانتظار التحضير' : 'Pending'}: {previewUnmarked}
+                      </span>
+                    )}
+                  </div>
+                  <div className="divide-y divide-[#E4E9E4] rounded-xl border border-[#D8DFD8]">
+                    {previewEntries.map((ent, idx) => {
+                      const st = resolveCanonicalAttendanceStatus(ent);
+                      const present = isOnDutyAttendanceEntry(ent);
+                      const absReason =
+                        st === 'absent' ? getEntryReasonText(ent, lang) : '';
+                      return (
+                        <div
+                          key={`${ent.userId}-${idx}`}
+                          className="p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="font-extrabold text-[#3B443B]">
+                              {ent.userName}
+                              {ent.loginId ? ` (#${ent.loginId})` : ''}
+                            </div>
+                            {present && (
+                              <div className="text-[11px] text-[#4B5563] font-mono-tabular">
+                                {ent.shiftFrom || '—'} - {ent.shiftTo || '—'}
+                                {ent.checkInTimeLabel
+                                  ? ` · ${isAr ? 'دخول' : 'In'} ${ent.checkInTimeLabel}`
+                                  : ''}
+                              </div>
+                            )}
+                            {present && ent.notes?.trim() && (
+                              <div className="text-[11px] text-[#1E40AF] font-bold mt-0.5">
+                                {ent.notes.trim()}
+                              </div>
+                            )}
+                            {absReason && (
+                              <div className="text-[11px] text-[#991B1B] font-semibold mt-0.5">
+                                {isAr ? 'سبب الغياب:' : 'Reason:'} {absReason}
+                              </div>
+                            )}
+                            {isOffOrLeaveEntry(ent) && (
+                              <div className="text-[11px] text-[#4B5563] mt-0.5">
+                                {st === 'sick_leave'
+                                  ? isAr
+                                    ? 'إجازة مرضية'
+                                    : 'Sick Leave'
+                                  : isAr
+                                    ? 'إجازة / راحة'
+                                    : 'Leave / Off'}
+                              </div>
+                            )}
                           </div>
-                          {present && (
-                            <div className="text-[11px] text-[#4B5563] font-mono-tabular">
-                              {ent.shiftFrom || '—'} - {ent.shiftTo || '—'}
-                              {ent.checkInTimeLabel
-                                ? ` · ${isAr ? 'دخول' : 'In'} ${ent.checkInTimeLabel}`
-                                : ''}
-                            </div>
-                          )}
-                          {absReason && (
-                            <div className="text-[11px] text-[#991B1B] font-semibold mt-0.5">
-                              {isAr ? 'سبب الغياب:' : 'Reason:'} {absReason}
-                            </div>
-                          )}
-                          {isOffOrLeaveEntry(ent) && (
-                            <div className="text-[11px] text-[#4B5563] mt-0.5">
-                              {st === 'sick_leave'
-                                ? isAr
-                                  ? 'إجازة مرضية'
-                                  : 'Sick Leave'
-                                : isAr
-                                  ? 'إجازة / راحة'
-                                  : 'Leave / Off'}
-                            </div>
-                          )}
+                          {renderStatusBadge(st, lang)}
                         </div>
-                        {renderStatusBadge(st, lang)}
-                      </div>
-                    );
-                  })}
-              </div>
-              {previewRecord.notes && (
-                <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] text-xs text-[#3B443B]">
-                  <strong>
-                    {isAr
-                      ? 'الملخص التشغيلي للوردية:'
-                      : 'Operational Shift Summary:'}
-                  </strong>{' '}
-                  {previewRecord.notes}
+                      );
+                    })}
+                  </div>
+                  {dynamicPreviewNotes && (
+                    <div className="p-3 rounded-xl bg-[#F4F6F4] border border-[#D8DFD8] text-xs text-[#3B443B]">
+                      <strong>
+                        {isAr
+                          ? 'الملخص التشغيلي للوردية:'
+                          : 'Operational Shift Summary:'}
+                      </strong>{' '}
+                      {dynamicPreviewNotes}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
         </div>
       )}

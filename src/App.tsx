@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock, ShieldCheck, X } from 'lucide-react';
+import { Award, CheckCircle2, Clock, FileWarning, ShieldCheck, X } from 'lucide-react';
 import {
   lazy,
   startTransition,
@@ -183,6 +183,7 @@ import {
   saveNotificationsToFirestore,
   savePerformanceAlertToFirestore,
   saveReportToFirestore,
+  loadOpenActiveWorksFromFirestore,
   loadDropdownOptionsConfigFromFirestore,
   saveDropdownOptionsConfigToFirestore,
   saveShiftAttendanceToFirestore,
@@ -211,6 +212,7 @@ import {
   updateSupervisorDailyReportInFirestore,
   updateTaskInFirestore,
   patchFloorRoomMapChecksInFirestore,
+  resetFloorRoomMapCheckInFirestore,
   voidAdminMinuteInFirestore,
   voidReportInFirestore,
   voidSupervisorDailyReportInFirestore,
@@ -296,6 +298,7 @@ import {
   resolveSafetyManagerRecipientTokens,
 } from './utils/motivationalMessages';
 import { downloadReportAsHtml } from './utils/reportExport';
+import { isRiskAssessmentTask } from './utils/riskAssessmentConfig';
 import {
   buildRoomMapSummaryNote,
   getRoomNumbersForFloor,
@@ -310,11 +313,13 @@ import {
   getMedicalActionLabel,
   getMedicalCaseTypeLabel,
   getPriorityLabelOfficial,
+  normalizeWholeHour,
 } from './utils/whatsappTemplates';
 import { hashCredential, isValidEmailAddress } from './utils/security';
 import {
   isManagerTier,
   isSupervisorTier,
+  type ActiveWorkRecord,
   type AdminViolationMinute,
   type CloudSyncStatus,
   type DailyInspectionAxis,
@@ -333,6 +338,7 @@ import {
   type ReportBuilderConfig,
   type ReportCategory,
   type ReportUpdateLogEntry,
+  type RiskAssessmentRecord,
   type RouteId,
   type SeverityLevel,
   type ShiftAttendanceEntry,
@@ -352,6 +358,7 @@ import {
   computeAttendanceSummary,
   hasConfirmedAttendanceForToday,
   matchesAttendanceEntryUser,
+  resolveCanonicalAttendanceStatus,
   shouldPromptAttendance,
 } from './utils/attendanceHelpers';
 import type {
@@ -385,6 +392,7 @@ import {
   getVisibleStaffUsers,
   hasSupervisorRole,
   isControlRoomRole,
+  isExcludedFromShiftAttendance,
   isExclusiveSafetyManager,
   isHandoverReceiver,
   isIncidentInvestigationReport,
@@ -487,6 +495,11 @@ const RiskAssessmentView = lazy(() =>
     default: m.RiskAssessmentView,
   }))
 );
+const ActiveWorksView = lazy(() =>
+  import('./views/ActiveWorksView').then((m) => ({
+    default: m.ActiveWorksView,
+  }))
+);
 const InspectionsView = lazy(() =>
   import('./views/InspectionsView').then((m) => ({
     default: m.InspectionsView,
@@ -551,6 +564,9 @@ export default function App() {
   });
 
   const [activeRoute, setActiveRoute] = useState<RouteId>('dashboard');
+  const [openActiveWorks, setOpenActiveWorks] = useState<ActiveWorkRecord[]>(
+    []
+  );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [useDrawerMode, setUseDrawerMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -619,6 +635,10 @@ export default function App() {
   const [preselectedFloor, setPreselectedFloor] = useState<string | null>(null);
   const [prefilledDirective, setPrefilledDirective] =
     useState<PrefilledDirective | null>(null);
+  const [pendingRiskAssessmentTask, setPendingRiskAssessmentTask] =
+    useState<HseTask | null>(null);
+  const [pendingOpenRiskAssessmentId, setPendingOpenRiskAssessmentId] =
+    useState<string | null>(null);
   const [pendingTasksFilter, setPendingTasksFilter] =
     useState<TaskStatusFilter | null>(null);
   const [pendingFinalReportsFilter, setPendingFinalReportsFilter] =
@@ -663,6 +683,10 @@ export default function App() {
     evaluationMonth?: string;
     autoCandidate?: AutoNonComplianceCandidate | null;
   }>({ open: false });
+  const [adminMinutePreselect, setAdminMinutePreselect] = useState<{
+    employeeId: string;
+    nonce: number;
+  } | null>(null);
   const [printingEmployeeEval, setPrintingEmployeeEval] =
     useState<EmployeeMonthlyEvaluation | null>(null);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -1085,6 +1109,24 @@ export default function App() {
       isActive = false;
     };
   }, [activeUserId, markCloudSynced]);
+
+  // Lightweight open-only Active Works query (typically 0–5 tiny docs, 60s TTL cache)
+  // Powers sidebar count badge, Dashboard banner, and Shift Handover integration.
+  useEffect(() => {
+    if (!activeUserId) {
+      setOpenActiveWorks([]);
+      return;
+    }
+    let cancelled = false;
+    void loadOpenActiveWorksFromFirestore().then((res) => {
+      if (!cancelled) {
+        setOpenActiveWorks(res.records);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeUserId, activeRoute]);
 
   const activeUserRolesKey = (activeUser?.roles || []).join(',');
 
@@ -2408,8 +2450,13 @@ export default function App() {
           id: 'employee_performance',
           label:
             state.lang === 'ar'
-              ? 'تقييم الأداء والامتثال'
-              : 'Performance & Compliance',
+              ? 'تقييم الأداء والمحاضر الإدارية'
+              : 'Performance & Admin Minutes',
+          badge: (state.adminMinutes || []).filter(
+            (m) =>
+              m.status !== 'cancelled' &&
+              m.approvalStage === 'pending_manager'
+          ).length,
         },
         {
           id: 'medical_cases',
@@ -2439,15 +2486,6 @@ export default function App() {
           badge: openFieldReportsCount,
         },
         {
-          id: 'admin_minutes',
-          label: t(state.lang, 'navAdminMinutes'),
-          badge: (state.adminMinutes || []).filter(
-            (m) =>
-              m.status !== 'cancelled' &&
-              m.approvalStage === 'pending_manager'
-          ).length,
-        },
-        {
           id: 'supervisor_daily_report',
           label: 'التقارير اليومية الموحدة',
           badge: pendingDailyReportsCount,
@@ -2463,6 +2501,11 @@ export default function App() {
           id: 'shift_handover',
           label: t(state.lang, 'navShiftHandover'),
           badge: pendingMyHandoversCount,
+        },
+        {
+          id: 'active_works',
+          label: 'الأعمال الجارية',
+          badge: openActiveWorks.length,
         },
         { id: 'inspections', label: t(state.lang, 'navInspections') },
         { id: 'tasks', label: t(state.lang, 'navManagerTasks') },
@@ -2501,6 +2544,11 @@ export default function App() {
           id: 'shift_handover',
           label: t(state.lang, 'navShiftHandover'),
           badge: pendingMyHandoversCount,
+        },
+        {
+          id: 'active_works',
+          label: 'الأعمال الجارية',
+          badge: openActiveWorks.length,
         },
         {
           id: 'reports',
@@ -2612,6 +2660,11 @@ export default function App() {
         label: t(state.lang, 'navShiftHandover'),
         badge: pendingMyHandoversCount,
       },
+      {
+        id: 'active_works',
+        label: 'الأعمال الجارية',
+        badge: openActiveWorks.length,
+      },
     ];
   }, [
     activeUser,
@@ -2625,6 +2678,7 @@ export default function App() {
     state.shiftHandovers,
     state.users,
     supervisorPendingSummary,
+    openActiveWorks.length,
   ]);
 
   const effectiveRoute: RouteId =
@@ -4029,6 +4083,7 @@ export default function App() {
       ...(payload.inspectionFrequency
         ? { inspectionFrequency: payload.inspectionFrequency }
         : {}),
+      ...(payload.taskKind ? { taskKind: payload.taskKind } : {}),
       ...(payload.roomMapCheckTask
         ? { roomMapCheckTask: payload.roomMapCheckTask }
         : {}),
@@ -4134,24 +4189,48 @@ export default function App() {
       getLocalizedUserName(activeUser, 'ar') || activeUser.name;
 
     const workingTasksForIdGen = [...stateRef.current.tasks];
-    const createdTasks: HseTask[] = [];
-    const createdNotifications: HseNotification[] = [];
+    const createdTaskGroups: Array<{
+      task: HseTask;
+      notifications: HseNotification[];
+    }> = [];
 
     for (let i = 0; i < payload.assignments.length; i += 1) {
       const entry = payload.assignments[i];
       const cleanLocation = normalizeInput(entry.location);
-      const cleanAssigneeId = normalizeInput(entry.assigneeId);
-      if (!cleanLocation || !cleanAssigneeId) continue;
+      const rawAssigneeIds =
+        Array.isArray(entry.assigneeIds) && entry.assigneeIds.length > 0
+          ? entry.assigneeIds
+          : entry.assigneeId
+            ? [entry.assigneeId]
+            : [];
+      const seenUserIds = new Set<string>();
+      const finalAssignees: UserAccount[] = [];
+      for (const rawId of rawAssigneeIds) {
+        const cleanAssigneeId = normalizeInput(rawId);
+        if (!cleanAssigneeId) continue;
+        const found = eligiblePool.find(
+          (u) => u.id === cleanAssigneeId || u.loginId === cleanAssigneeId
+        );
+        if (found && !seenUserIds.has(found.id)) {
+          seenUserIds.add(found.id);
+          finalAssignees.push(found);
+        }
+      }
+      if (!cleanLocation || finalAssignees.length === 0) continue;
 
-      const assignee = eligiblePool.find(
-        (u) => u.id === cleanAssigneeId || u.loginId === cleanAssigneeId
-      );
-      if (!assignee) continue;
-
+      const primaryAssignee = finalAssignees[0];
+      const cleanFloor = normalizeInput(entry.floor || '');
+      const taskFloor = cleanFloor || 'عام';
       const newTaskId = generateNextId('TSK', workingTasksForIdGen, 300);
+      const assigneeNamesSummary = finalAssignees.map((u) => u.name).join('، ');
       const instructionsLines = [
         `مهمة متابعة صناديق الإسعافات الأولية — ${cleanItemDetail}`,
         `الموقع: ${cleanLocation}`,
+        ...(finalAssignees.length > 1
+          ? [
+              `الموظفون المكلّفون (${finalAssignees.length}): ${assigneeNamesSummary}`,
+            ]
+          : []),
         ...(payload.reportId ? [`مرجع البلاغ: ${payload.reportId}`] : []),
         ...(cleanExtraNote ? [`ملاحظة إضافية: ${cleanExtraNote}`] : []),
       ];
@@ -4159,19 +4238,20 @@ export default function App() {
       const newTask: HseTask = {
         id: newTaskId,
         title: taskTitle,
-        floor: 'عام',
-        floors: ['عام'],
+        floor: taskFloor,
+        floors: [taskFloor],
         locationZone: '',
         area: cleanLocation,
         priority: taskPriority,
         shift: activeShift,
         dueDate,
         instructions: instructionsLines.join('\n'),
-        assignedToId: assignee.loginId,
-        assignedToName: assignee.name,
-        assignedToIds: buildTaskAssigneeTokens([assignee]),
-        assignedToNames: [assignee.name],
-        assigneeConfirmations: buildInitialAssigneeConfirmations([assignee]),
+        assignedToId: primaryAssignee.loginId,
+        assignedToName: assigneeNamesSummary,
+        assignedToIds: buildTaskAssigneeTokens(finalAssignees),
+        assignedToNames: finalAssignees.map((u) => u.name),
+        assigneeConfirmations:
+          buildInitialAssigneeConfirmations(finalAssignees),
         status: 'open',
         completionNotes: '',
         photos: [],
@@ -4182,38 +4262,50 @@ export default function App() {
         updatedAt: nowIso,
       };
       workingTasksForIdGen.unshift(newTask);
-      createdTasks.push(newTask);
 
-      // Strictly notify ONLY the assigned employee's account ID (no broadcast/role fan-out)
-      const recipientIds = buildTargetedRecipientIds(stateRef.current.users, [
-        assignee,
-      ]);
+      // Strictly notify ONLY the assigned employees' account IDs (no broadcast/role fan-out)
+      const taskNotifications: HseNotification[] = finalAssignees.map(
+        (assignee, idx) => {
+          const recipientIds = buildTargetedRecipientIds(
+            stateRef.current.users,
+            [assignee]
+          );
+          return {
+            id: `NTF-${Date.now()}-FA-${i + 1}-${idx + 1}-${Math.random()
+              .toString(36)
+              .slice(2, 5)}`,
+            type: 'operational',
+            priority: taskPriority === 'high' ? 'urgent' : 'normal',
+            targetUserId: assignee.id,
+            targetUserIds: recipientIds,
+            recipientIds,
+            isGlobalEmergency: false,
+            targetRoute: 'tasks',
+            ...(payload.reportId ? { reportId: payload.reportId } : {}),
+            titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
+            titleEn: `New Task Assigned: ${newTask.id}`,
+            bodyAr: `أرسل ${issuerNameAr} مهمة (${newTask.title} — الموقع: ${cleanLocation}) إلى (${assignee.name}) موعدها ${dueDate}. تفقد قسم (المهام الميدانية / أدائي ومهامي).`,
+            bodyEn: `${issuerNameAr} assigned (${newTask.title} — Location: ${cleanLocation}) to (${assignee.name}), due ${dueDate}. Check "Field Tasks / My Dashboard".`,
+            read: false,
+            createdAt: nowIso,
+          };
+        }
+      );
 
-      const notif: HseNotification = {
-        id: `NTF-${Date.now()}-FA-${i + 1}-${Math.random()
-          .toString(36)
-          .slice(2, 5)}`,
-        type: 'operational',
-        priority: taskPriority === 'high' ? 'urgent' : 'normal',
-        targetUserId: assignee.id,
-        targetUserIds: recipientIds,
-        recipientIds,
-        isGlobalEmergency: false,
-        targetRoute: 'tasks',
-        ...(payload.reportId ? { reportId: payload.reportId } : {}),
-        titleAr: `مهمة جديدة مسندة: ${newTask.id}`,
-        titleEn: `New Task Assigned: ${newTask.id}`,
-        bodyAr: `أرسل ${issuerNameAr} مهمة (${newTask.title} — الموقع: ${cleanLocation}) إلى (${assignee.name}) موعدها ${dueDate}. تفقد قسم (المهام الميدانية / أدائي ومهامي).`,
-        bodyEn: `${issuerNameAr} assigned (${newTask.title} — Location: ${cleanLocation}) to (${assignee.name}), due ${dueDate}. Check "Field Tasks / My Dashboard".`,
-        read: false,
-        createdAt: nowIso,
-      };
-      createdNotifications.push(notif);
+      createdTaskGroups.push({
+        task: newTask,
+        notifications: taskNotifications,
+      });
     }
 
-    if (createdTasks.length === 0) {
+    if (createdTaskGroups.length === 0) {
       return { createdCount: 0 };
     }
+
+    const createdTasks = createdTaskGroups.map((g) => g.task);
+    const createdNotifications = createdTaskGroups.flatMap(
+      (g) => g.notifications
+    );
 
     const next = updateLocalState((prev) => ({
       ...prev,
@@ -4221,10 +4313,9 @@ export default function App() {
       notifications: [...createdNotifications, ...prev.notifications],
     }));
 
-    for (let i = 0; i < createdTasks.length; i += 1) {
-      const tk = createdTasks[i];
-      const ntf = createdNotifications[i];
-      await syncTaskAndNotifications(tk, ntf ? [ntf] : [], next);
+    for (let i = 0; i < createdTaskGroups.length; i += 1) {
+      const group = createdTaskGroups[i];
+      await syncTaskAndNotifications(group.task, group.notifications, next);
     }
 
     pushToast(
@@ -4736,7 +4827,8 @@ export default function App() {
     roomMapResults?: Record<
       string,
       { map: 'OK' | 'battery' | 'X'; phone: 'OK' | 'X' }
-    >
+    >,
+    options?: { linkedAssessmentId?: string }
   ) => {
     if (!activeUser) return;
     const nowIso = new Date().toISOString();
@@ -4748,6 +4840,16 @@ export default function App() {
       targetTask.status === 'approved_by_supervisor' ||
       isRecordLockedAfterApproval(targetTask)
     ) {
+      return;
+    }
+
+    const resolvedLinkedAssessmentId =
+      options?.linkedAssessmentId || targetTask.linkedAssessmentId;
+    if (isRiskAssessmentTask(targetTask) && !resolvedLinkedAssessmentId) {
+      pushToast(
+        'لا يمكن إنهاء مهمة تقييم المخاطر بملاحظة نصية فقط — يرجى فتح وتنفيذ تقييم المخاطر (HSE) وحفظه أولاً.',
+        'warning'
+      );
       return;
     }
 
@@ -4892,6 +4994,9 @@ export default function App() {
     const updatedTask: HseTask = {
       ...targetTask,
       status: nextStatus,
+      ...(resolvedLinkedAssessmentId
+        ? { linkedAssessmentId: resolvedLinkedAssessmentId }
+        : {}),
       assigneeConfirmations: updatedConfirmations,
       completionNotes: aggregatedNotes,
       photos: mergedPhotos,
@@ -5163,6 +5268,65 @@ export default function App() {
       'success'
     );
 
+    return { ok: true };
+  };
+
+  const handleResetFloorRoomMapCheck = async (
+    floor: string,
+    roomKey: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (
+      !activeUser ||
+      (!isSystemAdmin(activeUser) && !hasSupervisorRole(activeUser))
+    ) {
+      return {
+        ok: false,
+        error:
+          state.lang === 'ar'
+            ? 'إعادة فتح الغرفة للفحص متاحة للمشرفين ومدير السلامة فقط.'
+            : 'Resetting a checked room is restricted to Supervisors and Safety Manager.',
+      };
+    }
+    const cleanFloor = String(floor || '').trim().toUpperCase();
+    const cleanRoom = String(roomKey || '').trim();
+    const validFloorTokens = new Set(getRoomNumbersForFloor(cleanFloor));
+    if (!cleanFloor || !validFloorTokens.has(cleanRoom)) {
+      return {
+        ok: false,
+        error:
+          state.lang === 'ar'
+            ? 'رقم الغرفة أو الطابق غير صالح.'
+            : 'Invalid floor or room token.',
+      };
+    }
+
+    const actorBadge = activeUser.loginId || activeUser.id;
+    const actorNameAr =
+      getLocalizedUserName(activeUser, 'ar') || activeUser.name;
+    const res = await trackCloudWrite(
+      resetFloorRoomMapCheckInFirestore({
+        floor: cleanFloor,
+        roomKey: cleanRoom,
+        actorId: actorBadge,
+        actorName: actorNameAr,
+      })
+    );
+
+    if (!res.ok) {
+      const errMsg = (res as { permissionDenied?: boolean }).permissionDenied
+        ? 'تعذر إعادة الفتح: لا توجد صلاحية لتعديل سجل خريطة الهروب.'
+        : 'تعذر إعادة فتح الموقع للفحص حالياً. يرجى المحاولة مجدداً.';
+      pushToast(errMsg, 'warning');
+      return { ok: false, error: errMsg };
+    }
+
+    const label = getRoomOrFacilityDisplayLabel(cleanFloor, cleanRoom);
+    pushToast(
+      state.lang === 'ar'
+        ? `تمت إزالة علامة (✓) وإعادة فتح «${label}» في الطابق ${cleanFloor} لإعادة الفحص.`
+        : `Cleared (✓) and reset "${label}" on Floor ${cleanFloor} for re-inspection.`,
+      'success'
+    );
     return { ok: true };
   };
 
@@ -7092,13 +7256,175 @@ export default function App() {
     const targetHours = getStandardShiftWindow(toShift);
     const actorName =
       activeUser.name || getLocalizedUserName(activeUser, 'ar');
+    const nowIso = new Date().toISOString();
+    const nowClock = getMakkahCurrentHHMM();
+    const fromShiftLabelAr =
+      fromShift === 'morning'
+        ? 'الوردية الصباحية'
+        : fromShift === 'evening'
+          ? 'الوردية المسائية'
+          : 'الوردية الليلية';
+    const transferNoteTag = `منقول من ${fromShiftLabelAr}`;
+
+    // Preserve confirmed on-duty status if already marked; otherwise tag explicitly as `substitute` ("بديل")
+    // so transferred staff never land as a silent blank `unmarked` entry with all-zero counters.
+    const sourceCanonical = resolveCanonicalAttendanceStatus(entry);
+    const isAlreadyConfirmedOnDuty =
+      sourceCanonical === 'auto_present' ||
+      sourceCanonical === 'manual_present' ||
+      sourceCanonical === 'substitute';
+    const preparedTransferredEntry: ShiftAttendanceEntry = {
+      ...entry,
+      status: isAlreadyConfirmedOnDuty ? sourceCanonical : 'substitute',
+      shiftFrom: targetHours.from,
+      shiftTo: targetHours.to,
+      verificationMethod: isAlreadyConfirmedOnDuty
+        ? entry.verificationMethod ||
+          (sourceCanonical === 'auto_present' ? 'auto_login' : 'manual')
+        : 'manual',
+      checkInAt: entry.checkInAt || nowIso,
+      checkInTimeLabel: entry.checkInTimeLabel || nowClock,
+      reason: undefined,
+      notes: transferNoteTag,
+      markedById: activeUser.id,
+      markedByName: actorName,
+    };
+
+    // If the target shift does NOT yet have a saved attendance sheet for `date`,
+    // seed its scheduled operational staff cleanly instead of creating a 1-person sheet.
+    const seedTargetEntries: ShiftAttendanceEntry[] = [];
+    if (!existingToRec) {
+      const allUsers = stateRef.current.users || [];
+      const eligibleStaff = getOperationalStaffUsers(allUsers);
+      const otherShiftIds = new Set<string>();
+      const targetUserCleanLogin = String(entry.loginId || '').trim();
+
+      for (const rec of stateRef.current.shiftAttendances || []) {
+        if (rec.date !== date || rec.shift === toShift) continue;
+        for (const e of rec.entries || []) {
+          if (
+            e.userId === entry.userId ||
+            (targetUserCleanLogin &&
+              String(e.loginId || '').trim() === targetUserCleanLogin)
+          ) {
+            continue;
+          }
+          otherShiftIds.add(e.userId);
+          if (e.loginId) otherShiftIds.add(String(e.loginId).trim());
+        }
+      }
+
+      const seenSeedIds = new Set<string>([entry.userId]);
+      if (targetUserCleanLogin) seenSeedIds.add(targetUserCleanLogin);
+
+      for (const emp of eligibleStaff) {
+        if (emp.assignedShift !== toShift) continue;
+        const cleanLogin = String(emp.loginId || '').trim();
+        if (
+          emp.role === 'manager' ||
+          cleanLogin === '3569' ||
+          cleanLogin === '0000' ||
+          cleanLogin === '9999' ||
+          isExcludedFromShiftAttendance(emp)
+        ) {
+          continue;
+        }
+        if (
+          seenSeedIds.has(emp.id) ||
+          (cleanLogin && seenSeedIds.has(cleanLogin)) ||
+          otherShiftIds.has(emp.id) ||
+          (cleanLogin && otherShiftIds.has(cleanLogin))
+        ) {
+          continue;
+        }
+        const onRestToday = isEmployeeOnWeeklyRestDay(emp, date);
+        const empFromRaw = normalizeWholeHour(emp.shiftFrom, targetHours.from);
+        const empToRaw = normalizeWholeHour(emp.shiftTo, targetHours.to);
+        const empFrom =
+          toShift === 'night'
+            ? '23:00'
+            : toShift === 'morning' &&
+                empFromRaw === '07:00' &&
+                empToRaw === '15:00'
+              ? '08:00'
+              : empFromRaw;
+        const empTo =
+          toShift === 'night'
+            ? '08:00'
+            : toShift === 'evening' &&
+                empFromRaw === '15:00' &&
+                empToRaw === '23:00'
+              ? '00:00'
+              : toShift === 'morning' &&
+                  empFromRaw === '07:00' &&
+                  empToRaw === '15:00'
+                ? '17:00'
+                : empToRaw;
+
+        seenSeedIds.add(emp.id);
+        if (cleanLogin) seenSeedIds.add(cleanLogin);
+        seedTargetEntries.push({
+          userId: emp.id,
+          loginId: emp.loginId,
+          userName: getLocalizedUserName(emp, stateRef.current.lang),
+          userRole: emp.role,
+          status: onRestToday ? 'day_off' : 'unmarked',
+          shiftFrom: onRestToday ? undefined : empFrom,
+          shiftTo: onRestToday ? undefined : empTo,
+          verificationMethod: onRestToday ? 'manual' : undefined,
+        });
+      }
+
+      // Also include unscheduled previous-shift officers for `toShift` (matching ShiftAttendanceView seeding)
+      const prevShiftRec = (stateRef.current.shiftAttendances || [])
+        .filter((s) => s.shift === toShift && s.date < date)
+        .sort((a, b) => b.date.localeCompare(a.date))[0];
+      if (prevShiftRec) {
+        for (const prevEnt of prevShiftRec.entries || []) {
+          const cleanLogin = String(prevEnt.loginId || '').trim();
+          const matchedUser = eligibleStaff.find(
+            (u) =>
+              u.id === prevEnt.userId ||
+              (cleanLogin && String(u.loginId || '').trim() === cleanLogin)
+          );
+          if (!matchedUser || isExcludedFromShiftAttendance(matchedUser)) {
+            continue;
+          }
+          if (matchedUser.assignedShift && matchedUser.assignedShift !== toShift) {
+            continue;
+          }
+          if (
+            seenSeedIds.has(matchedUser.id) ||
+            (cleanLogin && seenSeedIds.has(cleanLogin)) ||
+            otherShiftIds.has(matchedUser.id) ||
+            (cleanLogin && otherShiftIds.has(cleanLogin))
+          ) {
+            continue;
+          }
+          const onRestToday = isEmployeeOnWeeklyRestDay(matchedUser, date);
+          seenSeedIds.add(matchedUser.id);
+          if (cleanLogin) seenSeedIds.add(cleanLogin);
+          seedTargetEntries.push({
+            userId: matchedUser.id,
+            loginId: matchedUser.loginId,
+            userName: getLocalizedUserName(matchedUser, stateRef.current.lang),
+            userRole: matchedUser.role,
+            status: onRestToday ? 'day_off' : 'unmarked',
+            shiftFrom: onRestToday ? undefined : targetHours.from,
+            shiftTo: onRestToday ? undefined : targetHours.to,
+            verificationMethod: onRestToday ? 'manual' : undefined,
+          });
+        }
+      }
+    }
 
     const { result, sourceRecord, targetRecord, lockedError } =
       await transferShiftAttendanceEntryInFirestore({
         date,
         fromShift,
         toShift,
-        entry,
+        entry: preparedTransferredEntry,
+        seedTargetEntries: !existingToRec ? seedTargetEntries : undefined,
         targetShiftFrom: targetHours.from,
         targetShiftTo: targetHours.to,
         actorId: activeUser.id,
@@ -7894,6 +8220,16 @@ export default function App() {
         break;
       case 'admin_minutes':
         needed.add('admin_minutes');
+        if (canAccessRouteForUser('employee_performance', activeUser)) {
+          needed.add('reports');
+          needed.add('tasks');
+          needed.add('shift_attendances');
+          needed.add('shift_handovers');
+          if (!isIsolated) {
+            needed.add('supervisor_daily_reports');
+          }
+          needed.add('performance_alerts');
+        }
         break;
       case 'shift_attendance':
         needed.add('shift_attendances');
@@ -7901,6 +8237,7 @@ export default function App() {
       case 'shift_handover':
         needed.add('shift_handovers');
         needed.add('reports');
+        needed.add('tasks');
         needed.add('shift_attendances');
         needed.add('medical_cases');
         break;
@@ -7954,6 +8291,7 @@ export default function App() {
     const includePendingQueues =
       !isIsolated &&
       (effectiveRoute === 'dashboard' ||
+        effectiveRoute === 'shift_handover' ||
         effectiveRoute === 'supervisor_review' ||
         effectiveRoute === 'final_reports');
 
@@ -8103,11 +8441,22 @@ export default function App() {
         markCloudSynced();
         if (
           effectiveRoute === 'supervisor_daily_report' &&
-          loadedOperationalCollectionsRef.current.size >= 5
+          loadedOperationalCollectionsRef.current.has('dailyReports') &&
+          loadedOperationalCollectionsRef.current.has('reports') &&
+          loadedOperationalCollectionsRef.current.has('attendances') &&
+          loadedOperationalCollectionsRef.current.has('handovers')
         ) {
           setIsDailyAutoCompileReady(true);
         }
       });
+    } else if (
+      effectiveRoute === 'supervisor_daily_report' &&
+      loadedOperationalCollectionsRef.current.has('dailyReports') &&
+      loadedOperationalCollectionsRef.current.has('reports') &&
+      loadedOperationalCollectionsRef.current.has('attendances') &&
+      loadedOperationalCollectionsRef.current.has('handovers')
+    ) {
+      setIsDailyAutoCompileReady(true);
     }
 
     return () => {
@@ -8937,15 +9286,33 @@ export default function App() {
   ) => {
     if (!activeUser) return;
     const existingListSnapshot = stateRef.current.supervisorDailyReports || [];
-    const existingDaily = report.id
+    const targetOperationalDate = (
+      report.date ||
+      (report as { operationalDate?: string }).operationalDate ||
+      ''
+    )
+      .trim()
+      .slice(0, 10);
+    const getReportOperationalDate = (d: SupervisorDailyReport) =>
+      (d.date || (d as { operationalDate?: string }).operationalDate || '')
+        .trim()
+        .slice(0, 10);
+
+    let existingDaily = report.id
       ? existingListSnapshot.find((d) => d.id === report.id)
       : existingListSnapshot.find(
           (d) =>
-            d.date === report.date &&
-            d.isConsolidatedFullDay &&
-            !d.managerApprovedAt &&
-            d.status !== 'approved'
+            getReportOperationalDate(d) === targetOperationalDate &&
+            d.status !== 'cancelled' &&
+            !d.cancelledAt
         );
+    // Also verify Cloud Firestore by operationalDate before creating a brand-new report
+    if (!existingDaily && !report.id && /^\d{4}-\d{2}-\d{2}$/.test(targetOperationalDate)) {
+      const cloudExisting = await findDailyReportByDateInFirestore(targetOperationalDate);
+      if (cloudExisting.found && cloudExisting.report) {
+        existingDaily = cloudExisting.report;
+      }
+    }
     if (
       isRecordLockedAfterApproval(existingDaily) &&
       !canUnlockApprovedRecord(activeUser)
@@ -9037,7 +9404,7 @@ export default function App() {
           bodyAr:
             nextStatus === 'pending_manager'
               ? `تم تسليم التقرير اليومي الموحد ليوم ${report.date} (${shiftsCount}/3 ورديات — ${report.supervisorName}) مباشرة إلى قائمة اعتماد مدير السلامة.`
-              : `تم إغلاق التقرير اليومي الموحد ليوم ${report.date} (${shiftsCount}/3 ورديات — ${report.supervisorName}) — متاح لمراجعة المشرف ويصل تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً.`,
+              : `تم إغلاق التقرير اليومي الموحد ليوم ${report.date} (${shiftsCount}/3 ورديات — ${report.supervisorName}) — متاح لمراجعة المشرف ويصل تلقائياً لمدير السلامة عند الساعة 07:00 صباحاً.`,
           bodyEn: `Consolidated Daily HSE Report for ${report.date} (${shiftsCount}/3 shifts — ${report.supervisorName}) has been compiled and routed.`,
           read: false,
           createdAt: nowIso,
@@ -9083,7 +9450,7 @@ export default function App() {
 
     pushToast(
       isStillCollectingShifts
-        ? `تم حفظ بيانات الوردية داخل التقرير اليومي الموحد (${serial}) — يُرفع تلقائياً لمدير السلامة عند الساعة 08:00 صباحاً بتوقيت مكة.`
+        ? `تم حفظ بيانات الوردية داخل التقرير اليومي الموحد (${serial}) — يُرفع تلقائياً لمدير السلامة عند الساعة 07:00 صباحاً بتوقيت مكة.`
         : isResubmission
           ? `تم تعديل التقرير اليومي (${serial}) وإعادة توجيهه بنجاح.`
           : nextStatus === 'pending_manager'
@@ -9488,8 +9855,8 @@ export default function App() {
     );
   };
 
-  // Explicit user-triggered compilation of Daily Unified Operations Reports from live records.
-  // Silent/background invocations (e.g. on page mount) strictly NEVER write to Cloud Firestore.
+  // Safe deterministic compilation & catch-up of Daily Unified Operations Reports from live records.
+  // Uses deterministic key `DLY-YYYY-MM-DD` by operationalDate + Firestore existence check to prevent duplicates.
   const ensureDailyReportForDate = useCallback(
     async (
       targetDate: string,
@@ -9498,21 +9865,39 @@ export default function App() {
       if (!activeUser) return null;
       if (previewRole !== null && !options?.forceEvenIfPreview) return null;
 
-      const cleanDate = (targetDate || '').trim();
+      const cleanDate = (targetDate || '').trim().slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
 
-      // 1. Check in-memory daily reports list first
+      const getDailyOpDate = (d: SupervisorDailyReport) =>
+        (d.date || (d as { operationalDate?: string }).operationalDate || '')
+          .trim()
+          .slice(0, 10);
+
+      // 1. Check in-memory daily reports strictly by operationalDate (regardless of old/new doc ID)
       const existingLocal = (stateRef.current.supervisorDailyReports || []).find(
-        (d) => d.date === cleanDate
+        (d) =>
+          getDailyOpDate(d) === cleanDate &&
+          d.status !== 'cancelled' &&
+          !d.cancelledAt
       );
 
-      // Protect Spark quota: silent/background checks are strictly read-only in memory
+      // Silent auto-aggregation guards: wait for Firestore collections to hydrate, respect deleted tombstones,
+      // and only auto-generate completed operational days (after 07:00 AM Makkah cutoff).
       if (options?.silent) {
         if (!isDailyAutoCompileReady) return null;
-        return existingLocal || null;
-      }
-
-      if (isDailyReportDateDeleted(cleanDate)) {
+        if (isDailyReportDateDeleted(cleanDate)) {
+          autoCompileCheckedDatesRef.current.add(cleanDate);
+          return null;
+        }
+        if (!hasPassedMakkahMorningCutoff(cleanDate)) {
+          return existingLocal || null;
+        }
+        if (existingLocal) {
+          autoCompileCheckedDatesRef.current.add(cleanDate);
+        } else if (autoCompileCheckedDatesRef.current.has(cleanDate)) {
+          return null;
+        }
+      } else if (isDailyReportDateDeleted(cleanDate)) {
         autoCompileCheckedDatesRef.current.delete(cleanDate);
         void unmarkDailyReportDateDeletedInFirestore(cleanDate);
       }
@@ -9531,7 +9916,7 @@ export default function App() {
             autoRoutedAt: existingLocal.autoRoutedAt || nowIso,
             updatedAt: nowIso,
           };
-          const next = updateLocalState((prev) => ({
+          updateLocalState((prev) => ({
             ...prev,
             supervisorDailyReports: (prev.supervisorDailyReports || []).map((d) =>
               d.id === routed.id ? routed : d
@@ -9561,9 +9946,17 @@ export default function App() {
         const cloudLookup = await findDailyReportByDateInFirestore(cleanDate);
         if (cloudLookup.found && cloudLookup.report) {
           const remoteReport = cloudLookup.report;
+          autoCompileCheckedDatesRef.current.add(cleanDate);
           updateLocalState((prev) => {
             const list = prev.supervisorDailyReports || [];
-            if (list.some((d) => d.id === remoteReport.id || d.date === cleanDate)) {
+            if (
+              list.some(
+                (d) =>
+                  (d.id === remoteReport.id || getDailyOpDate(d) === cleanDate) &&
+                  d.status !== 'cancelled' &&
+                  !d.cancelledAt
+              )
+            ) {
               return prev;
             }
             return {
@@ -9573,22 +9966,19 @@ export default function App() {
           });
           return remoteReport;
         }
+        // If Cloud Firestore check failed/offline during silent catch-up, abort safely without creating duplicates
+        if (options?.silent && !cloudLookup.checkedCloud) {
+          return null;
+        }
 
-        // 4. Allocate sequential DLY-YYYY-XXXX ID atomically in Firestore
-        const existingIds = (
-          stateRef.current.supervisorDailyReports || []
-        ).flatMap((d) => [d.id, d.reportNumber || '']);
-        const sequentialId = await allocateSequentialReferenceId(
-          'DLY',
-          existingIds,
-          cleanDate.slice(0, 4)
-        );
+        // 4. Deterministic document ID keyed strictly by operationalDate to guarantee zero duplicates
+        const deterministicId = `DLY-${cleanDate}`;
 
         // 5. Auto-compile directly from actual Firestore collections (24h Asia/Riyadh operational cycle)
         const snapshot = stateRef.current;
         const compiledReport = compileDailyUnifiedReportFromRecords({
           targetDate: cleanDate,
-          reportId: sequentialId,
+          reportId: deterministicId,
           shiftAttendances: snapshot.shiftAttendances || [],
           reports: snapshot.reports || [],
           medicalCases: snapshot.medicalCases || [],
@@ -9603,7 +9993,7 @@ export default function App() {
           ...resolveManagementApprovalRecipientTokens(snapshot.users),
         ]);
         const autoNotif: HseNotification = {
-          id: `NTF-AUTO-DLY-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          id: `NTF-AUTO-DLY-${cleanDate}`,
           targetRole: 'manager',
           recipientIds: autoDailyRecipients,
           isGlobalEmergency: false,
@@ -9621,15 +10011,21 @@ export default function App() {
           const prevList = prev.supervisorDailyReports || [];
           if (
             prevList.some(
-              (d) => d.date === cleanDate || d.id === compiledReport.id
+              (d) =>
+                (getDailyOpDate(d) === cleanDate || d.id === compiledReport.id) &&
+                d.status !== 'cancelled' &&
+                !d.cancelledAt
             )
           ) {
             return prev;
           }
+          const hasNotif = prev.notifications.some((n) => n.id === autoNotif.id);
           return {
             ...prev,
             supervisorDailyReports: [compiledReport, ...prevList],
-            notifications: [autoNotif, ...prev.notifications],
+            notifications: hasNotif
+              ? prev.notifications
+              : [autoNotif, ...prev.notifications],
           };
         });
 
@@ -9641,6 +10037,9 @@ export default function App() {
           ).then(({ result }) => result),
           false
         );
+        if (autoWriteRes.ok) {
+          autoCompileCheckedDatesRef.current.add(cleanDate);
+        }
         if (autoWriteRes.ok && !autoWriteRes.queuedOffline) {
           void trackCloudWrite(
             saveNotificationsToFirestore([autoNotif], next, activeUser.id),
@@ -9664,6 +10063,7 @@ export default function App() {
       activeUser,
       previewRole,
       isDailyAutoCompileReady,
+      effectiveDailyInspectionAxes,
       pushToast,
       trackCloudWrite,
       updateLocalState,
@@ -11488,7 +11888,11 @@ export default function App() {
           <Sidebar
             lang={state.lang}
             user={activeUser}
-            activeRoute={effectiveRoute}
+            activeRoute={
+              isSystemAdmin(activeUser) && effectiveRoute === 'admin_minutes'
+                ? 'employee_performance'
+                : effectiveRoute
+            }
             routes={routes}
             mobileOpen={mobileMenuOpen}
             useDrawerMode={useDrawerMode}
@@ -11755,6 +12159,7 @@ export default function App() {
                   shiftAttendances={state.shiftAttendances || []}
                   adminMinutes={visibleAdminMinutesForUser}
                   performanceAlerts={visiblePerformanceAlertsForUser}
+                  openActiveWorks={openActiveWorks}
                   onNavigate={(route) => setActiveRoute(route)}
                   onOpenFilteredTasks={(filter) => {
                     setPendingTasksFilter(filter);
@@ -11858,8 +12263,46 @@ export default function App() {
                   departmentOptions={
                     dropdownOptionsConfig.responsibleDepartments
                   }
+                  prefilledTask={pendingRiskAssessmentTask}
+                  onClearPrefilledTask={() => setPendingRiskAssessmentTask(null)}
+                  initialOpenAssessmentId={pendingOpenRiskAssessmentId}
+                  onClearInitialOpenAssessmentId={() =>
+                    setPendingOpenRiskAssessmentId(null)
+                  }
+                  onAssessmentSaved={async (savedRecord: RiskAssessmentRecord) => {
+                    if (!savedRecord.linkedTaskId) return;
+                    const linkedTask = stateRef.current.tasks.find(
+                      (tk) => tk.id === savedRecord.linkedTaskId
+                    );
+                    if (
+                      !linkedTask ||
+                      linkedTask.status === 'approved' ||
+                      linkedTask.status === 'cancelled' ||
+                      isRecordLockedAfterApproval(linkedTask)
+                    ) {
+                      return;
+                    }
+                    const autoNote = `تم تنفيذ وحفظ تقييم المخاطر (${savedRecord.id}) بنجاح — النشاط: ${savedRecord.activityDescription}.`;
+                    await handleCompleteTask(
+                      linkedTask.id,
+                      autoNote,
+                      [],
+                      undefined,
+                      { linkedAssessmentId: savedRecord.id }
+                    );
+                  }}
                   onDispatchTask={handleCreateTask}
                   onToast={(msg, variant) => pushToast(msg, variant)}
+                />
+              )}
+
+              {effectiveRoute === 'active_works' && (
+                <ActiveWorksView
+                  lang={state.lang}
+                  currentUser={activeUser}
+                  initialOpenWorks={openActiveWorks}
+                  onSyncOpenWorks={setOpenActiveWorks}
+                  onToast={pushToast}
                 />
               )}
 
@@ -11927,7 +12370,27 @@ export default function App() {
                   onCompleteTask={handleCompleteTask}
                   onApproveTask={handleConfirmTask}
                   onReturnTask={handleReturnTask}
+                  onOpenRiskAssessmentForTask={(task) => {
+                    if (
+                      activeUser &&
+                      !task.startedByIds?.includes(activeUser.id) &&
+                      task.status === 'open'
+                    ) {
+                      void handleStartTask(task.id);
+                    }
+                    setPendingRiskAssessmentTask(task);
+                    navigateRoute('risk_assessment');
+                  }}
+                  onOpenLinkedRiskAssessment={(assessmentId) => {
+                    setPendingOpenRiskAssessmentId(assessmentId);
+                    navigateRoute('risk_assessment');
+                  }}
                   onQuickVacantRoomCheck={handleQuickVacantRoomCheck}
+                  onResetRoomCheck={
+                    isSystemAdmin(activeUser) || hasSupervisorRole(activeUser)
+                      ? handleResetFloorRoomMapCheck
+                      : undefined
+                  }
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
                   onToast={(msg, variant) => pushToast(msg, variant)}
                   canManageRecords={canManageAllRecords}
@@ -11987,19 +12450,128 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'admin_minutes' && (
-                <AdminMinutesView
-                  lang={state.lang}
-                  currentUser={activeUser}
-                  users={isIsolatedEmployee ? [activeUser] : state.users}
-                  adminMinutes={visibleAdminMinutesForUser}
-                  onCreateMinute={handleCreateAdminMinute}
-                  onEmployeeAcknowledge={handleEmployeeAcknowledgeAdminMinute}
-                  onSupervisorApprove={handleSupervisorApproveAdminMinute}
-                  onManagerApprove={handleManagerApproveAdminMinute}
-                  onRequestVoidMinute={handleRequestVoidAdminMinute}
-                />
-              )}
+              {(effectiveRoute === 'employee_performance' ||
+                effectiveRoute === 'admin_minutes') && (() => {
+                const canAccessPerformanceTab = canAccessRouteForUser(
+                  'employee_performance',
+                  activeUser
+                );
+                const pendingManagerMinutesCount = (
+                  state.adminMinutes || []
+                ).filter(
+                  (m) =>
+                    m.status !== 'cancelled' &&
+                    m.approvalStage === 'pending_manager'
+                ).length;
+                const showingPerformanceTab =
+                  canAccessPerformanceTab &&
+                  effectiveRoute === 'employee_performance';
+
+                return (
+                  <div className="space-y-4">
+                    {canAccessPerformanceTab && (
+                      <div className="bg-white rounded-2xl border border-[#D8DFD8] p-1.5 shadow-xs flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => navigateRoute('employee_performance')}
+                          className={`flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
+                            showingPerformanceTab
+                              ? 'bg-[#3B443B] text-[#4ADE80] shadow-xs'
+                              : 'bg-transparent text-[#3B443B] hover:bg-[#F4F6F4]'
+                          }`}
+                        >
+                          <Award className="w-4 h-4 shrink-0" />
+                          <span>
+                            {state.lang === 'ar'
+                              ? 'تقييم الأداء والتنبيهات'
+                              : 'Performance & Alerts'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigateRoute('admin_minutes')}
+                          className={`flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
+                            !showingPerformanceTab
+                              ? 'bg-[#3B443B] text-[#4ADE80] shadow-xs'
+                              : 'bg-transparent text-[#3B443B] hover:bg-[#F4F6F4]'
+                          }`}
+                        >
+                          <FileWarning className="w-4 h-4 shrink-0" />
+                          <span>
+                            {state.lang === 'ar'
+                              ? 'المحاضر الإدارية'
+                              : 'Admin Minutes'}
+                          </span>
+                          {pendingManagerMinutesCount > 0 && (
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono-tabular font-black ${
+                                !showingPerformanceTab
+                                  ? 'bg-[#4ADE80] text-[#1B241D]'
+                                  : 'bg-[#FEE2E2] text-[#991B1B]'
+                              }`}
+                            >
+                              {pendingManagerMinutesCount}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {showingPerformanceTab ? (
+                      <EmployeePerformanceView
+                        lang={state.lang}
+                        currentUser={activeUser}
+                        users={operationalUsers}
+                        reports={state.reports}
+                        tasks={state.tasks}
+                        shiftAttendances={state.shiftAttendances || []}
+                        shiftHandovers={state.shiftHandovers || []}
+                        supervisorDailyReports={
+                          state.supervisorDailyReports || []
+                        }
+                        performanceAlerts={state.performanceAlerts || []}
+                        adminMinutes={state.adminMinutes || []}
+                        onOpenIssueAlertModal={(opts) =>
+                          setPerformanceAlertModalState({
+                            open: true,
+                            targetUserId: opts?.targetUserId,
+                            evaluationMonth: opts?.evaluationMonth,
+                            autoCandidate: opts?.autoCandidate || null,
+                          })
+                        }
+                        onAcknowledgeAlert={handleAcknowledgePerformanceAlert}
+                        onDeleteAlert={handleDeletePerformanceAlert}
+                        onPrintEvaluation={handlePrintEmployeeEvaluation}
+                        onDraftAdminMinute={(targetUser) => {
+                          setAdminMinutePreselect({
+                            employeeId: targetUser.id,
+                            nonce: Date.now(),
+                          });
+                          navigateRoute('admin_minutes');
+                        }}
+                      />
+                    ) : (
+                      <AdminMinutesView
+                        lang={state.lang}
+                        currentUser={activeUser}
+                        users={isIsolatedEmployee ? [activeUser] : state.users}
+                        adminMinutes={visibleAdminMinutesForUser}
+                        onCreateMinute={handleCreateAdminMinute}
+                        onEmployeeAcknowledge={
+                          handleEmployeeAcknowledgeAdminMinute
+                        }
+                        onSupervisorApprove={handleSupervisorApproveAdminMinute}
+                        onManagerApprove={handleManagerApproveAdminMinute}
+                        onRequestVoidMinute={handleRequestVoidAdminMinute}
+                        preselectedEmployeeId={
+                          adminMinutePreselect?.employeeId ?? null
+                        }
+                        preselectNonce={adminMinutePreselect?.nonce ?? 0}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
 
               {effectiveRoute === 'shift_attendance' &&
                 canAccessRouteForUser('shift_attendance', activeUser) && (
@@ -12025,33 +12597,6 @@ export default function App() {
                 />
               )}
 
-              {effectiveRoute === 'employee_performance' &&
-                canAccessRouteForUser('employee_performance', activeUser) && (
-                <EmployeePerformanceView
-                  lang={state.lang}
-                  currentUser={activeUser}
-                  users={operationalUsers}
-                  reports={state.reports}
-                  tasks={state.tasks}
-                  shiftAttendances={state.shiftAttendances || []}
-                  shiftHandovers={state.shiftHandovers || []}
-                  supervisorDailyReports={state.supervisorDailyReports || []}
-                  performanceAlerts={state.performanceAlerts || []}
-                  adminMinutes={state.adminMinutes || []}
-                  onOpenIssueAlertModal={(opts) =>
-                    setPerformanceAlertModalState({
-                      open: true,
-                      targetUserId: opts?.targetUserId,
-                      evaluationMonth: opts?.evaluationMonth,
-                      autoCandidate: opts?.autoCandidate || null,
-                    })
-                  }
-                  onAcknowledgeAlert={handleAcknowledgePerformanceAlert}
-                  onDeleteAlert={handleDeletePerformanceAlert}
-                  onPrintEvaluation={handlePrintEmployeeEvaluation}
-                />
-              )}
-
               {effectiveRoute === 'shift_handover' && (
                 <ShiftHandoverView
                   lang={state.lang}
@@ -12062,6 +12607,8 @@ export default function App() {
                   medicalCases={state.medicalCases || []}
                   reports={state.reports}
                   tasks={state.tasks}
+                  openActiveWorks={openActiveWorks}
+                  onOpenActiveWorks={() => navigateRoute('active_works')}
                   onCreateHandover={handleCreateShiftHandover}
                   onConfirmHandover={handleConfirmShiftHandover}
                   onPrintHandover={handlePrintShiftHandover}
@@ -12090,6 +12637,7 @@ export default function App() {
                       ? () => setDailyAxesModalOpen(true)
                       : undefined
                   }
+                  isDailyAutoCompileReady={isDailyAutoCompileReady}
                   onEnsureDailyReportForDate={ensureDailyReportForDate}
                   onSubmitReport={handleSubmitSupervisorDailyReport}
                   onSupervisorConfirmDailyReport={handleSupervisorConfirmDailyReport}

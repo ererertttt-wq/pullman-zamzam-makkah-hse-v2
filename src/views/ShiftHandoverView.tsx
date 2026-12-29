@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   FileCheck2,
+  HardHat,
   Lock,
   MessageCircle,
   Plus,
@@ -40,6 +41,7 @@ import { SuperAdminRecordActions } from '../components/SuperAdminRecordActions';
 import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
 import { getLocalizedUserName, getShiftLabel } from '../i18n';
 import type {
+  ActiveWorkRecord,
   EquipmentCustodyStatus,
   FloorRoomMapDoc,
   HseReport,
@@ -51,6 +53,11 @@ import type {
   ShiftType,
   UserAccount,
 } from '../types';
+import {
+  ACTIVE_WORK_STATUS_META,
+  formatActiveWorkLocation,
+  toActiveWorkHandoverSnapshot,
+} from '../utils/activeWorksConfig';
 import { loadAllRoomMapChecksFromFirestore } from '../services/firestoreSync';
 import {
   buildShiftTeamKey,
@@ -96,6 +103,8 @@ interface ShiftHandoverViewProps {
   medicalCases: MedicalCase[];
   reports: HseReport[];
   tasks?: HseTask[];
+  openActiveWorks?: ActiveWorkRecord[];
+  onOpenActiveWorks?: () => void;
   onCreateHandover: (record: ShiftHandoverRecord) => void;
   onConfirmHandover: (handoverId: string, receiverSignature?: string) => void;
   onPrintHandover?: (record: ShiftHandoverRecord) => void;
@@ -241,6 +250,8 @@ export function ShiftHandoverView({
   medicalCases,
   reports,
   tasks = [],
+  openActiveWorks = [],
+  onOpenActiveWorks,
   onCreateHandover,
   onConfirmHandover,
   onPrintHandover,
@@ -319,10 +330,21 @@ export function ShiftHandoverView({
     Record<string, FloorRoomMapDoc>
   >({});
 
-  // Lazy-load evacuation map checks only when Shift Handover view opens (uses 60s TTL cache — zero startup reads)
+  const refreshRoomMapChecks = useCallback(async (forceRefresh = true) => {
+    try {
+      const res = await loadAllRoomMapChecksFromFirestore({ forceRefresh });
+      if (res?.docs) {
+        setRoomMapChecks(res.docs);
+      }
+    } catch {
+      // Fallback silently to cached/empty map checks
+    }
+  }, []);
+
+  // Load fresh evacuation map checks when Shift Handover view or create form opens
   useEffect(() => {
     let active = true;
-    loadAllRoomMapChecksFromFirestore()
+    loadAllRoomMapChecksFromFirestore({ forceRefresh: true })
       .then((res) => {
         if (active && res?.docs) {
           setRoomMapChecks(res.docs);
@@ -334,7 +356,7 @@ export function ShiftHandoverView({
     return () => {
       active = false;
     };
-  }, []);
+  }, [showCreateForm]);
 
   // Auto-computed Shift Handover Statistics strictly by (operationalDate, shiftType) shift window:
   // Attendance + Medical Cases + Field Rounds/Reports + Tasks + Evacuation Map Checks + Hotel-Wide Ongoing Work
@@ -364,7 +386,7 @@ export function ShiftHandoverView({
 
   const lastAutoSummaryRef = useRef<string>('');
   const lastAutoFollowUpNotesRef = useRef<string>('');
-  const autoStatsSignature = `${date}|${shift}|${autoStats.presentStaffCount}|${autoStats.autoPresentStaffCount}|${autoStats.manualPresentStaffCount}|${autoStats.medicalCasesCount}|${autoStats.medicalCasesSummaryText}|${autoStats.completedInspectionsCount}|${autoStats.completedReportsCount}|${autoStats.completedTasksCount}|${autoStats.completedMapChecksCount}|${autoStats.netShiftTasksCount}|${autoStats.shiftComplianceRate}|${autoStats.ongoingWorkCount}|${autoStats.followUpNotesText}`;
+  const autoStatsSignature = `${date}|${shift}|${autoStats.presentStaffCount}|${autoStats.autoPresentStaffCount}|${autoStats.manualPresentStaffCount}|${autoStats.medicalCasesCount}|${autoStats.medicalCasesSummaryText}|${autoStats.completedInspectionsCount}|${autoStats.approvedInspectionsCount}|${autoStats.pendingInspectionsCount}|${autoStats.completedReportsCount}|${autoStats.approvedReportsCount}|${autoStats.pendingReportsCount}|${autoStats.completedTasksCount}|${autoStats.approvedTasksCount}|${autoStats.pendingTasksCount}|${autoStats.completedMapChecksCount}|${autoStats.approvedMapChecksCount}|${autoStats.pendingMapChecksCount}|${autoStats.completedMapRoomsCount}|${autoStats.approvedTotalCount}|${autoStats.pendingApprovalTotalCount}|${autoStats.netShiftTasksCount}|${autoStats.shiftComplianceRate}|${autoStats.ongoingWorkCount}|${autoStats.followUpNotesText}`;
 
   const applyAutoStatsToForm = useCallback(
     (forceReplaceHandledEvents = false) => {
@@ -603,8 +625,15 @@ export function ShiftHandoverView({
       completedTasksCount: autoStats.completedTasksCount,
       completedMapChecksCount: autoStats.completedMapChecksCount,
       netShiftTasksCount: autoStats.netShiftTasksCount,
+      approvedShiftTasksCount: autoStats.approvedTotalCount,
+      pendingApprovalShiftTasksCount: autoStats.pendingApprovalTotalCount,
+      pendingApprovalSummary: autoStats.pendingApprovalSummaryText || undefined,
       shiftComplianceRate: autoStats.shiftComplianceRate,
       hotelOngoingWorkSummary: autoStats.ongoingWorkSummaryText || undefined,
+      openActiveWorks:
+        openActiveWorks.length > 0
+          ? openActiveWorks.map(toActiveWorkHandoverSnapshot)
+          : undefined,
       senderSignedAt: nowIso,
       status: 'pending_receiver',
       createdAt: nowIso,
@@ -619,6 +648,32 @@ export function ShiftHandoverView({
 
   return (
     <div className="space-y-6">
+      {/* Shift Alert Banner for Open Active Works */}
+      {openActiveWorks.length > 0 && (
+        <div
+          role="status"
+          className="rounded-2xl bg-[#EEFBF2] border border-[#86EFAC] px-4 py-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 shadow-xs"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#15803D] text-white flex items-center justify-center shrink-0">
+              <HardHat className="w-5 h-5" />
+            </div>
+            <p className="text-xs sm:text-sm font-extrabold text-[#1B241D] leading-snug">
+              تنبيه للوردية القادمة: يوجد ({openActiveWorks.length}) عمل قائم تحت المتابعة
+            </p>
+          </div>
+          {onOpenActiveWorks && (
+            <button
+              type="button"
+              onClick={onOpenActiveWorks}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#47524A] hover:bg-[#364038] text-white text-xs font-extrabold transition cursor-pointer shrink-0"
+            >
+              <span>فتح الأعمال الجارية</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Header Banner — Pullman Olive-Charcoal (#3B443B) + Electric Mint (#4ADE80) */}
       <div className="navy-surface rounded-2xl p-6 text-white shadow-sm border-b-4 border-[#4ADE80]">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
@@ -996,6 +1051,7 @@ export function ShiftHandoverView({
                 <button
                   type="button"
                   onClick={() => {
+                    void refreshRoomMapChecks(true);
                     applyAutoStatsToForm(true);
                     onToast?.(
                       isAr
@@ -1056,6 +1112,11 @@ export function ShiftHandoverView({
                       ? `جولات ${autoStats.completedInspectionsCount} · بلاغات ${autoStats.completedReportsCount} · مهام ${autoStats.completedTasksCount} · خرائط ${autoStats.completedMapChecksCount}`
                       : `Rnds ${autoStats.completedInspectionsCount} · Rpts ${autoStats.completedReportsCount} · Tsk ${autoStats.completedTasksCount} · Maps ${autoStats.completedMapChecksCount}`}
                   </p>
+                  <p className="text-[10px] font-extrabold text-[#2D6A42] font-mono-tabular mt-0.5">
+                    {isAr
+                      ? `معتمد ${autoStats.approvedTotalCount} · بانتظار الاعتماد ${autoStats.pendingApprovalTotalCount}`
+                      : `Approved ${autoStats.approvedTotalCount} · Pending ${autoStats.pendingApprovalTotalCount}`}
+                  </p>
                 </div>
 
                 <div className="p-2.5 rounded-lg bg-white border border-[#4ADE80]/80">
@@ -1068,6 +1129,33 @@ export function ShiftHandoverView({
                   </p>
                 </div>
               </div>
+
+              {!autoStats.isFutureShift && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <div className="px-3 py-2 rounded-lg bg-white border border-[#D5DDD6] flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-extrabold text-[#2D6A42]">
+                      {isAr
+                        ? `المعتمدة (${autoStats.approvedTotalCount}):`
+                        : `Approved (${autoStats.approvedTotalCount}):`}
+                    </span>
+                    <span className="font-bold text-[#1B241D]">
+                      {autoStats.approvedSummaryText ||
+                        (isAr ? 'لا يوجد' : 'None')}
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-white border border-[#D5DDD6] flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="font-extrabold text-[#3B443B]">
+                      {isAr
+                        ? `بانتظار اعتماد المشرف (${autoStats.pendingApprovalTotalCount}):`
+                        : `Pending Supervisor Approval (${autoStats.pendingApprovalTotalCount}):`}
+                    </span>
+                    <span className="font-bold text-[#1B241D]">
+                      {autoStats.pendingApprovalSummaryText ||
+                        (isAr ? 'لا يوجد' : 'None')}
+                    </span>
+                  </div>
+                </div>
+              )}
 
               {!autoStats.isFutureShift && autoStats.ongoingWorkCount > 0 && (
                 <div className="p-3 rounded-lg bg-white border border-[#3B443B]/25 space-y-1.5">
@@ -1093,6 +1181,78 @@ export function ShiftHandoverView({
                       </li>
                     )}
                   </ul>
+                </div>
+              )}
+
+              {openActiveWorks.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-white border border-[#86EFAC] space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-extrabold text-[#1B241D]">
+                      <HardHat className="w-4 h-4 text-[#15803D] shrink-0" />
+                      <span>
+                        الأعمال القائمة المسلَّمة للوردية القادمة ({openActiveWorks.length})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-extrabold text-[#15803D] bg-[#EEFBF2] border border-[#BBF7D0] px-2 py-0.5 rounded-md">
+                        مُدرج تلقائياً في تقرير التسليم والبطاقة
+                      </span>
+                      {onOpenActiveWorks && (
+                        <button
+                          type="button"
+                          onClick={onOpenActiveWorks}
+                          className="text-[11px] font-extrabold text-[#47524A] hover:text-[#15803D] underline cursor-pointer"
+                        >
+                          تحديث القائمة
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    {openActiveWorks.map((work) => {
+                      const stMeta = ACTIVE_WORK_STATUS_META[work.status];
+                      const lastEntry =
+                        work.timeline && work.timeline.length > 0
+                          ? work.timeline[work.timeline.length - 1]
+                          : undefined;
+                      return (
+                        <div
+                          key={work.id}
+                          className="p-2.5 rounded-lg bg-[#F4F6F4] border border-[#E2E8E3] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${stMeta.badgeClass}`}
+                            >
+                              {stMeta.labelAr}
+                            </span>
+                            <span className="font-extrabold text-[#242B25]">
+                              {formatActiveWorkLocation(work.floor, work.zone)}
+                            </span>
+                            <span className="text-[#47524A] font-bold">
+                              — {work.workType} ({work.workDetail})
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-bold text-[#525E54] flex items-center gap-1.5">
+                            <span>
+                              آخر تحديث:{' '}
+                              {lastEntry?.byName ||
+                                work.lastUpdatedByName ||
+                                work.createdByName}
+                            </span>
+                            <span dir="ltr" className="font-mono-tabular">
+                              (
+                              {formatMakkahTimestamp(
+                                lastEntry?.at || work.updatedAt || work.createdAt,
+                                true
+                              )}
+                              )
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 

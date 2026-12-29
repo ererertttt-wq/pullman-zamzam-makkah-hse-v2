@@ -10,8 +10,10 @@ import {
   type PerformanceAlertMetricsSnapshot,
   type PerformanceAlertSeverity,
   type PerformanceAlertSource,
+  type ShiftAttendanceEntry,
   type ShiftAttendanceRecord,
   type ShiftHandoverRecord,
+  type ShiftType,
   type SupervisorDailyReport,
   type UserAccount,
 } from '../types';
@@ -25,6 +27,7 @@ import {
   matchesAttendanceEntryUser,
 } from './attendanceHelpers';
 import { isConfirmedOnDutyEntry } from './autoTaskDistributor';
+import { SHIFT_SCHEDULE_BY_TYPE } from './makkahTime';
 import {
   isQaTestAccount,
   isSafetyManagerAccount,
@@ -135,6 +138,7 @@ export interface EmployeeMonthlyEvaluation {
   presentDays: number;
   offLeaveDays: number;
   unexcusedAbsences: number;
+  lateArrivalsCount: number;
   // Supervisor Oversight Metrics (Strictly Operational — Excludes Attendance & Shift Handover)
   dailyReportsSubmitted: number;
   shiftHandoversCompleted: number;
@@ -173,11 +177,116 @@ export function getDefaultEvaluationMonth(): string {
   return getCurrentMonthKey();
 }
 
+const LATE_GRACE_MINUTES = 15;
+
+function normalizeDigitsToAscii(raw: string): string {
+  return raw
+    .replace(/[٠١٢٣٤٥٦٧٨٩]/g, (ch) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(ch)))
+    .replace(/[۰۱۲۳۴۵۶۷۸۹]/g, (ch) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(ch)));
+}
+
+function parseClockTimeToMinutes(raw?: string | null): number | null {
+  if (!raw) return null;
+  const clean = normalizeDigitsToAscii(String(raw)).trim();
+  const match = clean.match(/(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isFinite(hours) || !Number.isFinite(minutes) || minutes < 0 || minutes > 59) {
+    return null;
+  }
+  const hasPm = /(?:\bpm\b|مساء|م\b|م$)/i.test(clean);
+  const hasAm = /(?:\bam\b|صباح|ص\b|ص$)/i.test(clean);
+  if (hasPm && hours >= 1 && hours < 12) {
+    hours += 12;
+  } else if (hasAm && hours === 12) {
+    hours = 0;
+  }
+  if (hours < 0 || hours > 23) return null;
+  return hours * 60 + minutes;
+}
+
+function getMakkahMinutesFromIso(iso?: string | null): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (Number.isNaN(parsed)) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Riyadh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(parsed));
+    const h = Number(parts.find((p) => p.type === 'hour')?.value ?? NaN);
+    const m = Number(parts.find((p) => p.type === 'minute')?.value ?? NaN);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return (h % 24) * 60 + m;
+  } catch {
+    return null;
+  }
+}
+
+function isExplicitlyExcusedAbsence(entry: ShiftAttendanceEntry): boolean {
+  const combined = `${entry.reason || ''} ${entry.notes || ''}`.trim().toLowerCase();
+  if (!combined) return false;
+  if (/بدون\s*عذر|unexcused/i.test(combined)) return false;
+  return /بعذر|excused|مهمة\s*خارجية|تكليف|external\s*duty|إجازة|مرضية|sick|official_leave|day_off|\boff\b|راحة/i.test(
+    combined
+  );
+}
+
+function isRawLateStatus(entry: ShiftAttendanceEntry): boolean {
+  const raw = String(entry.status || '').trim().toLowerCase();
+  return raw === 'late' || raw === 'متأخر';
+}
+
+function isLateAttendanceEntry(
+  entry: ShiftAttendanceEntry,
+  shiftType: ShiftType
+): boolean {
+  // Strictly exclude approved leave, sick leave, weekly OFF, and absent records
+  if (isOffOrLeaveEntry(entry)) return false;
+  if (isRawLateStatus(entry)) return true;
+  if (isAbsentEntry(entry)) return false;
+
+  const noteText = `${entry.reason || ''} ${entry.notes || ''}`.trim();
+  if (
+    noteText &&
+    /تأخر|متأخر|تأخير|\blate\b/i.test(noteText) &&
+    !/بدون\s*تأخر|لا\s*يوجد\s*تأخر|no\s*late/i.test(noteText)
+  ) {
+    return true;
+  }
+
+  // Only compare timestamp against shift start for self-verified auto check-in entries
+  // so manual supervisor roll-call filing times never create false lateness counts.
+  if (!isAutoPresentEntry(entry)) return false;
+
+  const scheduleFrom =
+    entry.shiftFrom || SHIFT_SCHEDULE_BY_TYPE[shiftType]?.from || '08:00';
+  const shiftStartMinutes = parseClockTimeToMinutes(scheduleFrom);
+  if (shiftStartMinutes === null) return false;
+
+  const checkInMinutes =
+    parseClockTimeToMinutes(entry.checkInTimeLabel) ??
+    getMakkahMinutesFromIso(entry.checkInAt);
+  if (checkInMinutes === null) return false;
+
+  let deltaMinutes = checkInMinutes - shiftStartMinutes;
+  if (deltaMinutes < -360) deltaMinutes += 1440;
+  if (deltaMinutes > 720) deltaMinutes -= 1440;
+
+  return deltaMinutes > LATE_GRACE_MINUTES && deltaMinutes <= 480;
+}
+
 export function getEvaluableStaffUsers(users: UserAccount[]): UserAccount[] {
   return users.filter(
     (u) =>
       !isSupportAccount(u) &&
       !isQaTestAccount(u) &&
+      String(u.loginId || '').trim() !== '9999' &&
+      String(u.id || '').trim().toLowerCase() !== 'core-qa-9999' &&
+      String(u.username || '').trim().toLowerCase() !== 'qa.tester' &&
       !isSafetyManagerAccount(u) &&
       u.role !== 'manager'
   );
@@ -246,6 +355,7 @@ export function evaluateEmployeeMonthlyPerformance(params: {
   let manualPresentDays = 0;
   let offLeaveDays = 0;
   let unexcusedAbsences = 0;
+  let lateArrivalsCount = 0;
   const shiftPairs = new Map<
     string,
     { date: string; shift: ShiftAttendanceRecord['shift'] }
@@ -271,17 +381,35 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     );
     if (!matchedEntry) continue;
 
+    // Strictly exclude approved leave (`official_leave`), sick leave (`sick_leave`), and weekly rest (`day_off`)
+    if (isOffOrLeaveEntry(matchedEntry)) {
+      offLeaveDays += 1;
+      continue;
+    }
+
+    if (isRawLateStatus(matchedEntry)) {
+      manualPresentDays += 1;
+      lateArrivalsCount += 1;
+      continue;
+    }
+
     if (isAutoPresentEntry(matchedEntry)) {
       autoPresentDays += 1;
+      if (isLateAttendanceEntry(matchedEntry, shiftType)) {
+        lateArrivalsCount += 1;
+      }
     } else if (
       isManualPresentEntry(matchedEntry) ||
       isConfirmedOnDutyEntry(matchedEntry)
     ) {
       manualPresentDays += 1;
-    } else if (isOffOrLeaveEntry(matchedEntry)) {
-      offLeaveDays += 1;
+      if (isLateAttendanceEntry(matchedEntry, shiftType)) {
+        lateArrivalsCount += 1;
+      }
     } else if (isAbsentEntry(matchedEntry)) {
-      unexcusedAbsences += 1;
+      if (!isExplicitlyExcusedAbsence(matchedEntry)) {
+        unexcusedAbsences += 1;
+      }
     }
   }
   const presentDays = autoPresentDays + manualPresentDays;
@@ -555,6 +683,17 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     }
   }
 
+  // Trigger automated non-compliance alert whenever unexcused absence(s) occur in the month
+  // (strictly excludes official leave, sick leave, and weekly OFF days)
+  if (unexcusedAbsences > 0) {
+    nonComplianceReasonsAr.unshift(
+      `تسجيل (${unexcusedAbsences}) حالة غياب عن الوردية بدون عذر خلال شهر ${monthKey}`
+    );
+    nonComplianceReasonsEn.unshift(
+      `Recorded ${unexcusedAbsences} unexcused shift absence(s) during ${monthKey}`
+    );
+  }
+
   const finalComplianceScore = hasAttendanceData
     ? Math.max(
         0,
@@ -565,7 +704,9 @@ export function evaluateEmployeeMonthlyPerformance(params: {
       )
     : 0;
 
-  const isNonCompliant = hasAttendanceData && nonComplianceReasonsAr.length > 0;
+  const isNonCompliant =
+    (hasAttendanceData || unexcusedAbsences > 0) &&
+    nonComplianceReasonsAr.length > 0;
   const alreadyIssuedInMonth = alertsInMonth.some(
     (al) => al.source === 'system_auto'
   );
@@ -576,11 +717,24 @@ export function evaluateEmployeeMonthlyPerformance(params: {
         roleTrack,
         evaluationMonth: monthKey,
         category:
-          roleTrack === 'supervisor' ? 'reporting_handover' : 'task_followup',
+          unexcusedAbsences > 0
+            ? 'attendance_punctuality'
+            : roleTrack === 'supervisor'
+              ? 'reporting_handover'
+              : 'task_followup',
         severity:
-          finalComplianceScore < 65 ? 'formal_warning' : 'first_notice',
-        titleAr: 'تنبيه عدم امتثال للأداء الشهري',
-        titleEn: 'Automated Monthly Non-Compliance Alert',
+          unexcusedAbsences >= 2 ||
+          (hasAttendanceData && finalComplianceScore < 65)
+            ? 'formal_warning'
+            : 'first_notice',
+        titleAr:
+          unexcusedAbsences > 0 && !hasAttendanceData
+            ? 'تنبيه غياب عن الوردية بدون عذر'
+            : 'تنبيه عدم امتثال للأداء الشهري',
+        titleEn:
+          unexcusedAbsences > 0 && !hasAttendanceData
+            ? 'Unexcused Shift Absence Alert'
+            : 'Automated Monthly Non-Compliance Alert',
         descriptionAr: `رصد نظام تقييم الأداء الشهري (${monthKey}) عدم امتثال للمعايير المعتمدة في إدارة السلامة:\n• ${nonComplianceReasonsAr.join('\n• ')}\nيرجى الاطلاع والالتزام برفع مؤشر الامتثال فوراً.`,
         descriptionEn: `Monthly HSE Compliance Check (${monthKey}) flagged performance non-compliance:\n• ${nonComplianceReasonsEn.join('\n• ')}\nPlease acknowledge and take immediate corrective action.`,
         reasonsAr: nonComplianceReasonsAr,
@@ -589,6 +743,8 @@ export function evaluateEmployeeMonthlyPerformance(params: {
           roleTrack,
           complianceScore: finalComplianceScore,
           taskCompletionRate: roleTrack === 'officer' ? taskCompletionRate : undefined,
+          unexcusedAbsences,
+          lateArrivalsCount,
           supervisoryComplianceRate:
             roleTrack === 'supervisor' ? supervisoryComplianceRate : undefined,
           overdueReportsCount:
@@ -614,6 +770,7 @@ export function evaluateEmployeeMonthlyPerformance(params: {
     presentDays,
     offLeaveDays,
     unexcusedAbsences,
+    lateArrivalsCount,
     dailyReportsSubmitted,
     shiftHandoversCompleted,
     shiftAttendanceRollCalls,

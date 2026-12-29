@@ -541,7 +541,7 @@ export function ReportsArchiveView({
                       <th className="px-3.5 py-3 text-start font-extrabold">
                         البلاغ والموقع
                       </th>
-                      <th className="px-3.5 py-3 text-start font-extrabold">
+                      <th className="px-3.5 py-3 text-start font-extrabold min-w-[140px]">
                         المسار والجهة المسؤولة
                       </th>
                       <th className="px-3.5 py-3 text-start font-extrabold">
@@ -550,7 +550,7 @@ export function ReportsArchiveView({
                       <th className="px-3.5 py-3 text-start font-extrabold whitespace-nowrap">
                         حالة السجل
                       </th>
-                      <th className="px-3.5 py-3 text-center font-extrabold whitespace-nowrap">
+                      <th className="px-3.5 py-3 text-center font-extrabold whitespace-nowrap min-w-[150px]">
                         الإجراءات
                       </th>
                     </tr>
@@ -625,7 +625,7 @@ export function ReportsArchiveView({
                             )}
                           </td>
 
-                          <td className="px-3.5 py-3 align-top">
+                          <td className="px-3.5 py-3 align-top min-w-[140px]">
                             <p className="font-extrabold text-[#3B443B]">
                               {trackLabel}
                             </p>
@@ -674,7 +674,7 @@ export function ReportsArchiveView({
                             className="px-3.5 py-3 align-top"
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <div className="flex flex-wrap items-center justify-center gap-1">
+                            <div className="flex flex-wrap items-center justify-center gap-1.5 min-w-[150px] max-w-[190px] mx-auto">
                               {canCloseMaintenance &&
                                 onCloseMaintenanceReport && (
                                   <button

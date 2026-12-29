@@ -210,19 +210,19 @@ const SHIFT_DEFINITIONS: Array<{
     shift: 'morning',
     labelAr: 'شفت صباحي',
     labelEn: 'Morning Shift',
-    hoursLtr: '08:00 - 17:00',
+    hoursLtr: '07:00 - 15:00',
   },
   {
     shift: 'evening',
     labelAr: 'شفت مسائي',
     labelEn: 'Evening Shift',
-    hoursLtr: '15:00 - 00:00',
+    hoursLtr: '15:00 - 23:00',
   },
   {
     shift: 'night',
     labelAr: 'شفت ليلي',
     labelEn: 'Night Shift',
-    hoursLtr: '23:00 - 08:00',
+    hoursLtr: '23:00 - 07:00',
   },
 ];
 
