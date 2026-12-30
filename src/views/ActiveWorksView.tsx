@@ -117,7 +117,15 @@ export function ActiveWorksView({
   const [selectedWorkType, setSelectedWorkType] = useState<string>('');
   const [selectedWorkDetail, setSelectedWorkDetail] = useState<string>('');
   const [showAllTowerFloors, setShowAllTowerFloors] = useState<boolean>(false);
+  const [duplicateMatch, setDuplicateMatch] = useState<ActiveWorkRecord | null>(
+    null
+  );
+  const [highlightedWorkId, setHighlightedWorkId] = useState<string | null>(
+    null
+  );
   const formSectionRef = useRef<HTMLElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLElement | null>>({});
+  const highlightTimerRef = useRef<number | null>(null);
 
   // Per-card active status-reason picker (tapping status reveals preset reason chips)
   const [pendingStatusPicker, setPendingStatusPicker] = useState<{
@@ -223,6 +231,19 @@ export function ActiveWorksView({
     };
   }, [syncOpenUpwards]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Clear any stale duplicate warning whenever form selections change
+  useEffect(() => {
+    setDuplicateMatch(null);
+  }, [selectedFloor, selectedZone, selectedWorkType, selectedWorkDetail]);
+
   const counts = useMemo(() => {
     let inProgress = 0;
     let paused = 0;
@@ -297,7 +318,29 @@ export function ActiveWorksView({
   const handleCloseForm = () => {
     setShowCreateForm(false);
     setEditingWork(null);
+    setDuplicateMatch(null);
     setShowAllTowerFloors(false);
+  };
+
+  const handleJumpToExistingWork = (target: ActiveWorkRecord) => {
+    handleCloseForm();
+    if (filter !== 'all' && filter !== target.status) {
+      setFilter('all');
+    }
+    setHighlightedWorkId(target.id);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    window.setTimeout(() => {
+      cardRefs.current[target.id]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 60);
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedWorkId((prev) => (prev === target.id ? null : prev));
+      highlightTimerRef.current = null;
+    }, 3200);
   };
 
   const handleStartEdit = (work: ActiveWorkRecord) => {
@@ -397,8 +440,41 @@ export function ActiveWorksView({
     }
   };
 
-  const handleCreateWork = async () => {
+  const findMatchingOpenWork = useCallback((): ActiveWorkRecord | null => {
+    const normFloor = selectedFloor.trim();
+    const normZone = selectedZone.trim();
+    const normType = selectedWorkType.trim();
+    const normDetail = selectedWorkDetail.trim();
+    return (
+      records.find(
+        (item) =>
+          isOpenActiveWork(item) &&
+          (item.floor || '').trim() === normFloor &&
+          (item.zone || '').trim() === normZone &&
+          (item.workType || '').trim() === normType &&
+          (item.workDetail || '').trim() === normDetail
+      ) || null
+    );
+  }, [
+    records,
+    selectedFloor,
+    selectedZone,
+    selectedWorkType,
+    selectedWorkDetail,
+  ]);
+
+  const handleCreateWork = async (bypassDuplicateCheck = false) => {
     if (!canCreate || savingId) return;
+
+    if (!bypassDuplicateCheck) {
+      const existingOpen = findMatchingOpenWork();
+      if (existingOpen) {
+        setDuplicateMatch(existingOpen);
+        return;
+      }
+    }
+
+    setDuplicateMatch(null);
     const nowIso = new Date().toISOString();
     const refId = generateActiveWorkRefId();
     const initialEntry: ActiveWorkTimelineEntry = {
@@ -434,6 +510,7 @@ export function ActiveWorksView({
     setSavingId(null);
 
     setShowCreateForm(false);
+    setDuplicateMatch(null);
     setSelectedZone('');
     setSelectedWorkType('');
     setSelectedWorkDetail('');
@@ -462,11 +539,12 @@ export function ActiveWorksView({
     targetStatus: ActiveWorkStatus,
     reason: string
   ) => {
-    if (savingId) return;
+    const cleanReason = reason.trim();
+    if (savingId || !cleanReason) return;
     const nowIso = new Date().toISOString();
     const nextEntry: ActiveWorkTimelineEntry = {
       status: targetStatus,
-      reason,
+      reason: cleanReason,
       byId: currentUser.loginId || currentUser.id,
       byName: actorArabicName,
       at: nowIso,
@@ -499,8 +577,8 @@ export function ActiveWorksView({
     if (writeRes.ok) {
       onToast?.(
         targetStatus === 'completed'
-          ? `تم إغلاق العمل (${work.id}) كـ "${statusLabel}" وإزالته من تنبيهات الوردية القادمة.`
-          : `تم تحديث حالة العمل (${work.id}) إلى "${statusLabel}" ومزامنته سحابياً.`,
+          ? `تم إغلاق العمل (${work.id}) — ${cleanReason} وتوثيقه في سجل المتابعة.`
+          : `تم تحديث حالة العمل (${work.id}) إلى "${statusLabel}" — ${cleanReason}.`,
         'success'
       );
     } else if (writeRes.permissionDenied) {
@@ -878,6 +956,73 @@ export function ActiveWorksView({
               )}
             </div>
 
+            {/* Inline Duplicate Open-Work Warning Card (in-memory check, zero extra Firestore reads) */}
+            {!editingWork && duplicateMatch && (
+              <div className="rounded-xl border-2 border-amber-400 bg-amber-50/90 p-4 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1.5 min-w-0">
+                    <p className="text-xs sm:text-sm font-extrabold text-amber-950">
+                      تنبيه: يوجد عمل مفتوح مسجّل بالفعل في نفس الموقع ونوع العمل
+                    </p>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-bold text-[#242B25]">
+                      <span>
+                        المسجِّل:{' '}
+                        <strong className="font-extrabold">
+                          {sanitizeArabicPersonName(
+                            duplicateMatch.createdByName || 'موظف السلامة'
+                          )}
+                        </strong>
+                      </span>
+                      <span className="text-amber-400">•</span>
+                      <span>
+                        المرجع:{' '}
+                        <span
+                          dir="ltr"
+                          className="font-mono-tabular font-extrabold text-[#47524A]"
+                        >
+                          {duplicateMatch.id}
+                        </span>
+                      </span>
+                      <span className="text-amber-400">•</span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span>
+                          وقت البدء:{' '}
+                          <span dir="ltr" className="font-mono-tabular">
+                            {formatMakkahTimestamp(
+                              duplicateMatch.createdAt,
+                              true
+                            )}
+                          </span>
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleJumpToExistingWork(duplicateMatch)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold shadow-xs transition cursor-pointer touch-manipulation"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>فتح السجل الموجود</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(savingId)}
+                    onClick={() => void handleCreateWork(true)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F6F4] text-[#47524A] border border-[#D5DDD6] text-xs font-extrabold transition cursor-pointer touch-manipulation disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>حفظ كعمل جديد مختلف</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Selection Preview & One-Tap Save */}
             <div className="pt-4 border-t border-[#E6ECE7] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="text-xs font-bold text-[#47524A] bg-[#F4F6F4] border border-[#D5DDD6] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-1.5">
@@ -1075,12 +1220,21 @@ export function ActiveWorksView({
             return (
               <article
                 key={work.id}
-                className={`bg-white rounded-2xl border shadow-xs overflow-hidden transition ${
-                  isOpen
-                    ? work.status === 'paused'
-                      ? 'border-amber-300'
-                      : 'border-[#86EFAC]'
-                    : 'border-[#D5DDD6] opacity-95'
+                ref={(el) => {
+                  if (el) {
+                    cardRefs.current[work.id] = el;
+                  } else {
+                    delete cardRefs.current[work.id];
+                  }
+                }}
+                className={`bg-white rounded-2xl border shadow-xs overflow-hidden transition-all duration-300 ${
+                  highlightedWorkId === work.id
+                    ? 'border-[#15803D] ring-4 ring-[#15803D]/25 shadow-md'
+                    : isOpen
+                      ? work.status === 'paused'
+                        ? 'border-amber-300'
+                        : 'border-[#86EFAC]'
+                      : 'border-[#D5DDD6] opacity-95'
                 }`}
               >
                 {/* Card Top Strip */}
@@ -1172,19 +1326,38 @@ export function ActiveWorksView({
                       </div>
                     </div>
 
-                    {lastEntry && (
-                      <div className="text-[11px] font-bold text-[#47524A] bg-[#F4F6F4] border border-[#E2E8E3] rounded-xl px-3 py-2 sm:max-w-sm">
-                        <p className="text-[#242B25] font-extrabold">
-                          آخر تحديث: {lastEntry.reason}
-                        </p>
-                        <p className="text-[#525E54] mt-0.5">
-                          {sanitizeArabicPersonName(lastEntry.byName)} ·{' '}
-                          <span dir="ltr" className="font-mono-tabular">
-                            {formatMakkahTimestamp(lastEntry.at, true)}
-                          </span>
-                        </p>
-                      </div>
-                    )}
+                    {lastEntry &&
+                      (() => {
+                        const lastMeta =
+                          ACTIVE_WORK_STATUS_META[lastEntry.status] ||
+                          statusMeta;
+                        return (
+                          <div className="text-[11px] font-bold text-[#47524A] bg-[#F4F6F4] border border-[#E2E8E3] rounded-xl px-3 py-2 sm:max-w-sm space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[#525E54] font-extrabold">
+                                آخر تحديث:
+                              </span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-extrabold ${lastMeta.badgeClass}`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${lastMeta.dotClass}`}
+                                />
+                                <span>{lastMeta.shortLabelAr}</span>
+                              </span>
+                            </div>
+                            <p className="text-[#242B25] font-extrabold leading-snug">
+                              {lastEntry.reason}
+                            </p>
+                            <p className="text-[#525E54]">
+                              {sanitizeArabicPersonName(lastEntry.byName)} ·{' '}
+                              <span dir="ltr" className="font-mono-tabular">
+                                {formatMakkahTimestamp(lastEntry.at, true)}
+                              </span>
+                            </p>
+                          </div>
+                        );
+                      })()}
                   </div>
 
                   {/* Three One-Tap Status Buttons */}
@@ -1240,7 +1413,7 @@ export function ActiveWorksView({
                           <p className="text-xs font-extrabold text-[#242B25]">
                             اختر سبب التحديث لحالة «
                             {ACTIVE_WORK_STATUS_META[activePickerStatus].labelAr}
-                            »:
+                            » (مطلوب لحفظ التغيير في سجل المتابعة):
                           </p>
                           <button
                             type="button"
@@ -1314,9 +1487,12 @@ export function ActiveWorksView({
                               >
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span
-                                    className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${entryMeta.badgeClass}`}
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${entryMeta.badgeClass}`}
                                   >
-                                    {entryMeta.shortLabelAr}
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${entryMeta.dotClass}`}
+                                    />
+                                    <span>{entryMeta.shortLabelAr}</span>
                                   </span>
                                   <span className="font-extrabold text-[#242B25]">
                                     {entry.reason}
