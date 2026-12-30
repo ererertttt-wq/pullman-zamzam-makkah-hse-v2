@@ -42,12 +42,14 @@ import { DEFAULT_DAILY_INSPECTION_AXES } from '../constants';
 import { getShiftLabel, localizeAreaLabel, localizeZoneLabel } from '../i18n';
 import {
   isManagerTier,
+  type AdminViolationMinute,
   type DailyInspectionAxis,
   type HseReport,
   type HseTask,
   type Language,
   type MedicalCase,
   type OfficialApprovalStamp,
+  type PerformanceAlert,
   type ReportUpdateLogEntry,
   type ShiftAttendanceRecord,
   type SupervisorDailyReport,
@@ -62,9 +64,8 @@ import {
   isSystemAdmin,
 } from '../utils/permissions';
 import {
-  isDirectSupervisorApprovedRoutineReport,
   isReportAwaitingManagerFinalSeal,
-  requiresManagerFinalSeal,
+  isReportInManagerFinalQueue,
 } from '../utils/supervisorReview';
 import {
   getDailyReportEffectiveStage,
@@ -124,6 +125,8 @@ interface FinalReportsViewProps {
   canAccessMonthlyArchive?: boolean;
   medicalCases?: MedicalCase[];
   shiftAttendances?: ShiftAttendanceRecord[];
+  adminMinutes?: AdminViolationMinute[];
+  performanceAlerts?: PerformanceAlert[];
   users?: UserAccount[];
   onExecuteMonthlySafePurge?: (
     dataset: MonthlyArchiveDataset
@@ -169,6 +172,8 @@ export function FinalReportsView({
   canAccessMonthlyArchive = false,
   medicalCases = [],
   shiftAttendances = [],
+  adminMinutes = [],
+  performanceAlerts = [],
   users = [],
   onExecuteMonthlySafePurge,
 }: FinalReportsViewProps) {
@@ -213,18 +218,11 @@ export function FinalReportsView({
     Record<string, string>
   >({});
 
-  // Exclusively escalate Emergency reports, Elevator Entrapment reports, and Incident Investigations
-  // to Safety Manager Final Approval (excluding routine reports, routine inspections, and field tasks).
+  // Include ALL records awaiting Manager approval/stamp/signature (emergencies, entrapments,
+  // incident investigations, escalated/high-risk/pending-manager field reports & inspections)
+  // as well as records stamped/approved by the Safety Manager.
   const confirmedList = [...reports]
-    .filter(
-      (r) =>
-        isReportAwaitingManagerFinalSeal(r) ||
-        (r.status !== 'cancelled' &&
-          !r.cancelledAt &&
-          !isDirectSupervisorApprovedRoutineReport(r) &&
-          requiresManagerFinalSeal(r) &&
-          (r.status === 'approved' || Boolean(r.managerApprovedAt)))
-    )
+    .filter((r) => isReportInManagerFinalQueue(r))
     .sort((a, b) => {
       const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
       const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
@@ -411,6 +409,8 @@ export function FinalReportsView({
           medicalCases={medicalCases}
           shiftAttendances={shiftAttendances}
           dailyReports={dailyReports}
+          adminMinutes={adminMinutes}
+          performanceAlerts={performanceAlerts}
           users={users}
           inspectionAxes={inspectionAxes}
           onExecuteSafePurge={onExecuteMonthlySafePurge}

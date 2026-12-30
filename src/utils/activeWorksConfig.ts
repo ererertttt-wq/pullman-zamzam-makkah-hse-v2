@@ -162,12 +162,34 @@ export const ACTIVE_WORK_STATUS_META: Record<
       'إيقاف/إلغاء — لم يعد العمل قائماً',
     ],
   },
+  cancelled: {
+    value: 'cancelled',
+    labelAr: 'ملغى / مكرر',
+    shortLabelAr: 'ملغى / مكرر',
+    buttonLabelAr: 'إلغاء',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-300',
+    buttonActiveClass: 'bg-rose-700 text-white border-rose-700 shadow-xs',
+    buttonIdleClass:
+      'bg-rose-50/70 text-rose-800 border-rose-200 hover:bg-rose-100',
+    dotClass: 'bg-rose-600',
+    presetReasons: [
+      'سجل مكرر لنفس العمل',
+      'أُدخل بالخطأ',
+      'تم إيقاف العمل نهائياً',
+    ],
+  },
 };
 
 export function isOpenActiveWork(
   work: Pick<ActiveWorkRecord, 'status'> | null | undefined
 ): boolean {
   return work?.status === 'in_progress' || work?.status === 'paused';
+}
+
+export function isClosedOrCancelledActiveWork(
+  work: Pick<ActiveWorkRecord, 'status'> | null | undefined
+): boolean {
+  return work?.status === 'completed' || work?.status === 'cancelled';
 }
 
 export function getActiveWorkStatusLabel(status: ActiveWorkStatus): string {

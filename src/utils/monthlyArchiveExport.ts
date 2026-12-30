@@ -7,10 +7,13 @@ import {
   localizeZoneLabel,
 } from '../i18n';
 import type {
+  AdminViolationMinute,
   AttendanceStatus,
   DailyInspectionAxis,
   HseReport,
   MedicalCase,
+  PerformanceAlert,
+  RiskAssessmentRecord,
   ShiftAttendanceRecord,
   SupervisorDailyReport,
   UnifiedActionStatus,
@@ -19,6 +22,7 @@ import type {
 import { formatMakkahTimestamp, getMakkahDateParts } from './makkahTime';
 import {
   isHiddenSystemAccount,
+  isIncidentInvestigationReport,
   isQaTestAccount,
   isSupportAccount,
 } from './permissions';
@@ -35,6 +39,10 @@ export interface MonthlyArchiveFileItem {
     | 'medical_cases'
     | 'shift_attendances'
     | 'daily_reports'
+    | 'admin_minutes'
+    | 'performance_alerts'
+    | 'risk_assessments'
+    | 'incident_investigations'
     | 'summary_html';
   filename: string;
   labelAr: string;
@@ -43,6 +51,8 @@ export interface MonthlyArchiveFileItem {
   rowCount: number;
 }
 
+export const MONTHLY_ARCHIVE_EXPORT_FILE_COUNT = 10;
+
 export interface MonthlyArchiveDataset {
   month: string; // YYYY-MM
   fieldReports: HseReport[];
@@ -50,13 +60,18 @@ export interface MonthlyArchiveDataset {
   medicalCases: MedicalCase[];
   shiftAttendances: ShiftAttendanceRecord[];
   dailyReports: SupervisorDailyReport[];
-  // Strictly finalized/closed records eligible for Step-2 safe purge
+  // Export-ONLY modules (strictly protected from purge/cleanup)
+  adminMinutes: AdminViolationMinute[];
+  performanceAlerts: PerformanceAlert[];
+  riskAssessments: RiskAssessmentRecord[];
+  incidentInvestigations: HseReport[];
+  // Strictly finalized/closed records eligible for Step-2 safe purge (ONLY the 5 original modules; NEVER includes the 4 export-only modules)
   purgeableFieldReports: HseReport[];
   purgeableInspections: HseReport[];
   purgeableMedicalCases: MedicalCase[];
   purgeableShiftAttendances: ShiftAttendanceRecord[];
   purgeableDailyReports: SupervisorDailyReport[];
-  // Open / pending records strictly protected from purge
+  // Open / pending / export-only records strictly protected from purge
   protectedOpenCount: number;
   totalMonthRecordsCount: number;
   totalPurgeableCount: number;
@@ -116,27 +131,87 @@ export function getArabicMonthDisplay(monthKey: string): string {
   return `${monthName} ${year} (${monthKey})`;
 }
 
-/**
- * Extracts `YYYY-MM` in Riyadh timezone from an ISO date (`YYYY-MM-DD`) or ISO timestamp.
- */
-export function getRecordMonthKey(
-  dateStr?: string | null,
-  isoTimestamp?: string | null
-): string {
-  const cleanDate = typeof dateStr === 'string' ? dateStr.trim() : '';
-  if (/^\d{4}-\d{2}/.test(cleanDate)) {
-    return cleanDate.slice(0, 7);
+function normalizeArabicDigits(input: string): string {
+  return input
+    .replace(/[٠-٩]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+function parseValueToRiyadhDateStr(value: unknown): string {
+  if (!value) return '';
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : getMakkahDateParts(value).isoDate;
   }
-  const cleanIso = typeof isoTimestamp === 'string' ? isoTimestamp.trim() : '';
-  if (!cleanIso) return '';
-  const parsed = new Date(cleanIso);
+  if (typeof value === 'object') {
+    const maybeTs = value as { toDate?: () => Date; seconds?: number };
+    if (typeof maybeTs.toDate === 'function') {
+      const dt = maybeTs.toDate();
+      return Number.isNaN(dt.getTime()) ? '' : getMakkahDateParts(dt).isoDate;
+    }
+    if (typeof maybeTs.seconds === 'number' && Number.isFinite(maybeTs.seconds)) {
+      const dt = new Date(maybeTs.seconds * 1000);
+      return Number.isNaN(dt.getTime()) ? '' : getMakkahDateParts(dt).isoDate;
+    }
+    return '';
+  }
+  if (typeof value !== 'string') return '';
+  const clean = normalizeArabicDigits(value.trim());
+  if (!clean) return '';
+
+  // Direct ISO date `YYYY-MM-DD` or `YYYY/MM/DD` (without time component)
+  const ymdMatch = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(clean);
+  if (ymdMatch) {
+    const y = ymdMatch[1];
+    const m = ymdMatch[2].padStart(2, '0');
+    const d = ymdMatch[3].padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  // Day-first `DD/MM/YYYY` or `DD-MM-YYYY`
+  const dmyMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(clean);
+  if (dmyMatch) {
+    const d = dmyMatch[1].padStart(2, '0');
+    const m = dmyMatch[2].padStart(2, '0');
+    const y = dmyMatch[3];
+    return `${y}-${m}-${d}`;
+  }
+
+  // Full ISO timestamp -> convert strictly in Asia/Riyadh timezone
+  const parsed = new Date(clean);
   if (!Number.isNaN(parsed.getTime())) {
-    return getMakkahDateParts(parsed).isoDate.slice(0, 7);
+    return getMakkahDateParts(parsed).isoDate;
   }
-  if (/^\d{4}-\d{2}/.test(cleanIso)) {
-    return cleanIso.slice(0, 7);
+
+  // Partial `YYYY-MM`
+  const ymMatch = /^(\d{4})[-/](\d{1,2})/.exec(clean);
+  if (ymMatch) {
+    return `${ymMatch[1]}-${ymMatch[2].padStart(2, '0')}-01`;
   }
   return '';
+}
+
+/**
+ * Canonical Asia/Riyadh `YYYY-MM-DD` extractor shared by Manager Dashboard and Monthly Archive.
+ * Falls back cleanly to `isoTimestamp` whenever `dateStr` is empty or unparseable.
+ */
+export function getRecordRiyadhDateStr(
+  dateStr?: unknown,
+  isoTimestamp?: unknown
+): string {
+  const fromDate = parseValueToRiyadhDateStr(dateStr);
+  if (fromDate) return fromDate;
+  return parseValueToRiyadhDateStr(isoTimestamp);
+}
+
+/**
+ * Extracts `YYYY-MM` in Riyadh (`Asia/Riyadh`) timezone from an operational date or ISO timestamp.
+ */
+export function getRecordMonthKey(
+  dateStr?: unknown,
+  isoTimestamp?: unknown
+): string {
+  const riyadhDate = getRecordRiyadhDateStr(dateStr, isoTimestamp);
+  return riyadhDate.length >= 7 ? riyadhDate.slice(0, 7) : '';
 }
 
 function isHiddenActor(
@@ -267,14 +342,28 @@ export function buildMonthlyArchiveDataset(params: {
   shiftAttendances: ShiftAttendanceRecord[];
   dailyReports: SupervisorDailyReport[];
   users: UserAccount[];
+  adminMinutes?: AdminViolationMinute[];
+  performanceAlerts?: PerformanceAlert[];
+  riskAssessments?: RiskAssessmentRecord[];
 }): MonthlyArchiveDataset {
-  const { month, reports, medicalCases, shiftAttendances, dailyReports, users } =
-    params;
+  const {
+    month,
+    reports,
+    medicalCases,
+    shiftAttendances,
+    dailyReports,
+    users,
+    adminMinutes = [],
+    performanceAlerts = [],
+    riskAssessments = [],
+  } = params;
 
   // Exclude hidden test/support accounts (`0000` and `9999`) from operational archive records
+  // Incident Investigations (`INV-`) are separated into their own export-only module and strictly protected from purge.
   const monthFieldReports = reports.filter(
     (r) =>
       r.category !== 'inspection' &&
+      !isIncidentInvestigationReport(r) &&
       getRecordMonthKey(undefined, r.createdAt) === month &&
       !isHiddenActor(r.createdById, r.createdByName, users)
   );
@@ -282,6 +371,7 @@ export function buildMonthlyArchiveDataset(params: {
   const monthInspections = reports.filter(
     (r) =>
       r.category === 'inspection' &&
+      !isIncidentInvestigationReport(r) &&
       getRecordMonthKey(undefined, r.createdAt) === month &&
       !isHiddenActor(r.createdById, r.createdByName, users)
   );
@@ -309,6 +399,39 @@ export function buildMonthlyArchiveDataset(params: {
       !isHiddenActor(dr.supervisorId, dr.supervisorName, users)
   );
 
+  // 4 EXPORT-ONLY MODULES (strictly protected from purge/cleanup)
+  const monthAdminMinutes = adminMinutes.filter(
+    (m) =>
+      getRecordMonthKey(m.violationDate, m.createdAt) === month &&
+      !isHiddenActor(m.employeeId || m.employeeLoginId, m.employeeName, users)
+  );
+
+  const monthPerformanceAlerts = performanceAlerts.filter(
+    (a) =>
+      getRecordMonthKey(
+        a.incidentDate || (a.evaluationMonth ? `${a.evaluationMonth}-01` : undefined),
+        a.issuedAt
+      ) === month &&
+      !isHiddenActor(a.targetUserId || a.targetLoginId, a.targetUserName, users)
+  );
+
+  const monthRiskAssessments = riskAssessments.filter(
+    (ra) =>
+      getRecordMonthKey(ra.executionDate, ra.createdAt) === month &&
+      !isHiddenActor(
+        ra.assessorId || ra.createdById,
+        ra.assessorName || ra.createdByName,
+        users
+      )
+  );
+
+  const monthIncidentInvestigations = reports.filter(
+    (r) =>
+      isIncidentInvestigationReport(r) &&
+      getRecordMonthKey(r.investigationData?.incidentDate, r.createdAt) === month &&
+      !isHiddenActor(r.createdById, r.createdByName, users)
+  );
+
   const purgeableFieldReports = monthFieldReports.filter(isFieldReportPurgeable);
   const purgeableInspections = monthInspections.filter(isInspectionPurgeable);
   const purgeableMedicalCases = monthMedicalCases.filter(isMedicalCasePurgeable);
@@ -322,8 +445,15 @@ export function buildMonthlyArchiveDataset(params: {
     monthInspections.length +
     monthMedicalCases.length +
     monthShiftAttendances.length +
-    monthDailyReports.length;
+    monthDailyReports.length +
+    monthAdminMinutes.length +
+    monthPerformanceAlerts.length +
+    monthRiskAssessments.length +
+    monthIncidentInvestigations.length;
 
+  // CRITICAL SAFETY: Only the 5 original purgeable lists count here.
+  // The 4 newly added modules (admin_minutes, performance_alerts, risk_assessments, incident_investigations)
+  // are strictly EXPORT-ONLY and NEVER eligible for purge.
   const totalPurgeableCount =
     purgeableFieldReports.length +
     purgeableInspections.length +
@@ -372,6 +502,10 @@ export function buildMonthlyArchiveDataset(params: {
     medicalCases: monthMedicalCases,
     shiftAttendances: monthShiftAttendances,
     dailyReports: monthDailyReports,
+    adminMinutes: monthAdminMinutes,
+    performanceAlerts: monthPerformanceAlerts,
+    riskAssessments: monthRiskAssessments,
+    incidentInvestigations: monthIncidentInvestigations,
     purgeableFieldReports,
     purgeableInspections,
     purgeableMedicalCases,
@@ -775,6 +909,244 @@ function buildDailyReportsCsv(
   return toUtf8BomCsv(headers, rows);
 }
 
+function getAdminMinuteStageAr(stage: AdminViolationMinute['approvalStage']): string {
+  switch (stage) {
+    case 'approved':
+      return 'معتمد نهائياً';
+    case 'pending_manager':
+      return 'بانتظار اعتماد المدير';
+    case 'pending_supervisor':
+      return 'بانتظار مراجعة المشرف';
+    case 'pending_employee':
+      return 'بانتظار توقيع الموظف';
+    case 'cancelled':
+      return 'ملغى';
+    default:
+      return stage || '—';
+  }
+}
+
+function getPerformanceAlertCategoryAr(
+  category: PerformanceAlert['category'],
+  customLabel?: string
+): string {
+  switch (category) {
+    case 'task_followup':
+      return 'متابعة المهام';
+    case 'safety_violation':
+      return 'مخالفة سلامة';
+    case 'attendance_punctuality':
+      return 'الحضور والانضباط';
+    case 'reporting_handover':
+      return 'التقارير وتسليم الوردية';
+    case 'custom':
+      return customLabel || 'أخرى';
+    default:
+      return category || '—';
+  }
+}
+
+function getRiskLevelAr(level?: RiskAssessmentRecord['overallRiskLevel']): string {
+  switch (level) {
+    case 'extreme':
+      return 'شديد الخطورة (حرج)';
+    case 'high':
+      return 'مرتفع';
+    case 'medium':
+      return 'متوسط';
+    case 'low':
+    default:
+      return 'منخفض';
+  }
+}
+
+function getRiskStatusAr(status?: RiskAssessmentRecord['status']): string {
+  switch (status) {
+    case 'approved_by_manager':
+      return 'معتمد من مدير السلامة';
+    case 'pending_manager':
+      return 'بانتظار اعتماد المدير';
+    case 'approved_by_supervisor':
+      return 'معتمد من المشرف';
+    case 'pending_supervisor':
+    default:
+      return 'بانتظار مراجعة المشرف';
+  }
+}
+
+function buildAdminMinutesCsv(minutes: AdminViolationMinute[]): string {
+  const headers = [
+    'رقم المحضر',
+    'تاريخ المخالفة',
+    'الوقت',
+    'الوردية',
+    'اسم الموظف',
+    'الرقم الوظيفي',
+    'القسم',
+    'نوع المخالفة',
+    'الموقع',
+    'نقاط الخصم',
+    'حالة الكول سنتر (13)',
+    'مرحلة الاعتماد',
+    'مُصدر المحضر',
+    'تاريخ الإصدار (الرياض)',
+    'توقيع الموظف',
+    'اعتماد المشرف',
+    'اعتماد مدير السلامة',
+    'ملخص المحضر',
+  ];
+
+  const rows = minutes.map((m) => [
+    m.id,
+    m.violationDate || '—',
+    m.violationTime || '—',
+    getShiftLabel('ar', m.shift),
+    m.employeeName || '—',
+    m.employeeLoginId || m.employeeId || '—',
+    m.employeeDepartment || '—',
+    m.violationTypeLabelAr || m.violationType || '—',
+    m.location || '—',
+    m.deductionPoints ?? 0,
+    m.callCenterStatus === 'no_answer' ? 'لم يرد' : 'تم الرد',
+    getAdminMinuteStageAr(m.approvalStage),
+    m.createdByName || '—',
+    formatMakkahTimestamp(m.createdAt),
+    m.employeeAcknowledgedAt ? formatMakkahTimestamp(m.employeeAcknowledgedAt) : '—',
+    m.supervisorReviewedByName || '—',
+    m.managerApprovedByName || '—',
+    m.summary || '—',
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildPerformanceAlertsCsv(alerts: PerformanceAlert[]): string {
+  const headers = [
+    'رقم التنبيه',
+    'تاريخ الواقعة',
+    'شهر التقييم',
+    'اسم الموظف',
+    'الرقم الوظيفي',
+    'التصنيف',
+    'درجة التنبيه',
+    'المصدر',
+    'العنوان',
+    'التفاصيل',
+    'نسبة الالتزام عند الإصدار',
+    'مُصدر التنبيه',
+    'تاريخ الإصدار (الرياض)',
+    'حالة الاطلاع',
+    'تاريخ الاطلاع',
+  ];
+
+  const rows = alerts.map((a) => [
+    a.id,
+    a.incidentDate || '—',
+    a.evaluationMonth || '—',
+    a.targetUserName || '—',
+    a.targetLoginId || a.targetUserId || '—',
+    getPerformanceAlertCategoryAr(a.category, a.customCategoryLabel),
+    a.severity === 'formal_warning' ? 'إنذار رسمي' : 'تنبيه أول',
+    a.source === 'system_auto' ? 'آلي من النظام' : 'يدوي من الإدارة',
+    a.titleAr || a.titleEn || '—',
+    a.description || '—',
+    typeof a.complianceScoreAtIssue === 'number' ? `${a.complianceScoreAtIssue}%` : '—',
+    a.issuedByName || '—',
+    formatMakkahTimestamp(a.issuedAt),
+    a.acknowledgedAt ? 'تم الاطلاع' : 'بانتظار الاطلاع',
+    a.acknowledgedAt ? formatMakkahTimestamp(a.acknowledgedAt) : '—',
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildRiskAssessmentsCsv(records: RiskAssessmentRecord[]): string {
+  const headers = [
+    'رقم التقييم',
+    'تاريخ التنفيذ',
+    'تاريخ المراجعة القادمة',
+    'القسم',
+    'الطابق',
+    'الموقع التفصيلي',
+    'النشاط / العمل',
+    'المُقيّم',
+    'عدد المخاطر المرصودة',
+    'مستوى الخطورة الأولي',
+    'مستوى الخطورة المتبقي',
+    'التصنيف العام',
+    'حالة الاعتماد',
+    'اعتماد المشرف',
+    'اعتماد مدير السلامة',
+    'تاريخ الإنشاء (الرياض)',
+  ];
+
+  const rows = records.map((ra) => [
+    ra.id,
+    ra.executionDate || '—',
+    ra.nextReviewDate || '—',
+    ra.department || '—',
+    ra.floor || '—',
+    ra.areaDetail || '—',
+    ra.activityDescription || '—',
+    ra.assessorName || ra.createdByName || '—',
+    Array.isArray(ra.hazardRows) ? ra.hazardRows.length : 0,
+    getRiskLevelAr(ra.highestInitialLevel),
+    getRiskLevelAr(ra.highestResidualLevel),
+    getRiskLevelAr(ra.overallRiskLevel),
+    getRiskStatusAr(ra.status),
+    ra.supervisorApprovedByName || '—',
+    ra.managerApprovedByName || '—',
+    formatMakkahTimestamp(ra.createdAt),
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildIncidentInvestigationsCsv(investigations: HseReport[]): string {
+  const headers = [
+    'رقم التحقيق',
+    'تاريخ الحادث',
+    'وقت الحادث',
+    'العنوان',
+    'الطابق',
+    'الموقع / المنطقة',
+    'مستوى الخطورة',
+    'حالة الاعتماد',
+    'مُعد التقرير',
+    'تاريخ الإنشاء (الرياض)',
+    'المشرف المراجع',
+    'اعتماد مدير السلامة',
+    'تاريخ اعتماد المدير',
+    'ملخص الحادث والنتائج',
+    'ملاحظات المدير',
+    'روابط الصور',
+  ];
+
+  const rows = investigations.map((r) => [
+    r.id,
+    r.investigationData?.incidentDate || getRecordRiyadhDateStr(undefined, r.createdAt) || '—',
+    r.investigationData?.incidentTime || '—',
+    r.title || '—',
+    r.floor || '—',
+    localizeAreaLabel('ar', r.area),
+    getSeverityLabel('ar', r.severity),
+    getStatusLabel('ar', r.status),
+    r.createdByName || '—',
+    formatMakkahTimestamp(r.createdAt),
+    r.reviewedByName || '—',
+    r.managerApprovedBy || '—',
+    r.managerApprovedAt ? formatMakkahTimestamp(r.managerApprovedAt) : '—',
+    r.investigationData?.detailedDescription ||
+      r.investigationData?.propertyDamageSummary ||
+      r.notes ||
+      '—',
+    r.managerNotes || '—',
+    formatPhotoLinksForCsv(r.photos),
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
 function renderHtmlPhotoLinks(photos?: string[]): string {
   if (!Array.isArray(photos) || photos.length === 0) {
     return '<span class="muted">لا توجد صور</span>';
@@ -932,6 +1304,73 @@ function buildMonthlySummaryHtml(
               <td>${renderHtmlPhotoLinks(dr.photos)}</td>
             </tr>`;
           })
+          .join('');
+
+  const adminMinuteRows =
+    dataset.adminMinutes.length === 0
+      ? `<tr><td colspan="7" class="empty">لا توجد محاضر إدارية مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.adminMinutes
+          .map(
+            (m) => `<tr>
+              <td class="mono">${escapeHtml(m.id)}</td>
+              <td class="mono">${escapeHtml(m.violationDate || '—')}</td>
+              <td><strong>${escapeHtml(m.employeeName || '—')}</strong><div class="sub mono">#${escapeHtml(m.employeeLoginId || m.employeeId || '—')}</div></td>
+              <td>${escapeHtml(m.violationTypeLabelAr || m.violationType || '—')}<div class="sub">${escapeHtml((m.summary || '').slice(0, 180))}</div></td>
+              <td class="mono">${escapeHtml(String(m.deductionPoints ?? 0))}</td>
+              <td><span class="badge ${m.approvalStage === 'approved' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getAdminMinuteStageAr(m.approvalStage))}</span></td>
+              <td>${escapeHtml(m.managerApprovedByName || m.supervisorReviewedByName || m.createdByName || '—')}</td>
+            </tr>`
+          )
+          .join('');
+
+  const performanceAlertRows =
+    dataset.performanceAlerts.length === 0
+      ? `<tr><td colspan="6" class="empty">لا توجد مخالفات أو تنبيهات أداء مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.performanceAlerts
+          .map(
+            (a) => `<tr>
+              <td class="mono">${escapeHtml(a.id)}</td>
+              <td class="mono">${escapeHtml(a.incidentDate || a.evaluationMonth || '—')}</td>
+              <td><strong>${escapeHtml(a.targetUserName || '—')}</strong><div class="sub mono">#${escapeHtml(a.targetLoginId || a.targetUserId || '—')}</div></td>
+              <td><strong>${escapeHtml(a.titleAr || a.titleEn || '—')}</strong><div class="sub">${escapeHtml((a.description || '').slice(0, 180))}</div></td>
+              <td><span class="badge ${a.severity === 'formal_warning' ? 'badge-amber' : 'badge-green'}">${a.severity === 'formal_warning' ? 'إنذار رسمي' : 'تنبيه أول'}</span></td>
+              <td>${escapeHtml(a.issuedByName || '—')}<div class="sub">${a.acknowledgedAt ? 'تم الاطلاع' : 'بانتظار الاطلاع'}</div></td>
+            </tr>`
+          )
+          .join('');
+
+  const riskAssessmentRows =
+    dataset.riskAssessments.length === 0
+      ? `<tr><td colspan="7" class="empty">لا توجد تقييمات مخاطر (HSE) مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.riskAssessments
+          .map(
+            (ra) => `<tr>
+              <td class="mono">${escapeHtml(ra.id)}</td>
+              <td class="mono">${escapeHtml(ra.executionDate || '—')}</td>
+              <td><strong>${escapeHtml(ra.activityDescription || '—')}</strong><div class="sub">${escapeHtml(ra.department || '—')}</div></td>
+              <td>${escapeHtml(ra.floor || '—')}${ra.areaDetail ? ` — ${escapeHtml(ra.areaDetail)}` : ''}</td>
+              <td><span class="badge ${ra.overallRiskLevel === 'low' || ra.overallRiskLevel === 'medium' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getRiskLevelAr(ra.overallRiskLevel))}</span></td>
+              <td><span class="badge ${ra.status === 'approved_by_manager' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getRiskStatusAr(ra.status))}</span></td>
+              <td>${escapeHtml(ra.assessorName || ra.createdByName || '—')}</td>
+            </tr>`
+          )
+          .join('');
+
+  const investigationRows =
+    dataset.incidentInvestigations.length === 0
+      ? `<tr><td colspan="7" class="empty">لا توجد تقارير تحقيق في حوادث مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.incidentInvestigations
+          .map(
+            (r) => `<tr>
+              <td class="mono">${escapeHtml(r.id)}</td>
+              <td class="mono">${escapeHtml(r.investigationData?.incidentDate || getRecordRiyadhDateStr(undefined, r.createdAt) || '—')}</td>
+              <td><strong>${escapeHtml(r.title || '—')}</strong><div class="sub">${escapeHtml((r.investigationData?.detailedDescription || r.investigationData?.propertyDamageSummary || r.notes || '').slice(0, 200))}</div></td>
+              <td>${escapeHtml(r.floor || '—')} — ${escapeHtml(localizeAreaLabel('ar', r.area))}</td>
+              <td><span class="badge ${r.status === 'approved' || r.managerApprovedAt ? 'badge-green' : 'badge-amber'}">${escapeHtml(getStatusLabel('ar', r.status))}</span></td>
+              <td>${escapeHtml(r.managerApprovedBy || r.reviewedByName || r.createdByName || '—')}</td>
+              <td>${renderHtmlPhotoLinks(r.photos)}</td>
+            </tr>`
+          )
           .join('');
 
   return `<!DOCTYPE html>
@@ -1173,6 +1612,22 @@ function buildMonthlySummaryHtml(
           <div class="kpi-label">التقارير اليومية الموحدة</div>
           <div class="kpi-value">${dataset.dailyReports.length}</div>
         </div>
+        <div class="kpi-card">
+          <div class="kpi-label">المحاضر الإدارية</div>
+          <div class="kpi-value">${dataset.adminMinutes.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">المخالفات وتنبيهات الأداء</div>
+          <div class="kpi-value">${dataset.performanceAlerts.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">تقييم المخاطر (HSE)</div>
+          <div class="kpi-value">${dataset.riskAssessments.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">تقارير التحقيق في الحوادث</div>
+          <div class="kpi-value">${dataset.incidentInvestigations.length}</div>
+        </div>
       </div>
 
       <div class="section">
@@ -1267,6 +1722,77 @@ function buildMonthlySummaryHtml(
         </table>
       </div>
 
+      <div class="section">
+        <h2 class="section-title">6. المحاضر الإدارية (${dataset.adminMinutes.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>التاريخ</th>
+              <th>الموظف</th>
+              <th>المخالفة والتفاصيل</th>
+              <th>الخصم</th>
+              <th>الحالة</th>
+              <th>الاعتماد</th>
+            </tr>
+          </thead>
+          <tbody>${adminMinuteRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">7. المخالفات وتنبيهات الأداء (${dataset.performanceAlerts.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>التاريخ</th>
+              <th>الموظف</th>
+              <th>العنوان والتفاصيل</th>
+              <th>الدرجة</th>
+              <th>المُصدر والحالة</th>
+            </tr>
+          </thead>
+          <tbody>${performanceAlertRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">8. تقييم المخاطر (HSE) (${dataset.riskAssessments.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>تاريخ التنفيذ</th>
+              <th>النشاط والقسم</th>
+              <th>الموقع</th>
+              <th>مستوى الخطورة</th>
+              <th>الحالة</th>
+              <th>المُقيّم</th>
+            </tr>
+          </thead>
+          <tbody>${riskAssessmentRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">9. تقارير التحقيق في الحوادث (${dataset.incidentInvestigations.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>تاريخ الحادث</th>
+              <th>العنوان والملخص</th>
+              <th>الموقع</th>
+              <th>الحالة</th>
+              <th>الاعتماد</th>
+              <th>الصور المرفقة</th>
+            </tr>
+          </thead>
+          <tbody>${investigationRows}</tbody>
+        </table>
+      </div>
+
       <div class="footer">
         <div>فندق بولمان زمزم مكة — نظام إدارة الصحة والسلامة والبيئة (HSE)</div>
         <div>تم توليد هذا الأرشيف محلياً 100% داخل المتصفح دون نقل سحابي خارجي</div>
@@ -1331,6 +1857,38 @@ export function buildMonthlyArchiveFiles(params: {
       mimeType: 'text/csv;charset=utf-8;',
       content: buildDailyReportsCsv(dataset.dailyReports, defaultAxes),
       rowCount: dataset.dailyReports.length,
+    },
+    {
+      key: 'admin_minutes',
+      filename: `أرشيف_المحاضر_الإدارية_${month}.csv`,
+      labelAr: 'أرشيف المحاضر الإدارية (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildAdminMinutesCsv(dataset.adminMinutes),
+      rowCount: dataset.adminMinutes.length,
+    },
+    {
+      key: 'performance_alerts',
+      filename: `أرشيف_المخالفات_وتنبيهات_الأداء_${month}.csv`,
+      labelAr: 'أرشيف المخالفات وتنبيهات الأداء (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildPerformanceAlertsCsv(dataset.performanceAlerts),
+      rowCount: dataset.performanceAlerts.length,
+    },
+    {
+      key: 'risk_assessments',
+      filename: `أرشيف_تقييم_المخاطر_HSE_${month}.csv`,
+      labelAr: 'أرشيف تقييم المخاطر HSE (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildRiskAssessmentsCsv(dataset.riskAssessments),
+      rowCount: dataset.riskAssessments.length,
+    },
+    {
+      key: 'incident_investigations',
+      filename: `أرشيف_تقارير_التحقيق_في_الحوادث_${month}.csv`,
+      labelAr: 'أرشيف تقارير التحقيق في الحوادث (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildIncidentInvestigationsCsv(dataset.incidentInvestigations),
+      rowCount: dataset.incidentInvestigations.length,
     },
     {
       key: 'summary_html',

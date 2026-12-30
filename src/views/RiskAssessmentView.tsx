@@ -22,7 +22,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   buildOfficialStamp,
   OfficialDigitalStampCard,
@@ -353,6 +360,8 @@ export function RiskAssessmentView({
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [permissionDenied, setPermissionDenied] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const fetchingRef = useRef<boolean>(false);
 
   // Main list state
   const [mode, setMode] = useState<'list' | 'form'>('list');
@@ -474,6 +483,8 @@ export function RiskAssessmentView({
 
   // Lazy-load ONLY when RiskAssessmentView mounts (60s TTL cache)
   const fetchRecords = useCallback(async (forceRefresh = false) => {
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
     if (forceRefresh) {
       setRefreshing(true);
     } else {
@@ -483,7 +494,13 @@ export function RiskAssessmentView({
       const result = await loadRiskAssessmentsFromFirestore({ forceRefresh });
       setRecords(result.records);
       setPermissionDenied(result.permissionDenied);
+      setLoadError(
+        result.permissionDenied ? null : result.error || null
+      );
+    } catch {
+      setLoadError('network-error');
     } finally {
+      fetchingRef.current = false;
       setLoading(false);
       setRefreshing(false);
     }
@@ -1255,6 +1272,27 @@ export function RiskAssessmentView({
             غير مدرجة بعد ضمن قواعد <span className="font-mono font-bold">firestore.rules</span>؛
             يتم حفظ السجلات محلياً بشكل آمن لحين اعتماد إضافة القاعدة للمزامنة السحابية.
           </p>
+        </div>
+      )}
+
+      {/* Concise network / cloud read error notice */}
+      {!permissionDenied && loadError && (
+        <div className="rounded-xl bg-rose-50 border border-rose-200 text-rose-900 p-3.5 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span className="font-extrabold">
+              تعذّر تحديث سجل تقييم المخاطر من السحابة — تأكد من الاتصال.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void fetchRecords(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 text-xs font-extrabold transition cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>إعادة المحاولة</span>
+          </button>
         </div>
       )}
 

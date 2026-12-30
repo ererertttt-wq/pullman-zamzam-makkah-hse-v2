@@ -10,6 +10,7 @@ import {
   localizeZoneLabel,
 } from '../i18n';
 import type {
+  ActiveWorkRecord,
   HseReport,
   HseTask,
   Language,
@@ -24,7 +25,11 @@ import {
   getEntryReasonText,
   isOnDutyAttendanceEntry,
 } from './attendanceHelpers';
-import { formatActiveWorkHandoverSummaryLine } from './activeWorksConfig';
+import {
+  ACTIVE_WORK_STATUS_META,
+  formatActiveWorkHandoverSummaryLine,
+  formatActiveWorkLocation,
+} from './activeWorksConfig';
 import {
   formatMakkahDateAndTimeWithShift,
   formatMakkahDateTimeWithShift,
@@ -51,6 +56,7 @@ import {
   getPatientGenderLabel,
   getPatientTypeLabel,
   getPriorityLabelOfficial,
+  sanitizeArabicPersonName,
   translateSystemKey,
 } from './whatsappTemplates';
 
@@ -2470,4 +2476,377 @@ export async function generateShiftHandoverCardBlob(
     ],
   });
 }
+
+/**
+ * Generates a crisp, shareable RTL Arabic PNG summary card for an Active Work
+ * ("الأعمال الجارية") strictly client-side using the Pullman HSE brand palette:
+ * #47524A dark olive header, #15803D emerald status accent, #F4F6F4 / #FFFFFF body.
+ */
+export async function generateActiveWorkCardBlob(
+  work: ActiveWorkRecord
+): Promise<Blob> {
+  try {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+  } catch {
+    // Fallback to system font
+  }
+
+  const width = 1080;
+  const pad = 38;
+  const innerW = width - pad * 2;
+  const fontStackAr = '"Cairo", system-ui, -apple-system, sans-serif';
+  const fontStackEn = '"Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
+
+  const statusMeta = ACTIVE_WORK_STATUS_META[work.status];
+  const locationText = formatActiveWorkLocation(work.floor, work.zone);
+  const workTitleText = `${work.workType} — ${work.workDetail}`;
+  const timeline = Array.isArray(work.timeline) ? work.timeline : [];
+  const timelineCount = timeline.length;
+  const lastEntry =
+    timelineCount > 0 ? timeline[timelineCount - 1] : undefined;
+  const lastReasonText =
+    lastEntry?.reason || 'بدء متابعة العمل في الموقع';
+  const lastActorName = sanitizeArabicPersonName(
+    lastEntry?.byName || work.lastUpdatedByName || work.createdByName
+  );
+  const lastUpdatedStr = formatMakkahTimestamp(
+    lastEntry?.at || work.updatedAt || work.createdAt,
+    true
+  );
+  const creatorName = sanitizeArabicPersonName(work.createdByName);
+  const createdAtStr = formatMakkahTimestamp(work.createdAt, true);
+  const updatesCountLabel =
+    timelineCount === 1
+      ? 'تحديث واحد (1)'
+      : timelineCount === 2
+        ? 'تحديثان (2)'
+        : `${timelineCount} تحديثات`;
+
+  const measureCanvas = document.createElement('canvas');
+  const mCtx = measureCanvas.getContext('2d');
+  if (!mCtx) {
+    throw new Error('Canvas 2D context unavailable');
+  }
+
+  const colGap = 16;
+  const halfCardW = Math.floor((innerW - colGap) / 2);
+
+  mCtx.font = `800 24px ${fontStackAr}`;
+  const locLines = wrapCanvasLines(mCtx, locationText, halfCardW - 44, 3);
+  const workLines = wrapCanvasLines(mCtx, workTitleText, halfCardW - 44, 3);
+  const topCardH =
+    66 + Math.max(locLines.length, workLines.length) * 34 + 26;
+
+  mCtx.font = `800 24px ${fontStackAr}`;
+  const reasonLines = wrapCanvasLines(mCtx, lastReasonText, innerW - 64, 4);
+  const updateBodyH = 26 + reasonLines.length * 36 + 24 + 92 + 24;
+  const updateCardH = 56 + updateBodyH;
+
+  const headerH = 156;
+  const refBarH = 74;
+  const footerH = 62;
+  const totalHeight =
+    headerH + refBarH + 24 + topCardH + 20 + updateCardH + 26 + footerH;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = totalHeight;
+  const ctx = canvas.getContext('2d')!;
+
+  // Outer canvas background (#F4F6F4)
+  ctx.fillStyle = '#F4F6F4';
+  ctx.fillRect(0, 0, width, totalHeight);
+
+  // 1. Dark Olive Header (#47524A) with Emerald bottom trim (#15803D)
+  ctx.fillStyle = '#47524A';
+  ctx.fillRect(0, 0, width, headerH);
+  ctx.fillStyle = '#15803D';
+  ctx.fillRect(0, headerH - 6, width, 6);
+
+  // Left brand lockup (LTR)
+  ctx.save();
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `400 42px ${fontStackEn}`;
+  let wx = pad;
+  for (const ch of 'pullman') {
+    ctx.fillText(ch, wx, 68);
+    wx += ctx.measureText(ch).width + 2.2;
+  }
+  drawPullmanSplitEmblem(ctx, wx + 34, 56, 28, '#BBF7D0');
+  ctx.fillStyle = '#DCE5DD';
+  ctx.font = `700 14px ${fontStackEn}`;
+  ctx.fillText('ZAMZAM MAKKAH', pad, 102);
+  ctx.fillStyle = '#BBF7D0';
+  ctx.font = `700 15px ${fontStackAr}`;
+  ctx.fillText('فندق بولمان زمزم مكة', pad, 126);
+  ctx.restore();
+
+  // Right Arabic title (RTL)
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#BBF7D0';
+  ctx.font = `700 17px ${fontStackAr}`;
+  ctx.fillText('إدارة السلامة والصحة المهنية (HSE)', width - pad, 52);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 34px ${fontStackAr}`;
+  ctx.fillText('الأعمال الجارية', width - pad, 98);
+  ctx.fillStyle = '#DCE5DD';
+  ctx.font = `600 15px ${fontStackAr}`;
+  ctx.fillText('بطاقة متابعة ميدانية معتمدة للمشاركة', width - pad, 128);
+  ctx.restore();
+
+  // 2. Reference ID & Status Badge Strip (#FFFFFF)
+  const refTop = headerH;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, refTop, width, refBarH);
+  ctx.fillStyle = '#D5DDD6';
+  ctx.fillRect(0, refTop + refBarH - 1.5, width, 1.5);
+
+  const badgeBg =
+    work.status === 'in_progress'
+      ? '#15803D'
+      : work.status === 'paused'
+        ? '#B45309'
+        : work.status === 'cancelled'
+          ? '#BE123C'
+          : '#47524A';
+
+  // Right: Status Badge Pill
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.font = `800 20px ${fontStackAr}`;
+  const badgeText = statusMeta.labelAr;
+  const badgeTextW = ctx.measureText(badgeText).width;
+  const badgeW = Math.min(badgeTextW + 58, innerW * 0.52);
+  const badgeH = 44;
+  const badgeX = width - pad - badgeW;
+  const badgeY = refTop + (refBarH - badgeH) / 2;
+  drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 12);
+  ctx.fillStyle = badgeBg;
+  ctx.fill();
+
+  // White status dot inside pill
+  ctx.beginPath();
+  ctx.arc(badgeX + badgeW - 22, badgeY + badgeH / 2, 5.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(badgeText, badgeX + badgeW - 38, badgeY + 29);
+  ctx.restore();
+
+  // Left: Reference ID Chip (LTR)
+  ctx.save();
+  ctx.direction = 'ltr';
+  ctx.font = `800 18px ${fontStackEn}`;
+  const refLabel = work.id;
+  const refW = Math.max(220, ctx.measureText(refLabel).width + 36);
+  const refH = 40;
+  const refX = pad;
+  const refY = refTop + (refBarH - refH) / 2;
+  drawRoundedRect(ctx, refX, refY, refW, refH, 10);
+  ctx.fillStyle = '#F4F6F4';
+  ctx.fill();
+  ctx.strokeStyle = '#D5DDD6';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#47524A';
+  ctx.fillText(refLabel, refX + refW / 2, refY + 26);
+  ctx.restore();
+
+  // 3. Location & Work Detail Two-Column Cards (#FFFFFF)
+  let curY = refTop + refBarH + 24;
+
+  // Right card: Floor & Area
+  const rightCardX = width - pad - halfCardW;
+  drawRoundedRect(ctx, rightCardX, curY, halfCardW, topCardH, 16);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#D5DDD6';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#525E54';
+  ctx.font = `700 16px ${fontStackAr}`;
+  ctx.fillText('الموقع (الطابق والمنطقة)', rightCardX + halfCardW - 22, curY + 34);
+  ctx.fillStyle = '#242B25';
+  ctx.font = `800 24px ${fontStackAr}`;
+  locLines.forEach((ln, idx) => {
+    ctx.fillText(ln, rightCardX + halfCardW - 22, curY + 72 + idx * 34);
+  });
+  ctx.restore();
+
+  // Left card: Work Type & Detail
+  const leftCardX = pad;
+  drawRoundedRect(ctx, leftCardX, curY, halfCardW, topCardH, 16);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#D5DDD6';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#525E54';
+  ctx.font = `700 16px ${fontStackAr}`;
+  ctx.fillText('نوع العمل والتفصيل', leftCardX + halfCardW - 22, curY + 34);
+  ctx.fillStyle = '#15803D';
+  ctx.font = `800 24px ${fontStackAr}`;
+  workLines.forEach((ln, idx) => {
+    ctx.fillText(ln, leftCardX + halfCardW - 22, curY + 72 + idx * 34);
+  });
+  ctx.restore();
+
+  // 4. Latest Update & Audit Summary Card (#FFFFFF)
+  curY += topCardH + 20;
+  drawRoundedRect(ctx, pad, curY, innerW, updateCardH, 16);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fill();
+  ctx.strokeStyle = '#D5DDD6';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Card header strip
+  drawTopRoundedRect(ctx, pad, curY, innerW, 56, 16);
+  ctx.fillStyle = '#EDF2EE';
+  ctx.fill();
+  ctx.fillStyle = '#D5DDD6';
+  ctx.fillRect(pad, curY + 55, innerW, 1.2);
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#242B25';
+  ctx.font = `800 19px ${fontStackAr}`;
+  ctx.fillText('آخر تحديث في سجل المتابعة', width - pad - 22, curY + 35);
+
+  // Total updates count pill on the left
+  ctx.font = `800 16px ${fontStackAr}`;
+  const countText = `سجل المتابعة: ${updatesCountLabel}`;
+  const countW = ctx.measureText(countText).width + 28;
+  drawRoundedRect(ctx, pad + 18, curY + 11, countW, 34, 10);
+  ctx.fillStyle = '#47524A';
+  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(countText, pad + 18 + countW / 2, curY + 34);
+  ctx.restore();
+
+  // Latest update reason text
+  let bodyY = curY + 56 + 26;
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#242B25';
+  ctx.font = `800 24px ${fontStackAr}`;
+  reasonLines.forEach((ln, idx) => {
+    ctx.fillText(ln, width - pad - 26, bodyY + 22 + idx * 36);
+  });
+  ctx.restore();
+
+  // Metadata boxes row (Latest Actor/Time + Creator/Start Time)
+  const metaTop = bodyY + reasonLines.length * 36 + 20;
+  const metaGap = 16;
+  const metaW = Math.floor((innerW - 48 - metaGap) / 2);
+  const metaH = 88;
+
+  // Right meta box: Latest updater & Riyadh timestamp
+  const rightMetaX = width - pad - 24 - metaW;
+  drawRoundedRect(ctx, rightMetaX, metaTop, metaW, metaH, 12);
+  ctx.fillStyle = '#F4F6F4';
+  ctx.fill();
+  ctx.strokeStyle = '#DCE3DD';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#525E54';
+  ctx.font = `700 14px ${fontStackAr}`;
+  ctx.fillText('آخر تحديث بواسطة', rightMetaX + metaW - 18, metaTop + 26);
+  ctx.fillStyle = '#242B25';
+  ctx.font = `800 19px ${fontStackAr}`;
+  ctx.fillText(lastActorName, rightMetaX + metaW - 18, metaTop + 53);
+  ctx.fillStyle = '#15803D';
+  ctx.font = `700 15px ${fontStackEn}`;
+  ctx.fillText(lastUpdatedStr, rightMetaX + metaW - 18, metaTop + 76);
+  ctx.restore();
+
+  // Left meta box: Initial creator & start timestamp
+  const leftMetaX = pad + 24;
+  drawRoundedRect(ctx, leftMetaX, metaTop, metaW, metaH, 12);
+  ctx.fillStyle = '#F4F6F4';
+  ctx.fill();
+  ctx.strokeStyle = '#DCE3DD';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#525E54';
+  ctx.font = `700 14px ${fontStackAr}`;
+  ctx.fillText('تسجيل البداية بواسطة', leftMetaX + metaW - 18, metaTop + 26);
+  ctx.fillStyle = '#242B25';
+  ctx.font = `800 19px ${fontStackAr}`;
+  ctx.fillText(creatorName, leftMetaX + metaW - 18, metaTop + 53);
+  ctx.fillStyle = '#47524A';
+  ctx.font = `700 15px ${fontStackEn}`;
+  ctx.fillText(createdAtStr, leftMetaX + metaW - 18, metaTop + 76);
+  ctx.restore();
+
+  // 5. Crisp Footer Bar (#47524A)
+  const footerTop = totalHeight - footerH;
+  ctx.fillStyle = '#47524A';
+  ctx.fillRect(0, footerTop, width, footerH);
+
+  ctx.save();
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `700 15px ${fontStackAr}`;
+  ctx.fillText(
+    'فندق بولمان زمزم مكة — نظام إدارة السلامة والصحة المهنية',
+    width - pad,
+    footerTop + 37
+  );
+  ctx.direction = 'ltr';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#BBF7D0';
+  ctx.font = `700 14px ${fontStackEn}`;
+  ctx.fillText(
+    `KSA (Asia/Riyadh): ${formatMakkahTimestamp(new Date().toISOString(), true)}`,
+    pad,
+    footerTop + 37
+  );
+  ctx.restore();
+
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) {
+          resolve(blob);
+        } else {
+          reject(new Error('Failed to render Active Work PNG card'));
+        }
+      },
+      'image/png',
+      1
+    );
+  });
+}
+
 

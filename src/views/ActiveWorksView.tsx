@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ChangeEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   AlertCircle,
+  Ban,
   Building2,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -10,6 +19,8 @@ import {
   Copy,
   HardHat,
   History,
+  Image as ImageIcon,
+  Lock,
   MapPin,
   MessageCircle,
   PauseCircle,
@@ -17,11 +28,14 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Share2,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { getLocalizedUserName } from '../i18n';
 import {
+  appendActiveWorkUpdateToFirestore,
   loadActiveWorksFromFirestore,
   saveActiveWorkToFirestore,
   subscribeActiveWorks,
@@ -42,6 +56,7 @@ import {
   buildActiveWorkWhatsAppText,
   formatActiveWorkLocation,
   generateActiveWorkRefId,
+  isClosedOrCancelledActiveWork,
   isOpenActiveWork,
 } from '../utils/activeWorksConfig';
 import { formatMakkahTimestamp } from '../utils/makkahTime';
@@ -51,6 +66,8 @@ import {
   isSystemAdmin,
   matchesEmployeeIdentifier,
 } from '../utils/permissions';
+import { generateActiveWorkCardBlob } from '../utils/pullmanCardEngine';
+import { triggerBlobDownload } from '../utils/reportExport';
 import {
   openWhatsAppShareUrl,
   sanitizeArabicPersonName,
@@ -132,6 +149,10 @@ export function ActiveWorksView({
     workId: string;
     targetStatus: ActiveWorkStatus;
   } | null>(null);
+  // Inline confirmation step for Safety Manager reopening a closed/cancelled card
+  const [confirmReopenWorkId, setConfirmReopenWorkId] = useState<string | null>(
+    null
+  );
 
   // Expanded timeline history per card
   const [expandedTimelineIds, setExpandedTimelineIds] = useState<
@@ -140,6 +161,23 @@ export function ActiveWorksView({
 
   // Copied state for WhatsApp caption copy feedback
   const [copiedWorkId, setCopiedWorkId] = useState<string | null>(null);
+  // Active client-side PNG image generation/share state
+  const [sharingImageWorkId, setSharingImageWorkId] = useState<string | null>(
+    null
+  );
+  // Temporary in-memory camera photo for iOS Safari user-gesture Web Share (never persisted/uploaded)
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraTargetWorkIdRef = useRef<string | null>(null);
+  const [pendingCameraPhoto, setPendingCameraPhoto] = useState<{
+    workId: string;
+    file: File;
+    previewUrl: string;
+  } | null>(null);
+  const [sharingCameraWorkId, setSharingCameraWorkId] = useState<string | null>(
+    null
+  );
+  const pendingCameraPreviewUrlRef = useRef<string | null>(null);
+  pendingCameraPreviewUrlRef.current = pendingCameraPhoto?.previewUrl || null;
 
   const actorArabicName = useMemo(
     () =>
@@ -236,6 +274,10 @@ export function ActiveWorksView({
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
       }
+      if (pendingCameraPreviewUrlRef.current) {
+        URL.revokeObjectURL(pendingCameraPreviewUrlRef.current);
+        pendingCameraPreviewUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -248,9 +290,11 @@ export function ActiveWorksView({
     let inProgress = 0;
     let paused = 0;
     let completed = 0;
+    let cancelled = 0;
     for (const r of records) {
       if (r.status === 'in_progress') inProgress += 1;
       else if (r.status === 'paused') paused += 1;
+      else if (r.status === 'cancelled') cancelled += 1;
       else completed += 1;
     }
     return {
@@ -259,6 +303,7 @@ export function ActiveWorksView({
       in_progress: inProgress,
       paused,
       completed,
+      cancelled,
     };
   }, [records]);
 
@@ -286,7 +331,7 @@ export function ActiveWorksView({
 
   const canEditWork = useCallback(
     (work: ActiveWorkRecord): boolean => {
-      if (work.status === 'completed') {
+      if (isClosedOrCancelledActiveWork(work)) {
         return isSafetyManager;
       }
       return (
@@ -412,31 +457,38 @@ export function ActiveWorksView({
     };
 
     setSavingId(editingWork.id);
-    const nextRecords = sortActiveWorks(
-      records.map((item) => (item.id === editingWork.id ? updatedRecord : item))
-    );
-    setRecords(nextRecords);
-    syncOpenUpwards(nextRecords);
+    try {
+      const nextRecords = sortActiveWorks(
+        records.map((item) => (item.id === editingWork.id ? updatedRecord : item))
+      );
+      setRecords(nextRecords);
+      syncOpenUpwards(nextRecords);
 
-    const writeRes = await saveActiveWorkToFirestore(updatedRecord);
-    setSavingId(null);
-    handleCloseForm();
+      const writeRes = await appendActiveWorkUpdateToFirestore(
+        updatedRecord,
+        auditEntry,
+        { includeDetails: true }
+      );
+      handleCloseForm();
 
-    if (writeRes.ok) {
-      onToast?.(
-        `تم حفظ تعديل تفاصيل العمل (${updatedRecord.id}) ومزامنته سحابياً.`,
-        'success'
-      );
-    } else if (writeRes.permissionDenied) {
-      onToast?.(
-        `تعذر حفظ التعديل للعمل (${updatedRecord.id}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً فقط.`,
-        'danger'
-      );
-    } else {
-      onToast?.(
-        `تعذر مزامنة تعديل العمل (${updatedRecord.id}) مع السحابة — محفوظ محلياً على هذا الجهاز فقط.`,
-        'warning'
-      );
+      if (writeRes.ok) {
+        onToast?.(
+          `تم حفظ تعديل تفاصيل العمل (${updatedRecord.id}) ومزامنته سحابياً.`,
+          'success'
+        );
+      } else if (writeRes.permissionDenied) {
+        onToast?.(
+          `تعذر حفظ التعديل للعمل (${updatedRecord.id}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً فقط.`,
+          'danger'
+        );
+      } else {
+        onToast?.(
+          `تعذر مزامنة تعديل العمل (${updatedRecord.id}) مع السحابة — محفوظ محلياً على هذا الجهاز فقط.`,
+          'warning'
+        );
+      }
+    } finally {
+      setSavingId(null);
     }
   };
 
@@ -502,35 +554,38 @@ export function ActiveWorksView({
     };
 
     setSavingId(refId);
-    const nextRecords = sortActiveWorks([newRecord, ...records]);
-    setRecords(nextRecords);
-    syncOpenUpwards(nextRecords);
+    try {
+      const nextRecords = sortActiveWorks([newRecord, ...records]);
+      setRecords(nextRecords);
+      syncOpenUpwards(nextRecords);
 
-    const writeRes = await saveActiveWorkToFirestore(newRecord);
-    setSavingId(null);
+      const writeRes = await saveActiveWorkToFirestore(newRecord);
 
-    setShowCreateForm(false);
-    setDuplicateMatch(null);
-    setSelectedZone('');
-    setSelectedWorkType('');
-    setSelectedWorkDetail('');
-    setShowAllTowerFloors(false);
+      setShowCreateForm(false);
+      setDuplicateMatch(null);
+      setSelectedZone('');
+      setSelectedWorkType('');
+      setSelectedWorkDetail('');
+      setShowAllTowerFloors(false);
 
-    if (writeRes.ok) {
-      onToast?.(
-        `تم تسجيل وحفظ العمل الجاري في السحابة (${refId}) — ${formatActiveWorkLocation(newRecord.floor, newRecord.zone)}`,
-        'success'
-      );
-    } else if (writeRes.permissionDenied) {
-      onToast?.(
-        `تعذر حفظ العمل (${refId}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً على هذا الجهاز فقط.`,
-        'danger'
-      );
-    } else {
-      onToast?.(
-        `تعذر مزامنة العمل (${refId}) مع السحابة حالياً — محفوظ محلياً على هذا الجهاز فقط.`,
-        'warning'
-      );
+      if (writeRes.ok) {
+        onToast?.(
+          `تم تسجيل وحفظ العمل الجاري في السحابة (${refId}) — ${formatActiveWorkLocation(newRecord.floor, newRecord.zone)}`,
+          'success'
+        );
+      } else if (writeRes.permissionDenied) {
+        onToast?.(
+          `تعذر حفظ العمل (${refId}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً على هذا الجهاز فقط.`,
+          'danger'
+        );
+      } else {
+        onToast?.(
+          `تعذر مزامنة العمل (${refId}) مع السحابة حالياً — محفوظ محلياً على هذا الجهاز فقط.`,
+          'warning'
+        );
+      }
+    } finally {
+      setSavingId(null);
     }
   };
 
@@ -541,11 +596,22 @@ export function ActiveWorksView({
   ) => {
     const cleanReason = reason.trim();
     if (savingId || !cleanReason) return;
+
+    // Lock guard: closed or cancelled records may ONLY be reopened by the Safety Manager
+    if (isClosedOrCancelledActiveWork(work) && !isSafetyManager) {
+      return;
+    }
+    // Soft-cancel guard: ONLY Supervisors & Safety Manager may cancel/remove an open work
+    if (targetStatus === 'cancelled' && !isSupervisorOrManager) {
+      return;
+    }
+
     const nowIso = new Date().toISOString();
+    const actorId = currentUser.loginId || currentUser.id;
     const nextEntry: ActiveWorkTimelineEntry = {
       status: targetStatus,
       reason: cleanReason,
-      byId: currentUser.loginId || currentUser.id,
+      byId: actorId,
       byName: actorArabicName,
       at: nowIso,
     };
@@ -553,50 +619,185 @@ export function ActiveWorksView({
     const updatedRecord: ActiveWorkRecord = {
       ...work,
       status: targetStatus,
-      lastUpdatedById: currentUser.loginId || currentUser.id,
+      lastUpdatedById: actorId,
       lastUpdatedByName: actorArabicName,
       updatedAt: nowIso,
       completedAt:
-        targetStatus === 'completed' ? nowIso : undefined,
+        targetStatus === 'completed' || targetStatus === 'cancelled'
+          ? nowIso
+          : undefined,
+      isCancelled: targetStatus === 'cancelled' ? true : undefined,
+      cancelledAt: targetStatus === 'cancelled' ? nowIso : undefined,
+      cancelledById: targetStatus === 'cancelled' ? actorId : undefined,
+      cancelledByName:
+        targetStatus === 'cancelled' ? actorArabicName : undefined,
+      cancelReason: targetStatus === 'cancelled' ? cleanReason : undefined,
       timeline: [...(work.timeline || []), nextEntry].slice(-60),
     };
 
     setSavingId(work.id);
     setPendingStatusPicker(null);
+    setConfirmReopenWorkId(null);
 
-    const nextRecords = sortActiveWorks(
-      records.map((item) => (item.id === work.id ? updatedRecord : item))
-    );
-    setRecords(nextRecords);
-    syncOpenUpwards(nextRecords);
+    try {
+      const nextRecords = sortActiveWorks(
+        records.map((item) => (item.id === work.id ? updatedRecord : item))
+      );
+      setRecords(nextRecords);
+      syncOpenUpwards(nextRecords);
 
-    const writeRes = await saveActiveWorkToFirestore(updatedRecord);
-    setSavingId(null);
+      const writeRes = await appendActiveWorkUpdateToFirestore(
+        updatedRecord,
+        nextEntry
+      );
 
-    const statusLabel = ACTIVE_WORK_STATUS_META[targetStatus].labelAr;
-    if (writeRes.ok) {
-      onToast?.(
-        targetStatus === 'completed'
-          ? `تم إغلاق العمل (${work.id}) — ${cleanReason} وتوثيقه في سجل المتابعة.`
-          : `تم تحديث حالة العمل (${work.id}) إلى "${statusLabel}" — ${cleanReason}.`,
-        'success'
-      );
-    } else if (writeRes.permissionDenied) {
-      onToast?.(
-        `تعذر حفظ التحديث للعمل (${work.id}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً فقط.`,
-        'danger'
-      );
-    } else {
-      onToast?.(
-        `تعذر مزامنة تحديث العمل (${work.id}) مع السحابة — محفوظ محلياً على هذا الجهاز فقط.`,
-        'warning'
-      );
+      const statusLabel = ACTIVE_WORK_STATUS_META[targetStatus].labelAr;
+      if (writeRes.ok) {
+        onToast?.(
+          targetStatus === 'cancelled'
+            ? `تم إلغاء السجل (${work.id}) — ${cleanReason} ونقله إلى «ملغى / مكرر».`
+            : targetStatus === 'completed'
+              ? `تم إغلاق العمل (${work.id}) — ${cleanReason} وتوثيقه في سجل المتابعة.`
+              : `تم تحديث حالة العمل (${work.id}) إلى "${statusLabel}" — ${cleanReason}.`,
+          'success'
+        );
+      } else if (writeRes.permissionDenied) {
+        onToast?.(
+          `تعذر حفظ التحديث للعمل (${work.id}) في السحابة بسبب صلاحية قواعد Firestore — محفوظ محلياً فقط.`,
+          'danger'
+        );
+      } else {
+        onToast?.(
+          `تعذر مزامنة تحديث العمل (${work.id}) مع السحابة — محفوظ محلياً على هذا الجهاز فقط.`,
+          'warning'
+        );
+      }
+    } finally {
+      setSavingId(null);
     }
   };
 
   const handleShareWhatsApp = (work: ActiveWorkRecord) => {
     const caption = buildActiveWorkWhatsAppText(work);
     openWhatsAppShareUrl(caption);
+  };
+
+  const handleShareCardImage = async (work: ActiveWorkRecord) => {
+    if (sharingImageWorkId) return;
+    setSharingImageWorkId(work.id);
+    try {
+      const blob = await generateActiveWorkCardBlob(work);
+      const fileName = `pullman-active-work-${work.id}.png`;
+      const file = new File([blob], fileName, { type: 'image/png' });
+      const caption = buildActiveWorkWhatsAppText(work);
+
+      if (
+        typeof navigator.share === 'function' &&
+        (!navigator.canShare || navigator.canShare({ files: [file] }))
+      ) {
+        try {
+          await navigator.share({
+            title: `الأعمال الجارية | ${work.id}`,
+            text: caption,
+            files: [file],
+          });
+          onToast?.('تمت مشاركة بطاقة العمل كصورة بنجاح.', 'success');
+          return;
+        } catch (err) {
+          if (err instanceof DOMException && err.name === 'AbortError') {
+            return;
+          }
+        }
+      }
+
+      triggerBlobDownload(blob, fileName);
+      onToast?.(
+        'تم تحميل صورة بطاقة العمل (PNG) جاهزة للمشاركة عبر واتساب.',
+        'success'
+      );
+    } catch {
+      onToast?.('تعذّر تجهيز صورة بطاقة العمل حالياً.', 'warning');
+    } finally {
+      setSharingImageWorkId(null);
+    }
+  };
+
+  const discardPendingCameraPhoto = useCallback(() => {
+    setPendingCameraPhoto((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return null;
+    });
+    cameraTargetWorkIdRef.current = null;
+  }, []);
+
+  const handleOpenCameraForWork = (workId: string) => {
+    cameraTargetWorkIdRef.current = workId;
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = '';
+      cameraInputRef.current.click();
+    }
+  };
+
+  const handleCameraPhotoChange = (ev: ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0] || null;
+    ev.target.value = '';
+    const targetWorkId = cameraTargetWorkIdRef.current;
+    if (!file || !targetWorkId) return;
+
+    const previewUrl = URL.createObjectURL(file);
+    setPendingCameraPhoto((prev) => {
+      if (prev?.previewUrl) {
+        URL.revokeObjectURL(prev.previewUrl);
+      }
+      return { workId: targetWorkId, file, previewUrl };
+    });
+  };
+
+  const handleShareCapturedPhoto = async (work: ActiveWorkRecord) => {
+    if (
+      !pendingCameraPhoto ||
+      pendingCameraPhoto.workId !== work.id ||
+      sharingCameraWorkId
+    ) {
+      return;
+    }
+    const photo = pendingCameraPhoto.file;
+    const shortCaption = buildActiveWorkWhatsAppText(work);
+    setSharingCameraWorkId(work.id);
+
+    try {
+      if (
+        typeof navigator.share === 'function' &&
+        (!navigator.canShare || navigator.canShare({ files: [photo] }))
+      ) {
+        await navigator.share({
+          files: [photo],
+          text: shortCaption,
+        });
+        onToast?.('تمت مشاركة الصورة بنجاح.', 'success');
+      } else {
+        triggerBlobDownload(
+          photo,
+          photo.name || `pullman-active-work-${work.id}.jpg`
+        );
+        onToast?.(
+          'تم تنزيل الصورة للمشاركة عبر واتساب وتم مسحها من الذاكرة.',
+          'info'
+        );
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        onToast?.(
+          'تعذرت مشاركة الصورة مباشرة — حاول مرة أخرى أو استخدم واتساب.',
+          'warning'
+        );
+      }
+    } finally {
+      setSharingCameraWorkId(null);
+      discardPendingCameraPhoto();
+    }
   };
 
   const handleCopyWhatsApp = async (work: ActiveWorkRecord) => {
@@ -615,6 +816,15 @@ export function ActiveWorksView({
 
   return (
     <div className="space-y-5">
+      {/* Hidden camera input for in-memory photo capture (never uploaded or stored) */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleCameraPhotoChange}
+        className="hidden"
+      />
       {/* Header Banner — Pullman HSE (#47524A, #15803D, #F4F6F4, #FFFFFF) */}
       <div className="rounded-2xl bg-[#47524A] text-white p-5 sm:p-6 shadow-sm border-b-4 border-[#15803D]">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -1087,6 +1297,7 @@ export function ActiveWorksView({
               { key: 'in_progress', label: `جاري العمل (${counts.in_progress})` },
               { key: 'paused', label: `متوقف مؤقتاً (${counts.paused})` },
               { key: 'completed', label: `مكتمل (${counts.completed})` },
+              { key: 'cancelled', label: `ملغى / مكرر (${counts.cancelled})` },
             ] as Array<{ key: ActiveWorksFilter; label: string }>
           ).map((tab) => {
             const active = filter === tab.key;
@@ -1234,7 +1445,9 @@ export function ActiveWorksView({
                       ? work.status === 'paused'
                         ? 'border-amber-300'
                         : 'border-[#86EFAC]'
-                      : 'border-[#D5DDD6] opacity-95'
+                      : work.status === 'cancelled'
+                        ? 'border-rose-200 opacity-90'
+                        : 'border-[#D5DDD6] opacity-95'
                 }`}
               >
                 {/* Card Top Strip */}
@@ -1262,8 +1475,8 @@ export function ActiveWorksView({
                     </span>
                   </div>
 
-                  {/* Edit + Crisp 3-line WhatsApp Share + Copy */}
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  {/* Edit + Share-as-Image + Copy + Crisp 3-line WhatsApp Share */}
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                     {canEditWork(work) && (
                       <button
                         type="button"
@@ -1276,6 +1489,54 @@ export function ActiveWorksView({
                         <span>تعديل</span>
                       </button>
                     )}
+
+                    {isOpen && isSupervisorOrManager && (
+                      <button
+                        type="button"
+                        disabled={Boolean(savingId)}
+                        onClick={() =>
+                          setPendingStatusPicker((prev) =>
+                            prev &&
+                            prev.workId === work.id &&
+                            prev.targetStatus === 'cancelled'
+                              ? null
+                              : { workId: work.id, targetStatus: 'cancelled' }
+                          )
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold transition cursor-pointer disabled:opacity-50 ${
+                          activePickerStatus === 'cancelled'
+                            ? 'bg-rose-700 text-white border-rose-700'
+                            : 'bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700'
+                        }`}
+                        title="إزالة أو إلغاء سجل مكرر / غير قائم (للمشرف ومدير السلامة فقط)"
+                      >
+                        <Ban className="w-3.5 h-3.5" />
+                        <span>إلغاء</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={sharingImageWorkId === work.id}
+                      onClick={() => void handleShareCardImage(work)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#E8EEE9] border border-[#D5DDD6] text-[#47524A] text-[11px] font-extrabold transition cursor-pointer disabled:opacity-50"
+                      title="مشاركة بطاقة العمل كصورة (PNG)"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-[#15803D]" />
+                      <span>
+                        {sharingImageWorkId === work.id ? 'جاري...' : 'صورة'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCameraForWork(work.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#E8EEE9] border border-[#D5DDD6] text-[#47524A] text-[11px] font-extrabold transition cursor-pointer touch-manipulation"
+                      title="التقاط صورة ميدانية مؤقتة ومشاركتها عبر واتساب بدون حفظ"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#15803D]" />
+                      <span>تصوير</span>
+                    </button>
 
                     <button
                       type="button"
@@ -1304,6 +1565,50 @@ export function ActiveWorksView({
 
                 {/* Card Main Body */}
                 <div className="p-4 sm:p-5 space-y-4">
+                  {/* iOS Safari Direct User-Tap Share Strip for Captured Camera Photo (in-memory only) */}
+                  {pendingCameraPhoto?.workId === work.id && (
+                    <div className="rounded-xl border border-[#86EFAC] bg-[#EEFBF2] p-3 flex flex-wrap items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={pendingCameraPhoto.previewUrl}
+                          alt="معاينة الصورة الملتقطة"
+                          className="w-11 h-11 rounded-lg object-cover border border-[#86EFAC] shrink-0 bg-white"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-extrabold text-[#14532D] truncate">
+                            الصورة جاهزة للمشاركة مع ملخص العمل
+                          </p>
+                          <p className="text-[11px] font-semibold text-[#166534]">
+                            محفوظة مؤقتاً بالذاكرة فقط وتُحذف فوراً بعد المشاركة أو الإلغاء
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={sharingCameraWorkId === work.id}
+                          onClick={() => void handleShareCapturedPhoto(work)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold shadow-xs transition cursor-pointer touch-manipulation disabled:opacity-60"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>
+                            {sharingCameraWorkId === work.id
+                              ? 'جاري المشاركة...'
+                              : 'مشاركة الصورة الآن'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sharingCameraWorkId === work.id}
+                          onClick={discardPendingCameraPhoto}
+                          className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-white hover:bg-[#F4F6F4] text-[#47524A] border border-[#D5DDD6] text-xs font-extrabold transition cursor-pointer touch-manipulation disabled:opacity-50"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>إلغاء</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
                     <div className="space-y-1">
                       <h3 className="text-base font-extrabold text-[#242B25]">
@@ -1360,97 +1665,186 @@ export function ActiveWorksView({
                       })()}
                   </div>
 
-                  {/* Three One-Tap Status Buttons */}
+                  {/* Status Controls: Open cards show 1-tap buttons; Closed/Cancelled cards are LOCKED */}
                   <div className="space-y-2.5 pt-2 border-t border-[#E6ECE7]">
-                    <p className="text-[11px] font-extrabold text-[#525E54]">
-                      تحديث الحالة باللمس (اختر الحالة ثم السبب الجاهز):
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {(
-                        ['in_progress', 'paused', 'completed'] as ActiveWorkStatus[]
-                      ).map((st) => {
-                        const meta = ACTIVE_WORK_STATUS_META[st];
-                        const isPickerOpen = activePickerStatus === st;
-                        const isCurrent = work.status === st;
-                        const Icon =
-                          st === 'in_progress'
-                            ? PlayCircle
-                            : st === 'paused'
-                              ? PauseCircle
-                              : ShieldCheck;
-
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            disabled={isSavingThis}
-                            onClick={() =>
-                              setPendingStatusPicker((prev) =>
-                                prev &&
-                                prev.workId === work.id &&
-                                prev.targetStatus === st
-                                  ? null
-                                  : { workId: work.id, targetStatus: st }
-                              )
-                            }
-                            className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition cursor-pointer touch-manipulation disabled:opacity-60 ${
-                              isPickerOpen || isCurrent
-                                ? meta.buttonActiveClass
-                                : meta.buttonIdleClass
+                    {isClosedOrCancelledActiveWork(work) ? (
+                      <div
+                        className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${
+                          work.status === 'cancelled'
+                            ? 'bg-rose-50/70 border-rose-200'
+                            : 'bg-[#F4F6F4] border-[#D5DDD6]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 text-xs font-extrabold text-[#47524A] min-w-0">
+                          <Lock
+                            className={`w-4 h-4 shrink-0 ${
+                              work.status === 'cancelled'
+                                ? 'text-rose-700'
+                                : 'text-[#47524A]'
                             }`}
-                          >
-                            <Icon className="w-4 h-4 shrink-0" />
-                            <span>{meta.buttonLabelAr}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Instant One-Tap Preset Reason Chips (NO text box!) */}
-                    {activePickerStatus && (
-                      <div className="p-3.5 rounded-xl bg-[#F4F6F4] border border-[#D5DDD6] space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-xs font-extrabold text-[#242B25]">
-                            اختر سبب التحديث لحالة «
-                            {ACTIVE_WORK_STATUS_META[activePickerStatus].labelAr}
-                            » (مطلوب لحفظ التغيير في سجل المتابعة):
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() => setPendingStatusPicker(null)}
-                            className="p-1 rounded-lg text-[#525E54] hover:bg-white cursor-pointer"
-                            aria-label="إغلاق خيارات السبب"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
+                          />
+                          <span>
+                            {work.status === 'cancelled'
+                              ? 'سجل ملغى / مكرر (مقفل — لا يظهر ضمن الأعمال المفتوحة)'
+                              : 'العمل مغلق ومقفل للحماية من إعادة الفتح بالخطأ'}
+                          </span>
                         </div>
 
-                        <div className="flex flex-wrap gap-2">
-                          {ACTIVE_WORK_STATUS_META[
-                            activePickerStatus
-                          ].presetReasons.map((reason) => (
+                        {isSafetyManager &&
+                          (confirmReopenWorkId === work.id ? (
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <span className="text-[11px] font-extrabold text-[#242B25]">
+                                تأكيد إعادة الفتح؟
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isSavingThis}
+                                onClick={() =>
+                                  void handleApplyStatusReason(
+                                    work,
+                                    'in_progress',
+                                    'إعادة فتح السجل بواسطة مدير السلامة'
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-extrabold transition cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>تأكيد</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingThis}
+                                onClick={() => setConfirmReopenWorkId(null)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#E8EEE9] border border-[#D5DDD6] text-[#47524A] text-[11px] font-extrabold transition cursor-pointer"
+                              >
+                                <span>تراجع</span>
+                              </button>
+                            </div>
+                          ) : (
                             <button
-                              key={reason}
                               type="button"
                               disabled={isSavingThis}
-                              onClick={() =>
-                                void handleApplyStatusReason(
-                                  work,
-                                  activePickerStatus,
-                                  reason
-                                )
-                              }
-                              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white hover:bg-[#15803D] hover:text-white text-[#242B25] border border-[#CBD5CC] hover:border-[#15803D] text-xs font-extrabold transition cursor-pointer touch-manipulation disabled:opacity-50"
+                              onClick={() => setConfirmReopenWorkId(work.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#E8EEE9] border border-[#D5DDD6] text-[#47524A] text-[11px] font-extrabold transition cursor-pointer shrink-0 disabled:opacity-50"
                             >
-                              {reason}
+                              <RotateCcw className="w-3.5 h-3.5 text-[#15803D]" />
+                              <span>إعادة فتح</span>
                             </button>
                           ))}
-                        </div>
                       </div>
+                    ) : (
+                      <>
+                        <p className="text-[11px] font-extrabold text-[#525E54]">
+                          تحديث الحالة باللمس (اختر الحالة ثم السبب الجاهز):
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {(
+                            [
+                              'in_progress',
+                              'paused',
+                              'completed',
+                            ] as ActiveWorkStatus[]
+                          ).map((st) => {
+                            const meta = ACTIVE_WORK_STATUS_META[st];
+                            const isPickerOpen = activePickerStatus === st;
+                            const isCurrent = work.status === st;
+                            const Icon =
+                              st === 'in_progress'
+                                ? PlayCircle
+                                : st === 'paused'
+                                  ? PauseCircle
+                                  : ShieldCheck;
+
+                            return (
+                              <button
+                                key={st}
+                                type="button"
+                                disabled={isSavingThis}
+                                onClick={() =>
+                                  setPendingStatusPicker((prev) =>
+                                    prev &&
+                                    prev.workId === work.id &&
+                                    prev.targetStatus === st
+                                      ? null
+                                      : { workId: work.id, targetStatus: st }
+                                  )
+                                }
+                                className={`min-h-[44px] px-3.5 py-2.5 rounded-xl border text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition cursor-pointer touch-manipulation disabled:opacity-60 ${
+                                  isPickerOpen || isCurrent
+                                    ? meta.buttonActiveClass
+                                    : meta.buttonIdleClass
+                                }`}
+                              >
+                                <Icon className="w-4 h-4 shrink-0" />
+                                <span>{meta.buttonLabelAr}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Instant One-Tap Preset Reason Chips (NO text box!) */}
+                        {activePickerStatus && (
+                          <div
+                            className={`p-3.5 rounded-xl border space-y-2.5 ${
+                              activePickerStatus === 'cancelled'
+                                ? 'bg-rose-50/80 border-rose-200'
+                                : 'bg-[#F4F6F4] border-[#D5DDD6]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <p
+                                className={`text-xs font-extrabold ${
+                                  activePickerStatus === 'cancelled'
+                                    ? 'text-rose-900'
+                                    : 'text-[#242B25]'
+                                }`}
+                              >
+                                {activePickerStatus === 'cancelled'
+                                  ? 'اختر سبب الإلغاء / الإزالة لنقل السجل إلى «ملغى / مكرر»:'
+                                  : `اختر سبب التحديث لحالة «${ACTIVE_WORK_STATUS_META[activePickerStatus].labelAr}» (مطلوب لحفظ التغيير في سجل المتابعة):`}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setPendingStatusPicker(null)}
+                                className="p-1 rounded-lg text-[#525E54] hover:bg-white cursor-pointer"
+                                aria-label="إغلاق خيارات السبب"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-2">
+                              {ACTIVE_WORK_STATUS_META[
+                                activePickerStatus
+                              ].presetReasons.map((reason) => (
+                                <button
+                                  key={reason}
+                                  type="button"
+                                  disabled={isSavingThis}
+                                  onClick={() =>
+                                    void handleApplyStatusReason(
+                                      work,
+                                      activePickerStatus,
+                                      reason
+                                    )
+                                  }
+                                  className={`min-h-[40px] px-3.5 py-2 rounded-xl bg-white text-xs font-extrabold border transition cursor-pointer touch-manipulation disabled:opacity-50 ${
+                                    activePickerStatus === 'cancelled'
+                                      ? 'text-rose-800 border-rose-300 hover:bg-rose-700 hover:text-white hover:border-rose-700'
+                                      : 'text-[#242B25] border-[#CBD5CC] hover:bg-[#15803D] hover:text-white hover:border-[#15803D]'
+                                  }`}
+                                >
+                                  {reason}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
 
-                  {/* Timeline Toggle & History */}
+                  {/* Timeline Toggle & Chronological Audit History */}
                   {timeline.length > 0 && (
                     <div className="pt-1">
                       <button
@@ -1477,9 +1871,10 @@ export function ActiveWorksView({
 
                       {isTimelineExpanded && (
                         <ol className="mt-2.5 space-y-2 border-s-2 border-[#D5DDD6] ps-3.5">
-                          {[...timeline].reverse().map((entry, idx) => {
+                          {timeline.map((entry, idx) => {
                             const entryMeta =
-                              ACTIVE_WORK_STATUS_META[entry.status];
+                              ACTIVE_WORK_STATUS_META[entry.status] ||
+                              statusMeta;
                             return (
                               <li
                                 key={`${entry.at}-${idx}`}
@@ -1487,12 +1882,18 @@ export function ActiveWorksView({
                               >
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span
+                                    dir="ltr"
+                                    className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-white border border-[#D5DDD6] text-[10px] font-mono-tabular font-extrabold text-[#47524A] shrink-0"
+                                  >
+                                    {idx + 1}
+                                  </span>
+                                  <span
                                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-extrabold ${entryMeta.badgeClass}`}
                                   >
                                     <span
                                       className={`w-1.5 h-1.5 rounded-full ${entryMeta.dotClass}`}
                                     />
-                                    <span>{entryMeta.shortLabelAr}</span>
+                                    <span>{entryMeta.labelAr}</span>
                                   </span>
                                   <span className="font-extrabold text-[#242B25]">
                                     {entry.reason}

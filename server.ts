@@ -953,14 +953,21 @@ async function startServer() {
     });
   });
 
-  // Ensure PWA manifest and Service Worker always serve with exact headers
+  // Ensure PWA manifest, Service Worker, and index.html always serve with exact cache headers
   const pwaHeaders = (res: Response, filePath: string) => {
     if (filePath.endsWith('manifest.json')) {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
     } else if (filePath.endsWith('sw.js')) {
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.setHeader('Service-Worker-Allowed', '/');
+    } else if (filePath.endsWith('index.html')) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
     }
   };
 
@@ -1144,6 +1151,9 @@ async function startServer() {
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir, { setHeaders: pwaHeaders }));
       app.get('*', (_req: Request, res: Response) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }

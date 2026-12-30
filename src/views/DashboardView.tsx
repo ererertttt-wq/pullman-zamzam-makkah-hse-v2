@@ -78,6 +78,8 @@ interface DashboardViewProps {
   onNavigate: (route: RouteId) => void;
   onOpenFilteredTasks?: (filter: TaskStatusFilter) => void;
   onOpenFinalReports?: (filter: FinalReportApprovalFilter) => void;
+  onOpenAdminMinutes?: () => void;
+  onOpenCriticalReports?: () => void;
   onAssignFloorTask?: (floor: string, zoneLabel?: string) => void;
   onInspectReport: (reportId: string) => void;
   onPrintReport: (reportId: string) => void;
@@ -99,6 +101,8 @@ export function DashboardView({
   onNavigate,
   onOpenFilteredTasks,
   onOpenFinalReports,
+  onOpenAdminMinutes,
+  onOpenCriticalReports,
   onAssignFloorTask,
   onInspectReport,
   onPrintReport,
@@ -272,6 +276,8 @@ export function DashboardView({
             onNavigate={onNavigate}
             onOpenFilteredTasks={onOpenFilteredTasks}
             onOpenFinalReports={onOpenFinalReports}
+            onOpenAdminMinutes={onOpenAdminMinutes}
+            onOpenCriticalReports={onOpenCriticalReports}
             onAssignFloorTask={onAssignFloorTask}
             onInspectReport={onInspectReport}
             onPrintReport={onPrintReport}

@@ -69,6 +69,7 @@ interface AdminMinutesViewProps {
   onRequestVoidMinute: (minute: AdminViolationMinute) => void;
   preselectedEmployeeId?: string | null;
   preselectNonce?: number;
+  resetToActiveTabNonce?: number;
 }
 
 const VIOLATION_OPTIONS: Array<{
@@ -157,6 +158,7 @@ export function AdminMinutesView({
   onRequestVoidMinute,
   preselectedEmployeeId,
   preselectNonce,
+  resetToActiveTabNonce,
 }: AdminMinutesViewProps) {
   const isManager =
     isSafetyManagerAccount(currentUser) || currentUser.role === 'manager';
@@ -264,6 +266,13 @@ export function AdminMinutesView({
     setFormSuccess(null);
     setActiveTab('create');
   }, [preselectedEmployeeId, preselectNonce, canCreateMinute, searchableEmployees]);
+
+  // Explicit tab sync when navigated from Manager Dashboard KPI card or Admin Minutes tab button
+  useEffect(() => {
+    if (!resetToActiveTabNonce) return;
+    setActiveTab('active');
+    setStageFilter('all');
+  }, [resetToActiveTabNonce]);
 
   const filteredEmployeeChoices = useMemo(() => {
     const q = employeeSearch.trim().toLowerCase();

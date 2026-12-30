@@ -5844,6 +5844,7 @@ export async function loadReportsFromFirestore(
         if (isolatedUser) {
           const tokens = getUniqueEmployeeTokens(isolatedUser);
           if (tokens.length === 0) return [];
+          let firstErr: unknown = null;
           const snaps = await Promise.all(
             tokens.map((tok) =>
               getDocsOrderedWithFallback(
@@ -5851,9 +5852,15 @@ export async function loadReportsFromFirestore(
                 [where('createdById', '==', tok)],
                 'createdAt',
                 MAX_REPORTS_DOCS
-              ).catch(() => null)
+              ).catch((err) => {
+                if (firstErr === null) firstErr = err;
+                return null;
+              })
             )
           );
+          if (snaps.every((s) => s === null) && firstErr !== null) {
+            throw firstErr;
+          }
           const byId = new Map<string, HseReport>();
           for (const snap of snaps) {
             if (!snap) continue;
@@ -5881,14 +5888,17 @@ export async function loadReportsFromFirestore(
             orderBy('createdAt', 'desc'),
             limit(MAX_REPORTS_DOCS)
           )
-        ).catch(() =>
-          getDocs(
+        ).catch((err) => {
+          if (isQuotaExceededError(err) || isPermissionDeniedError(err)) {
+            throw err;
+          }
+          return getDocs(
             query(
               collection(firestoreDb, REPORTS_COLLECTION),
               limit(MAX_REPORTS_DOCS)
             )
-          )
-        );
+          );
+        });
         const pendingPromise = includePending
           ? getDocsOrderedWithFallback(
               collection(firestoreDb, REPORTS_COLLECTION),
@@ -5927,7 +5937,8 @@ export async function loadReportsFromFirestore(
         return sanitized;
       } catch (err) {
         if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
-        return [];
+        logFirestoreError(err, OperationType.LIST, REPORTS_COLLECTION);
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -5956,21 +5967,31 @@ export async function loadTasksFromFirestore(
         if (isolatedUser) {
           const tokens = getUniqueEmployeeTokens(isolatedUser);
           if (tokens.length === 0) return [];
+          let firstErr: unknown = null;
           const queryPromises = tokens.flatMap((tok) => [
             getDocsOrderedWithFallback(
               collection(firestoreDb, TASKS_COLLECTION),
               [where('assignedToId', '==', tok)],
               'createdAt',
               MAX_TASKS_DOCS
-            ).catch(() => null),
+            ).catch((err) => {
+              if (firstErr === null) firstErr = err;
+              return null;
+            }),
             getDocsOrderedWithFallback(
               collection(firestoreDb, TASKS_COLLECTION),
               [where('assignedToIds', 'array-contains', tok)],
               'createdAt',
               MAX_TASKS_DOCS
-            ).catch(() => null),
+            ).catch((err) => {
+              if (firstErr === null) firstErr = err;
+              return null;
+            }),
           ]);
           const snaps = await Promise.all(queryPromises);
+          if (snaps.every((s) => s === null) && firstErr !== null) {
+            throw firstErr;
+          }
           const byId = new Map<string, HseTask>();
           for (const snap of snaps) {
             if (!snap) continue;
@@ -5997,14 +6018,17 @@ export async function loadTasksFromFirestore(
             orderBy('createdAt', 'desc'),
             limit(MAX_TASKS_DOCS)
           )
-        ).catch(() =>
-          getDocs(
+        ).catch((err) => {
+          if (isQuotaExceededError(err) || isPermissionDeniedError(err)) {
+            throw err;
+          }
+          return getDocs(
             query(
               collection(firestoreDb, TASKS_COLLECTION),
               limit(MAX_TASKS_DOCS)
             )
-          )
-        );
+          );
+        });
         const pendingPromise = includePending
           ? getDocsOrderedWithFallback(
               collection(firestoreDb, TASKS_COLLECTION),
@@ -6042,7 +6066,8 @@ export async function loadTasksFromFirestore(
         return sanitized;
       } catch (err) {
         if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
-        return [];
+        logFirestoreError(err, OperationType.LIST, TASKS_COLLECTION);
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -6066,6 +6091,7 @@ export async function loadMedicalCasesFromFirestore(
         if (isolatedUser) {
           const tokens = getUniqueEmployeeTokens(isolatedUser);
           if (tokens.length === 0) return [];
+          let firstErr: unknown = null;
           const snaps = await Promise.all(
             tokens.map((tok) =>
               getDocsOrderedWithFallback(
@@ -6073,9 +6099,15 @@ export async function loadMedicalCasesFromFirestore(
                 [where('createdById', '==', tok)],
                 'createdAt',
                 MAX_MEDICAL_CASES_DOCS
-              ).catch(() => null)
+              ).catch((err) => {
+                if (firstErr === null) firstErr = err;
+                return null;
+              })
             )
           );
+          if (snaps.every((s) => s === null) && firstErr !== null) {
+            throw firstErr;
+          }
           const byId = new Map<string, MedicalCase>();
           for (const snap of snaps) {
             if (!snap) continue;
@@ -6105,7 +6137,13 @@ export async function loadMedicalCasesFromFirestore(
               limit(MAX_MEDICAL_CASES_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, MEDICAL_CASES_COLLECTION),
@@ -6123,7 +6161,8 @@ export async function loadMedicalCasesFromFirestore(
         return sanitized;
       } catch (err) {
         if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
-        return [];
+        logFirestoreError(err, OperationType.LIST, MEDICAL_CASES_COLLECTION);
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -6156,7 +6195,13 @@ export async function loadShiftHandoversFromFirestore(
               limit(MAX_SHIFT_HANDOVERS_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, SHIFT_HANDOVERS_COLLECTION),
@@ -6183,7 +6228,8 @@ export async function loadShiftHandoversFromFirestore(
         return sanitized;
       } catch (err) {
         if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
-        return [];
+        logFirestoreError(err, OperationType.LIST, SHIFT_HANDOVERS_COLLECTION);
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -6210,7 +6256,13 @@ export async function loadShiftAttendancesFromFirestore(options?: {
               limit(MAX_SHIFT_ATTENDANCES_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, SHIFT_ATTENDANCES_COLLECTION),
@@ -6228,7 +6280,12 @@ export async function loadShiftAttendancesFromFirestore(options?: {
         return sanitized;
       } catch (err) {
         if (isQuotaExceededError(err)) setWriteQuotaExhausted(true);
-        return [];
+        logFirestoreError(
+          err,
+          OperationType.LIST,
+          SHIFT_ATTENDANCES_COLLECTION
+        );
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -6363,7 +6420,13 @@ export async function loadSupervisorDailyReportsFromFirestore(options?: {
               limit(MAX_DAILY_REPORTS_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, SUPERVISOR_DAILY_REPORTS_COLLECTION),
@@ -6386,7 +6449,12 @@ export async function loadSupervisorDailyReportsFromFirestore(options?: {
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
         }
-        return [];
+        logFirestoreError(
+          err,
+          OperationType.LIST,
+          SUPERVISOR_DAILY_REPORTS_COLLECTION
+        );
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -7351,7 +7419,13 @@ export async function loadPerformanceAlertsFromFirestore(
               limit(MAX_PERFORMANCE_ALERTS_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, PERFORMANCE_ALERTS_COLLECTION),
@@ -7372,7 +7446,12 @@ export async function loadPerformanceAlertsFromFirestore(
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
         }
-        return [];
+        logFirestoreError(
+          err,
+          OperationType.LIST,
+          PERFORMANCE_ALERTS_COLLECTION
+        );
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -7665,7 +7744,13 @@ export async function loadAdminMinutesFromFirestore(
               limit(MAX_ADMIN_MINUTES_DOCS)
             )
           );
-        } catch {
+        } catch (orderedErr) {
+          if (
+            isQuotaExceededError(orderedErr) ||
+            isPermissionDeniedError(orderedErr)
+          ) {
+            throw orderedErr;
+          }
           snap = await getDocs(
             query(
               collection(firestoreDb, ADMIN_MINUTES_COLLECTION),
@@ -7686,7 +7771,8 @@ export async function loadAdminMinutesFromFirestore(
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
         }
-        return [];
+        logFirestoreError(err, OperationType.LIST, ADMIN_MINUTES_COLLECTION);
+        throw err;
       }
     },
     Boolean(options?.forceRefresh)
@@ -10346,6 +10432,7 @@ function saveLocalRiskAssessmentsCache(items: RiskAssessmentRecord[]): void {
 export interface RiskAssessmentsLoadResult {
   records: RiskAssessmentRecord[];
   permissionDenied: boolean;
+  error?: string;
 }
 
 /**
@@ -10356,7 +10443,7 @@ export async function loadRiskAssessmentsFromFirestore(options?: {
   forceRefresh?: boolean;
 }): Promise<RiskAssessmentsLoadResult> {
   const cacheKey = `${RISK_ASSESSMENTS_COLLECTION}:all`;
-  return runCachedCollectionRead<RiskAssessmentsLoadResult>(
+  const result = await runCachedCollectionRead<RiskAssessmentsLoadResult>(
     cacheKey,
     async () => {
       const localFallback = loadLocalRiskAssessmentsCache();
@@ -10376,15 +10463,31 @@ export async function loadRiskAssessmentsFromFirestore(options?: {
         if (isQuotaExceededError(err)) {
           setWriteQuotaExhausted(true);
         }
+        logFirestoreError(err, OperationType.LIST, RISK_ASSESSMENTS_COLLECTION);
         if (isPermissionDeniedError(err)) {
-          logFirestoreError(err, OperationType.LIST, RISK_ASSESSMENTS_COLLECTION);
-          return { records: localFallback, permissionDenied: true };
+          return {
+            records: localFallback,
+            permissionDenied: true,
+            error: 'permission-denied',
+          };
         }
-        return { records: localFallback, permissionDenied: false };
+        const errCode =
+          err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code
+            : 'network-error';
+        return {
+          records: localFallback,
+          permissionDenied: false,
+          error: errCode,
+        };
       }
     },
     Boolean(options?.forceRefresh)
   );
+  if (result.error || result.permissionDenied) {
+    invalidateCollectionReadCache(RISK_ASSESSMENTS_COLLECTION);
+  }
+  return result;
 }
 
 /**
@@ -10441,7 +10544,9 @@ export async function saveRiskAssessmentToFirestore(
  * ========================================================================== */
 
 function normalizeActiveWorkStatus(raw: unknown): ActiveWorkStatus {
-  if (raw === 'paused' || raw === 'completed') return raw;
+  if (raw === 'paused' || raw === 'completed' || raw === 'cancelled') {
+    return raw;
+  }
   return 'in_progress';
 }
 
@@ -10458,7 +10563,17 @@ function sanitizeActiveWorkRecord(
   const workType = normalizeInput(r.workType).slice(0, 120) || 'أعمال صيانة';
   const workDetail =
     normalizeInput(r.workDetail).slice(0, 160) || 'متابعة موقع';
-  const status = normalizeActiveWorkStatus(r.status);
+  const cancelledAtRaw =
+    typeof r.cancelledAt === 'string' && r.cancelledAt.trim()
+      ? r.cancelledAt.trim().slice(0, 64)
+      : undefined;
+  const isSoftCancelled =
+    r.status === 'cancelled' ||
+    r.isCancelled === true ||
+    Boolean(cancelledAtRaw);
+  const status: ActiveWorkStatus = isSoftCancelled
+    ? 'cancelled'
+    : normalizeActiveWorkStatus(r.status);
   const createdAt =
     typeof r.createdAt === 'string' && r.createdAt
       ? r.createdAt
@@ -10475,6 +10590,18 @@ function sanitizeActiveWorkRecord(
   const completedAt =
     typeof r.completedAt === 'string' && r.completedAt.trim()
       ? r.completedAt.trim().slice(0, 64)
+      : undefined;
+  const cancelledById =
+    isSoftCancelled && typeof r.cancelledById === 'string'
+      ? normalizeInput(r.cancelledById).slice(0, 128) || undefined
+      : undefined;
+  const cancelledByName =
+    isSoftCancelled && typeof r.cancelledByName === 'string'
+      ? normalizeInput(r.cancelledByName).slice(0, 200) || undefined
+      : undefined;
+  const cancelReason =
+    isSoftCancelled && typeof r.cancelReason === 'string'
+      ? normalizeInput(r.cancelReason).slice(0, 200) || undefined
       : undefined;
 
   const rawTimeline = Array.isArray(r.timeline) ? r.timeline : [];
@@ -10510,8 +10637,49 @@ function sanitizeActiveWorkRecord(
     lastUpdatedByName,
     updatedAt,
     completedAt,
+    ...(isSoftCancelled
+      ? {
+          isCancelled: true,
+          cancelledAt: cancelledAtRaw || updatedAt,
+          cancelledById: cancelledById || lastUpdatedById,
+          cancelledByName: cancelledByName || lastUpdatedByName,
+          cancelReason,
+        }
+      : {}),
     timeline,
   }) as ActiveWorkRecord;
+}
+
+/**
+ * Converts an in-app ActiveWorkRecord into a Firestore payload compliant with
+ * unchanged `firestore.rules` (`status in ['in_progress', 'paused', 'completed']`).
+ * Soft-cancelled records persist `status: 'completed'` + `isCancelled: true` + `cancelledAt`
+ * and hydrate seamlessly back to `'cancelled'` on every device.
+ */
+function toFirestoreActiveWorkWireDoc(
+  cleanRecord: ActiveWorkRecord
+): Record<string, unknown> {
+  if (cleanRecord.status === 'cancelled') {
+    const cancelTime = cleanRecord.cancelledAt || cleanRecord.updatedAt;
+    return stripUndefinedDeep({
+      ...cleanRecord,
+      status: 'completed',
+      isCancelled: true,
+      cancelledAt: cancelTime,
+      cancelledById: cleanRecord.cancelledById || cleanRecord.lastUpdatedById,
+      cancelledByName:
+        cleanRecord.cancelledByName || cleanRecord.lastUpdatedByName,
+      cancelReason: cleanRecord.cancelReason,
+      completedAt: cleanRecord.completedAt || cancelTime,
+    }) as Record<string, unknown>;
+  }
+  const rest: Record<string, unknown> = { ...cleanRecord };
+  delete rest.isCancelled;
+  delete rest.cancelledAt;
+  delete rest.cancelledById;
+  delete rest.cancelledByName;
+  delete rest.cancelReason;
+  return stripUndefinedDeep(rest) as Record<string, unknown>;
 }
 
 function sortActiveWorksPinnedOpenDesc(
@@ -10787,7 +10955,7 @@ export function subscribeActiveWorks(
 }
 
 /**
- * Saves or updates a single Active Work document in `active_works/{id}`.
+ * Saves a newly created Active Work document in `active_works/{id}`.
  * Immediately updates local offline cache and invalidates the 60s read cache.
  */
 export async function saveActiveWorkToFirestore(
@@ -10807,11 +10975,128 @@ export async function saveActiveWorkToFirestore(
   try {
     await setDoc(
       doc(firestoreDb, ACTIVE_WORKS_COLLECTION, cleanRecord.id),
-      stripUndefinedDeep(cleanRecord)
+      toFirestoreActiveWorkWireDoc(cleanRecord)
     );
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
+    if (isQuotaExceededError(err)) {
+      setWriteQuotaExhausted(true);
+    }
+    if (isPermissionDeniedError(err)) {
+      logFirestoreError(
+        err,
+        OperationType.WRITE,
+        `${ACTIVE_WORKS_COLLECTION}/${cleanRecord.id}`
+      );
+      return {
+        ok: false,
+        mode: activeStorageMode,
+        permissionDenied: true,
+        error: 'permission-denied',
+      };
+    }
+    logFirestoreError(
+      err,
+      OperationType.WRITE,
+      `${ACTIVE_WORKS_COLLECTION}/${cleanRecord.id}`
+    );
+    return handleWriteError(err);
+  }
+}
+
+/**
+ * Atomically updates an existing Active Work document via `updateDoc` + `arrayUnion`
+ * on `timeline` so prior audit log entries (from any device) are NEVER overwritten or lost.
+ * Falls back cleanly to `setDoc` only if the doc does not exist yet on server or reached the 60-entry cap.
+ */
+export async function appendActiveWorkUpdateToFirestore(
+  updatedRecord: ActiveWorkRecord,
+  newEntry: ActiveWorkTimelineEntry,
+  options?: { includeDetails?: boolean }
+): Promise<FirestoreWriteResult & { permissionDenied?: boolean }> {
+  const cleanRecord = sanitizeActiveWorkRecord(updatedRecord.id, updatedRecord);
+  if (!cleanRecord) {
+    return { ok: false, mode: activeStorageMode, error: 'invalid-record' };
+  }
+
+  const cleanEntry: ActiveWorkTimelineEntry = {
+    status: normalizeActiveWorkStatus(newEntry.status),
+    reason: normalizeInput(newEntry.reason).slice(0, 200) || 'تحديث الحالة',
+    byId: normalizeInput(newEntry.byId).slice(0, 128) || cleanRecord.lastUpdatedById,
+    byName:
+      normalizeInput(newEntry.byName).slice(0, 200) ||
+      cleanRecord.lastUpdatedByName,
+    at:
+      typeof newEntry.at === 'string' && newEntry.at.trim()
+        ? newEntry.at.trim().slice(0, 64)
+        : cleanRecord.updatedAt,
+  };
+
+  const localExisting = loadLocalActiveWorksCache().filter(
+    (item) => item.id !== cleanRecord.id
+  );
+  saveLocalActiveWorksCache([cleanRecord, ...localExisting]);
+  invalidateCollectionReadCache(ACTIVE_WORKS_COLLECTION);
+
+  const docRef = doc(firestoreDb, ACTIVE_WORKS_COLLECTION, cleanRecord.id);
+
+  // If timeline is already at the 60-entry rules cap, trim cleanly via setDoc
+  if (cleanRecord.timeline.length >= 60) {
+    return saveActiveWorkToFirestore(cleanRecord);
+  }
+
+  const isSoftCancelled = cleanRecord.status === 'cancelled';
+  const wireStatus = isSoftCancelled ? 'completed' : cleanRecord.status;
+  const cancelTime = cleanRecord.cancelledAt || cleanRecord.updatedAt;
+
+  const patch: Record<string, unknown> = {
+    status: wireStatus,
+    lastUpdatedById: cleanRecord.lastUpdatedById,
+    lastUpdatedByName: cleanRecord.lastUpdatedByName,
+    updatedAt: cleanRecord.updatedAt,
+    timeline: arrayUnion(cleanEntry),
+    ...(options?.includeDetails
+      ? {
+          floor: cleanRecord.floor,
+          zone: cleanRecord.zone ? cleanRecord.zone : deleteField(),
+          workType: cleanRecord.workType,
+          workDetail: cleanRecord.workDetail,
+        }
+      : {}),
+    ...(isSoftCancelled
+      ? {
+          isCancelled: true,
+          cancelledAt: cancelTime,
+          cancelledById:
+            cleanRecord.cancelledById || cleanRecord.lastUpdatedById,
+          cancelledByName:
+            cleanRecord.cancelledByName || cleanRecord.lastUpdatedByName,
+          cancelReason: cleanRecord.cancelReason || cleanEntry.reason,
+          completedAt: cleanRecord.completedAt || cancelTime,
+        }
+      : {
+          isCancelled: false,
+          cancelledAt: deleteField(),
+          cancelledById: deleteField(),
+          cancelledByName: deleteField(),
+          cancelReason: deleteField(),
+          completedAt:
+            cleanRecord.status === 'completed'
+              ? cleanRecord.completedAt || cleanRecord.updatedAt
+              : deleteField(),
+        }),
+  };
+
+  try {
+    await updateDoc(docRef, patch);
+    activeStorageMode = 'collections';
+    return { ok: true, mode: 'collections' };
+  } catch (err) {
+    const code = extractActiveWorksErrorCode(err);
+    if (code === 'not-found') {
+      return saveActiveWorkToFirestore(cleanRecord);
+    }
     if (isQuotaExceededError(err)) {
       setWriteQuotaExhausted(true);
     }

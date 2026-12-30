@@ -115,11 +115,12 @@ export function isIncidentInvestigationReturned(
 }
 
 /**
- * Single canonical predicate matching reports confirmed by a Supervisor and awaiting
- * Safety Manager final approval/seal. Used identically by the Pending Manager Banner,
- * navigation badges, dashboard counter, and the FinalReportsView `awaiting_manager` tab.
- * Any non-cancelled report still in `approved_by_supervisor` or `pending_manager` without
- * `managerApprovedAt` is included so legacy escalated reports can always be reviewed and closed.
+ * Single canonical predicate matching ALL records awaiting Safety Manager approval,
+ * electronic stamp, or signature (including escalated/high-risk/pending-manager
+ * field reports, floor inspections, elevator entrapments, emergency reports, and
+ * incident investigations flagged for manager sign-off).
+ * Used identically by the Pending Manager Banner, sidebar badge, dashboard counter,
+ * and the FinalReportsView `awaiting_manager` tab.
  */
 export function isReportAwaitingManagerFinalSeal(
   report?: HseReport | null
@@ -127,16 +128,71 @@ export function isReportAwaitingManagerFinalSeal(
   if (!report) return false;
   if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
   if (isDirectSupervisorApprovedRoutineReport(report)) return false;
-  if (report.status === 'approved' || Boolean(report.managerApprovedAt)) {
+  if (
+    report.status === 'approved' ||
+    Boolean(report.managerApprovedAt) ||
+    Boolean(report.managerStamp)
+  ) {
     return false;
   }
   if (isIncidentInvestigationReturned(report)) {
     return false;
   }
-  return (
+  if (report.status === 'returned' || report.status === 'open') {
+    return false;
+  }
+  if (
     report.status === 'approved_by_supervisor' ||
     report.status === 'pending_manager'
+  ) {
+    return true;
+  }
+  if (Boolean(report.managerNotified)) {
+    return true;
+  }
+  const isHighOrCriticalRisk =
+    report.severity === 'high' ||
+    report.severity === 'critical' ||
+    report.riskLevel === 'high' ||
+    report.riskLevel === 'critical';
+  if (isHighOrCriticalRisk || requiresManagerFinalSeal(report)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Canonical predicate determining whether a report belongs in FinalReportsView
+ * (either currently awaiting Manager approval/stamp OR already stamped/approved by Manager).
+ */
+export function isReportInManagerFinalQueue(
+  report?: HseReport | null
+): boolean {
+  if (!report) return false;
+  if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
+  if (isDirectSupervisorApprovedRoutineReport(report)) return false;
+  if (isReportAwaitingManagerFinalSeal(report)) return true;
+  return Boolean(
+    report.managerApprovedAt ||
+      report.managerStamp ||
+      (requiresManagerFinalSeal(report) && report.status === 'approved')
   );
+}
+
+/**
+ * Shared single source of truth for the count of records awaiting Safety Manager approval.
+ */
+export function countReportsAwaitingManagerApproval(
+  reports?: ReadonlyArray<HseReport> | null
+): number {
+  if (!Array.isArray(reports) || reports.length === 0) return 0;
+  let count = 0;
+  for (const r of reports) {
+    if (isReportAwaitingManagerFinalSeal(r)) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 /**

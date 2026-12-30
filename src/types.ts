@@ -1137,7 +1137,11 @@ export interface RiskAssessmentRecord {
   updatedAt: string;
 }
 
-export type ActiveWorkStatus = 'in_progress' | 'paused' | 'completed';
+export type ActiveWorkStatus =
+  | 'in_progress'
+  | 'paused'
+  | 'completed'
+  | 'cancelled';
 
 export interface ActiveWorkTimelineEntry {
   status: ActiveWorkStatus;
@@ -1161,6 +1165,11 @@ export interface ActiveWorkRecord {
   lastUpdatedByName: string;
   updatedAt: string;
   completedAt?: string;
+  isCancelled?: boolean;
+  cancelledAt?: string;
+  cancelledById?: string;
+  cancelledByName?: string;
+  cancelReason?: string;
   timeline: ActiveWorkTimelineEntry[];
 }
 

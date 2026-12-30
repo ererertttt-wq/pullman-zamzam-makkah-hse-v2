@@ -1,5 +1,5 @@
 /* Pullman Zamzam Makkah HSE — Lightweight Firestore-Safe Service Worker */
-const SHELL_CACHE = 'pullman-hse-shell-v4';
+const SHELL_CACHE = 'pullman-hse-shell-v5';
 const FONT_CACHE = 'pullman-hse-fonts-v1';
 
 const PRECACHE_ASSETS = [
@@ -59,6 +59,12 @@ self.addEventListener('activate', (event) => {
       )
       .then(() => self.clients.claim())
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 function shouldBypass(request, url) {
@@ -132,23 +138,35 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // HTML page navigations: Network-First so app stays fresh, fallback to cache if offline
-  if (request.mode === 'navigate') {
+  // HTML page navigations & index.html: strict Network-First (bypassing HTTP cache)
+  // so deployed updates load automatically, falling back to cache ONLY when offline.
+  if (request.mode === 'navigate' || url.pathname === '/index.html') {
     event.respondWith(
-      fetch(request)
+      fetch(
+        new Request(url.href, {
+          cache: 'no-store',
+          credentials: 'same-origin',
+        })
+      )
         .then((response) => {
           if (response && response.ok) {
-            const copy = response.clone();
-            caches
-              .open(SHELL_CACHE)
-              .then((cache) => cache.put('/', copy))
-              .catch(() => {});
+            const contentType = response.headers.get('content-type') || '';
+            if (contentType.includes('text/html')) {
+              const copy = response.clone();
+              caches
+                .open(SHELL_CACHE)
+                .then((cache) => cache.put('/', copy))
+                .catch(() => {});
+            }
           }
           return response;
         })
         .catch(async () => {
           const cache = await caches.open(SHELL_CACHE);
-          const cached = (await cache.match(request)) || (await cache.match('/'));
+          const cached =
+            (await cache.match(request)) ||
+            (await cache.match('/')) ||
+            (await cache.match('/index.html'));
           return (
             cached ||
             new Response(

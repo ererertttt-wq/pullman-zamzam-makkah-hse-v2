@@ -325,6 +325,21 @@ export function SupervisorDailyReportView({
   const [compilingYesterday, setCompilingYesterday] = useState(false);
   const autoCheckedDatesRef = useRef<Set<string>>(new Set());
 
+  const [reconnectNonce, setReconnectNonce] = useState(0);
+
+  // Allow automatic catch-up to retry once cleanly when network reconnects
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => {
+      autoCheckedDatesRef.current.clear();
+      setReconnectNonce((n) => n + 1);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
+
   // Automatic catch-up check whenever a user enters the Daily Reports screen:
   // Checks missing completed operational days (from latest saved report + 1 day up to yesterday's completed cycle, max 7 days)
   // using deterministic operationalDate keys without waiting for local clock >= 07:00 for days whose 07:00 AM cutoff already passed.
@@ -397,12 +412,12 @@ export function SupervisorDailyReportView({
       for (const targetIso of missingDates) {
         if (cancelled) break;
         autoCheckedDatesRef.current.add(targetIso);
-        const res = await onEnsureDailyReportForDate(targetIso, {
-          silent: true,
-        });
-        // If Firestore lookup/write could not complete yet, allow retry on next render
-        if (!res && !isDailyReportDateDeleted(targetIso)) {
-          autoCheckedDatesRef.current.delete(targetIso);
+        try {
+          await onEnsureDailyReportForDate(targetIso, {
+            silent: true,
+          });
+        } catch {
+          // Keep targetIso marked in autoCheckedDatesRef to prevent retry loops until reconnect or manual refresh
         }
       }
     };
@@ -411,7 +426,7 @@ export function SupervisorDailyReportView({
     return () => {
       cancelled = true;
     };
-  }, [onEnsureDailyReportForDate, isDailyAutoCompileReady, reports]);
+  }, [onEnsureDailyReportForDate, isDailyAutoCompileReady, reports, reconnectNonce]);
   const [editingReportId, setEditingReportId] = useState<string | null>(null);
 
   const [sections, setSections] = useState<Record<string, SupervisorSectionItem>>(

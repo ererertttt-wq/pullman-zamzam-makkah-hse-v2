@@ -17,17 +17,22 @@ import { DEFAULT_DAILY_INSPECTION_AXES } from '../constants';
 import {
   loadCachedMonthlyArchivePurgeLogs,
   loadMonthlyArchivePurgeLogsFromFirestore,
+  loadRiskAssessmentsFromFirestore,
 } from '../services/firestoreSync';
 import type {
+  AdminViolationMinute,
   DailyInspectionAxis,
   HseReport,
   MedicalCase,
+  PerformanceAlert,
   ReportUpdateLogEntry,
+  RiskAssessmentRecord,
   ShiftAttendanceRecord,
   SupervisorDailyReport,
   UserAccount,
 } from '../types';
 import {
+  MONTHLY_ARCHIVE_EXPORT_FILE_COUNT,
   buildMonthlyArchiveDataset,
   buildMonthlyArchiveFiles,
   downloadAllMonthlyArchiveFiles,
@@ -46,6 +51,8 @@ interface MonthlyArchivePurgeCardProps {
   medicalCases: MedicalCase[];
   shiftAttendances: ShiftAttendanceRecord[];
   dailyReports: SupervisorDailyReport[];
+  adminMinutes?: AdminViolationMinute[];
+  performanceAlerts?: PerformanceAlert[];
   users: UserAccount[];
   inspectionAxes?: DailyInspectionAxis[];
   onExecuteSafePurge: (
@@ -65,6 +72,8 @@ export function MonthlyArchivePurgeCard({
   medicalCases,
   shiftAttendances,
   dailyReports,
+  adminMinutes = [],
+  performanceAlerts = [],
   users,
   inspectionAxes = DEFAULT_DAILY_INSPECTION_AXES,
   onExecuteSafePurge,
@@ -91,6 +100,7 @@ export function MonthlyArchivePurgeCard({
   const [purgeLogs, setPurgeLogs] = useState<ReportUpdateLogEntry[]>(() =>
     loadCachedMonthlyArchivePurgeLogs()
   );
+  const [riskAssessments, setRiskAssessments] = useState<RiskAssessmentRecord[]>([]);
 
   useEffect(() => {
     if (!canAccess) return;
@@ -98,6 +108,15 @@ export function MonthlyArchivePurgeCard({
     loadMonthlyArchivePurgeLogsFromFirestore().then((logs) => {
       if (active) setPurgeLogs(logs);
     });
+    loadRiskAssessmentsFromFirestore()
+      .then((res) => {
+        if (active && Array.isArray(res?.records)) {
+          setRiskAssessments(res.records);
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep cached/empty list without blocking export
+      });
     return () => {
       active = false;
     };
@@ -111,6 +130,9 @@ export function MonthlyArchivePurgeCard({
         medicalCases,
         shiftAttendances,
         dailyReports,
+        adminMinutes,
+        performanceAlerts,
+        riskAssessments,
         users,
       }),
     [
@@ -119,6 +141,9 @@ export function MonthlyArchivePurgeCard({
       medicalCases,
       shiftAttendances,
       dailyReports,
+      adminMinutes,
+      performanceAlerts,
+      riskAssessments,
       users,
     ]
   );
@@ -143,8 +168,31 @@ export function MonthlyArchivePurgeCard({
     setPurgeBanner(null);
 
     try {
+      let exportDataset = dataset;
+      if (riskAssessments.length === 0) {
+        try {
+          const freshRisk = await loadRiskAssessmentsFromFirestore();
+          if (Array.isArray(freshRisk?.records) && freshRisk.records.length > 0) {
+            setRiskAssessments(freshRisk.records);
+            exportDataset = buildMonthlyArchiveDataset({
+              month: selectedMonth,
+              reports,
+              medicalCases,
+              shiftAttendances,
+              dailyReports,
+              adminMinutes,
+              performanceAlerts,
+              riskAssessments: freshRisk.records,
+              users,
+            });
+          }
+        } catch {
+          // Non-fatal: continue exporting all loaded modules
+        }
+      }
+
       const files = buildMonthlyArchiveFiles({
-        dataset,
+        dataset: exportDataset,
         exportedByName,
         defaultAxes: inspectionAxes,
       });
@@ -159,12 +207,12 @@ export function MonthlyArchivePurgeCard({
 
       // Step 2: NEVER delete automatically. Only after local browser downloads complete,
       // prompt for explicit confirmation if there are finalized/closed records eligible for purge.
-      if (dataset.totalPurgeableCount > 0) {
+      if (exportDataset.totalPurgeableCount > 0) {
         setShowPurgeModal(true);
       } else {
         setPurgeBanner({
           variant: 'info',
-          text: `تم حفظ ملفات أرشيف شهر (${selectedMonth}) على جهازك بنجاح (6 ملفات). لا توجد سجلات معتمدة نهائياً أو مغلقة قابلة للتصفية في هذا الشهر.`,
+          text: `تم حفظ ملفات أرشيف شهر (${selectedMonth}) على جهازك بنجاح (${files.length} ملفات). لا توجد سجلات معتمدة نهائياً أو مغلقة قابلة للتصفية في هذا الشهر.`,
         });
       }
     } finally {
@@ -233,7 +281,7 @@ export function MonthlyArchivePurgeCard({
               </span>
             </div>
             <p className="text-xs text-[#DCE5DD] leading-relaxed">
-              تصدير وتنزيل نسخة الأرشيف الشهرية الكاملة (5 ملفات CSV + تقرير HTML مجمع جاهز للطباعة) مباشرة على جهازك دون أي خدمات سحابية خارجية، تليها خطوة اختيارية ومؤكدة لتصفية السجلات المعتمدة نهائياً لتوفير مساحة قاعدة البيانات.
+              تصدير وتنزيل نسخة الأرشيف الشهرية الكاملة ({MONTHLY_ARCHIVE_EXPORT_FILE_COUNT - 1} ملفات CSV + تقرير HTML مجمع جاهز للطباعة) مباشرة على جهازك دون أي خدمات سحابية خارجية، تليها خطوة اختيارية ومؤكدة لتصفية السجلات المعتمدة نهائياً لتوفير مساحة قاعدة البيانات.
             </p>
           </div>
 
@@ -264,7 +312,7 @@ export function MonthlyArchivePurgeCard({
               <span>
                 {isExporting && downloadProgress
                   ? `جاري تنزيل (${downloadProgress.done}/${downloadProgress.total})...`
-                  : 'تصدير وتنزيل الأرشيف الشهري (6 ملفات)'}
+                  : `تصدير وتنزيل الأرشيف الشهري (${MONTHLY_ARCHIVE_EXPORT_FILE_COUNT} ملفات)`}
               </span>
             </button>
           </div>
@@ -325,6 +373,53 @@ export function MonthlyArchivePurgeCard({
               </p>
               <p className="text-[10px] font-bold text-emerald-700">
                 معتمد نهائياً: {dataset.purgeableDailyReports.length}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div className="rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] p-3">
+              <p className="text-[11px] font-bold text-[#526052]">
+                المحاضر الإدارية
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {dataset.adminMinutes.length}
+              </p>
+              <p className="text-[10px] font-bold text-[#526052]">
+                تصدير فقط · محمي من الحذف
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] p-3">
+              <p className="text-[11px] font-bold text-[#526052]">
+                المخالفات وتنبيهات الأداء
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {dataset.performanceAlerts.length}
+              </p>
+              <p className="text-[10px] font-bold text-[#526052]">
+                تصدير فقط · محمي من الحذف
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] p-3">
+              <p className="text-[11px] font-bold text-[#526052]">
+                تقييم المخاطر (HSE)
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {dataset.riskAssessments.length}
+              </p>
+              <p className="text-[10px] font-bold text-[#526052]">
+                تصدير فقط · محمي من الحذف
+              </p>
+            </div>
+            <div className="rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] p-3">
+              <p className="text-[11px] font-bold text-[#526052]">
+                تقارير التحقيق في الحوادث
+              </p>
+              <p className="text-lg font-extrabold text-[#3B443B] font-mono-tabular mt-0.5">
+                {dataset.incidentInvestigations.length}
+              </p>
+              <p className="text-[10px] font-bold text-[#526052]">
+                تصدير فقط · محمي من الحذف
               </p>
             </div>
           </div>

@@ -186,7 +186,11 @@ function EmployeePerformanceDocument({
   return (
     <div className="bg-white text-[#1F261F] border border-[#D5DDD6] rounded-xl overflow-hidden">
       {/* Official Pullman Olive-Charcoal Header Banner (#3B443B + #4ADE80) */}
-      <div className="bg-[#3B443B] text-white px-5 sm:px-6 py-4 border-b-4 border-[#4ADE80] flex flex-wrap items-center justify-between gap-4">
+      <div
+        className={`bg-[#3B443B] text-white ${
+          printMode ? 'px-5 py-3' : 'px-5 sm:px-6 py-4'
+        } border-b-4 border-[#4ADE80] flex flex-wrap items-center justify-between gap-4`}
+      >
         <div className="text-right min-w-0">
           <p className="text-xs font-extrabold text-[#4ADE80]">
             إدارة السلامة والصحة المهنية (HSE)
@@ -204,7 +208,7 @@ function EmployeePerformanceDocument({
           </p>
         </div>
         <div className="flex items-center gap-3 shrink-0" dir="ltr">
-          <PullmanLogoMark size={46} rounded="rounded" />
+          <PullmanLogoMark size={printMode ? 40 : 46} rounded="rounded" />
           <div className="text-left">
             <div className="text-[26px] font-semibold tracking-[0.04em] leading-none text-white lowercase">
               pullman
@@ -217,7 +221,11 @@ function EmployeePerformanceDocument({
       </div>
 
       {/* Period & Track Bar */}
-      <div className="bg-white px-5 sm:px-6 py-2.5 border-b border-[#E4EAE5] flex flex-wrap items-center justify-between gap-2">
+      <div
+        className={`bg-white ${
+          printMode ? 'px-5 py-2' : 'px-5 sm:px-6 py-2.5'
+        } border-b border-[#E4EAE5] flex flex-wrap items-center justify-between gap-2`}
+      >
         <span className="inline-flex items-center gap-1.5 bg-[#4ADE80] text-[#1F261F] px-3 py-1 rounded-full font-extrabold text-[11px] whitespace-nowrap">
           {isSupervisor
             ? isAr
@@ -228,14 +236,25 @@ function EmployeePerformanceDocument({
               : 'Field Execution Track'}
         </span>
         <span className="text-xs font-extrabold text-[#3B443B] font-mono-tabular">
-          {isAr ? 'فترة التقييم:' : 'Period:'} {evaluation.evaluationMonth}
+          {isAr ? 'فترة التقييم:' : 'Period:'}{' '}
+          <span dir="ltr" className="inline-block">
+            {evaluation.evaluationMonth}
+          </span>
         </span>
       </div>
 
-      <div className="p-5 sm:p-6 space-y-5">
+      <div className={printMode ? 'p-4 space-y-3' : 'p-5 sm:p-6 space-y-5'}>
       {/* Employee Identity & Final Compliance Score Box */}
-      <div className="print-avoid-break grid grid-cols-1 sm:grid-cols-3 gap-3 border border-[#D8DFD8] rounded-xl p-4 bg-[#F8FAF8]">
-        <div className="sm:col-span-2 space-y-1 text-xs">
+      <div
+        className={`print-avoid-break grid ${
+          printMode ? 'grid-cols-12 gap-3 p-3' : 'grid-cols-1 sm:grid-cols-12 gap-3 p-4'
+        } border border-[#D8DFD8] rounded-xl bg-[#F8FAF8]`}
+      >
+        <div
+          className={`${
+            printMode ? 'col-span-7' : 'sm:col-span-7'
+          } space-y-1 text-xs`}
+        >
           <div className="text-base font-black text-[#3B443B]">
             {evaluation.localizedName}
           </div>
@@ -245,7 +264,10 @@ function EmployeePerformanceDocument({
               {getRoleLabel(lang, evaluation.user.role)}
             </strong>{' '}
             · {isAr ? 'الرقم الوظيفي:' : 'Badge ID:'}{' '}
-            <strong className="font-mono-tabular text-[#3B443B]">
+            <strong
+              dir="ltr"
+              className="inline-block font-mono-tabular text-[#3B443B]"
+            >
               #{evaluation.user.loginId}
             </strong>
           </div>
@@ -255,13 +277,22 @@ function EmployeePerformanceDocument({
               {isAr ? 'إدارة السلامة' : 'Safety Department'}
             </strong>{' '}
             · {isAr ? 'فترة التقييم:' : 'Evaluation Period:'}{' '}
-            <strong className="font-mono-tabular text-[#3B443B]">
+            <strong
+              dir="ltr"
+              className="inline-block font-mono-tabular text-[#3B443B]"
+            >
               {evaluation.evaluationMonth}
             </strong>
           </div>
         </div>
 
-        <div className="sm:border-s border-[#D8DFD8] sm:ps-3 flex flex-col items-center justify-center text-center pt-2 sm:pt-0 border-t sm:border-t-0">
+        <div
+          className={`${
+            printMode
+              ? 'col-span-5 border-s ps-3 pt-0 border-t-0'
+              : 'sm:col-span-5 sm:border-s sm:ps-3 pt-2 sm:pt-0 border-t sm:border-t-0'
+          } border-[#D8DFD8] flex flex-col items-center justify-center text-center`}
+        >
           <span className="text-[10px] font-extrabold text-[#4B5563] uppercase">
             {isAr ? 'درجة الامتثال النهائية' : 'Final Compliance Score'}
           </span>
@@ -272,16 +303,34 @@ function EmployeePerformanceDocument({
           ) : (
             <>
               <span
-                className="text-3xl font-black font-mono-tabular mt-0.5"
+                dir="ltr"
+                className="inline-block text-3xl font-black font-mono-tabular mt-0.5 leading-tight"
                 style={{ color: scoreColor }}
               >
                 {evaluation.finalComplianceScore}%
               </span>
-              <span className="text-[10px] text-[#4B5563] font-mono-tabular">
-                {isAr
-                  ? `الورديات الحاضرة: ${evaluation.presentDays} · الأساسي ${evaluation.baseComplianceScore}% − خصم ${evaluation.alertPenaltyPoints}%`
-                  : `Shifts ${evaluation.presentDays} · Base ${evaluation.baseComplianceScore}% − Alerts ${evaluation.alertPenaltyPoints}%`}
-              </span>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 text-[10px] text-[#4B5563] font-semibold leading-snug">
+                <span className="whitespace-nowrap">
+                  {isAr ? 'الورديات الحاضرة:' : 'Shifts:'}{' '}
+                  <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                    {evaluation.presentDays}
+                  </span>
+                </span>
+                <span aria-hidden="true">•</span>
+                <span className="whitespace-nowrap">
+                  {isAr ? 'الأساسي' : 'Base'}{' '}
+                  <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                    {evaluation.baseComplianceScore}%
+                  </span>
+                </span>
+                <span aria-hidden="true">•</span>
+                <span className="whitespace-nowrap">
+                  {isAr ? 'الخصم' : 'Deduction'}{' '}
+                  <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                    {evaluation.alertPenaltyPoints}%
+                  </span>
+                </span>
+              </div>
             </>
           )}
         </div>
@@ -322,10 +371,26 @@ function EmployeePerformanceDocument({
                     : 'Supervisory Compliance Rate'}
                 </td>
                 <td className="p-2 border border-[#D8DFD8] text-end font-mono-tabular font-extrabold">
-                  {evaluation.supervisoryComplianceRate}%
+                  <span dir="ltr" className="inline-block">
+                    {evaluation.supervisoryComplianceRate}%
+                  </span>
                 </td>
                 <td className="p-2 border border-[#D8DFD8]">
-                  {isAr ? 'الحد الأدنى المعتمد ≥ 85%' : 'Minimum Target ≥ 85%'}
+                  {isAr ? (
+                    <>
+                      الحد الأدنى المعتمد{' '}
+                      <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                        ≥ 85%
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      Minimum Target{' '}
+                      <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                        ≥ 85%
+                      </span>
+                    </>
+                  )}
                 </td>
               </tr>
               <tr>
@@ -373,9 +438,23 @@ function EmployeePerformanceDocument({
               </tr>
               <tr>
                 <td className="p-2 border border-[#D8DFD8] font-bold">
-                  {isAr
-                    ? 'بلاغات الوردية المتأخرة (>48 ساعة)'
-                    : 'Overdue Unresolved Reports (>48h)'}
+                  {isAr ? (
+                    <>
+                      بلاغات الوردية المتأخرة (أكثر من{' '}
+                      <span dir="ltr" className="inline-block font-mono-tabular">
+                        48
+                      </span>{' '}
+                      ساعة)
+                    </>
+                  ) : (
+                    <>
+                      Overdue Unresolved Reports (
+                      <span dir="ltr" className="inline-block font-mono-tabular">
+                        &gt;48h
+                      </span>
+                      )
+                    </>
+                  )}
                 </td>
                 <td
                   className={`p-2 border border-[#D8DFD8] text-end font-mono-tabular font-extrabold ${
@@ -415,11 +494,27 @@ function EmployeePerformanceDocument({
                     : 'Assigned Tasks Completion Rate'}
                 </td>
                 <td className="p-2 border border-[#D8DFD8] text-end font-mono-tabular font-extrabold">
-                  {evaluation.taskCompletionRate}% ({evaluation.tasksCompleted}/
-                  {evaluation.tasksAssigned})
+                  <span dir="ltr" className="inline-block">
+                    {evaluation.taskCompletionRate}% ({evaluation.tasksCompleted}/
+                    {evaluation.tasksAssigned})
+                  </span>
                 </td>
                 <td className="p-2 border border-[#D8DFD8]">
-                  {isAr ? 'الحد الأدنى المعتمد ≥ 80%' : 'Minimum Target ≥ 80%'}
+                  {isAr ? (
+                    <>
+                      الحد الأدنى المعتمد{' '}
+                      <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                        ≥ 80%
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      Minimum Target{' '}
+                      <span dir="ltr" className="inline-block font-mono-tabular font-bold">
+                        ≥ 80%
+                      </span>
+                    </>
+                  )}
                 </td>
               </tr>
               <tr>
@@ -479,18 +574,27 @@ function EmployeePerformanceDocument({
             ? 'تقييم الكفاءات المهنية | Professional Competency Ratings'
             : 'Professional Competency Ratings'}
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+        <div
+          className={`grid ${
+            printMode ? 'grid-cols-2 gap-2' : 'grid-cols-1 sm:grid-cols-2 gap-2.5'
+          }`}
+        >
           {competencies.map((comp) => (
             <div
               key={comp.en}
-              className="p-3 rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] flex items-center justify-between gap-2 text-[11px]"
+              className={`${
+                printMode ? 'p-2.5' : 'p-3'
+              } rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] flex items-center justify-between gap-2 text-[11px]`}
             >
               <div className="font-bold text-[#3B443B]">
                 {isAr ? comp.ar : comp.en}
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 {evaluation.hasAttendanceData && (
-                  <span className="font-mono-tabular font-black text-[#3B443B]">
+                  <span
+                    dir="ltr"
+                    className="inline-block font-mono-tabular font-black text-[#3B443B]"
+                  >
                     {comp.score}%
                   </span>
                 )}
@@ -551,7 +655,9 @@ function EmployeePerformanceDocument({
               {evaluation.alertsInMonth.map((al) => (
                 <tr key={al.id}>
                   <td className="p-2 border border-[#D8DFD8] font-mono-tabular whitespace-nowrap">
-                    {al.incidentDate}
+                    <span dir="ltr" className="inline-block">
+                      {al.incidentDate}
+                    </span>
                   </td>
                   <td className="p-2 border border-[#D8DFD8]">
                     <div className="font-extrabold text-[#3B443B]">
@@ -583,7 +689,9 @@ function EmployeePerformanceDocument({
                     {al.acknowledgedAt ? (
                       <span className="text-[#166534] font-bold font-mono-tabular">
                         {isAr ? 'تم الاطلاع' : 'Acknowledged'}{' '}
-                        {formatMakkahTimestamp(al.acknowledgedAt)}
+                        <span dir="ltr" className="inline-block">
+                          {formatMakkahTimestamp(al.acknowledgedAt)}
+                        </span>
                       </span>
                     ) : (
                       <span className="text-[#991B1B] font-bold">
@@ -599,7 +707,13 @@ function EmployeePerformanceDocument({
       </div>
 
       {/* Official Digital Stamp & HR Signatures */}
-      <div className="print-avoid-break grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-dashed border-[#C6D2C6] text-xs items-start">
+      <div
+        className={`print-avoid-break grid ${
+          printMode
+            ? 'grid-cols-2 gap-3 pt-2.5'
+            : 'grid-cols-1 sm:grid-cols-2 gap-4 pt-4'
+        } border-t border-dashed border-[#C6D2C6] text-xs items-start`}
+      >
         <div>
           {managerStamp && (
             <OfficialDigitalStampCard
@@ -610,7 +724,11 @@ function EmployeePerformanceDocument({
             />
           )}
         </div>
-        <div className="p-3.5 rounded-xl border border-[#D8DFD8] bg-[#F8FAF8] space-y-3">
+        <div
+          className={`${
+            printMode ? 'p-3 space-y-2' : 'p-3.5 space-y-3'
+          } rounded-xl border border-[#D8DFD8] bg-[#F8FAF8]`}
+        >
           <div className="font-extrabold text-[#3B443B]">
             {isAr
               ? 'توقيع الموظف بالاطلاع | Employee Signature'
@@ -621,18 +739,24 @@ function EmployeePerformanceDocument({
             <strong className="text-[#3B443B]">
               {evaluation.localizedName}
             </strong>{' '}
-            (#{evaluation.user.loginId})
+            <span dir="ltr" className="inline-block font-mono-tabular">
+              (#{evaluation.user.loginId})
+            </span>
           </div>
-          <div className="border-b border-[#3B443B]/40 pt-8" />
+          <div
+            className={`border-b border-[#3B443B]/40 ${
+              printMode ? 'pt-5' : 'pt-8'
+            }`}
+          />
           <div className="text-[10px] text-[#4B5563]">
             {isAr ? 'التاريخ والتوقيع:' : 'Date & Signature:'}
           </div>
         </div>
       </div>
 
-      <div className="flex justify-between items-center pt-2 text-[10px] text-[#525E54]">
+      <div className="flex justify-between items-center pt-1.5 text-[10px] text-[#525E54]">
         <span>Pullman Zamzam Makkah — Safety Department | إدارة السلامة</span>
-        <span className="font-mono-tabular">
+        <span dir="ltr" className="inline-block font-mono-tabular">
           {formatMakkahTimestamp(generatedTimestamp)}
         </span>
       </div>
@@ -681,12 +805,25 @@ export function PrintEmployeePerformanceSheet({
                     ? `كشف تقييم الموارد البشرية (HR) — ${evaluation.localizedName}`
                     : `HR Evaluation Sheet — ${evaluation.localizedName}`}
                 </h2>
-                <p className="text-[11px] text-[#C8D3C9] font-mono-tabular">
-                  {evaluation.evaluationMonth} · #{evaluation.user.loginId} ·{' '}
-                  {isAr ? 'الامتثال النهائي:' : 'Final Score:'}{' '}
-                  {evaluation.hasAttendanceData
-                    ? `${evaluation.finalComplianceScore}%`
-                    : 'لا يوجد دوام مسجل'}
+                <p className="text-[11px] text-[#C8D3C9] font-mono-tabular flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-0.5">
+                  <span dir="ltr" className="inline-block">
+                    {evaluation.evaluationMonth}
+                  </span>
+                  <span aria-hidden="true">•</span>
+                  <span dir="ltr" className="inline-block">
+                    #{evaluation.user.loginId}
+                  </span>
+                  <span aria-hidden="true">•</span>
+                  <span>
+                    {isAr ? 'الامتثال النهائي:' : 'Final Score:'}{' '}
+                    {evaluation.hasAttendanceData ? (
+                      <span dir="ltr" className="inline-block font-extrabold">
+                        {evaluation.finalComplianceScore}%
+                      </span>
+                    ) : (
+                      'لا يوجد دوام مسجل'
+                    )}
+                  </span>
                 </p>
               </div>
             </div>
@@ -712,34 +849,26 @@ export function PrintEmployeePerformanceSheet({
             />
           </div>
 
-          {/* Action Footer: Print / Save PDF + Send to HR Email */}
-          <div className="px-4 sm:px-6 py-3.5 bg-white border-t border-[#D8DFD8] flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-            <div className="flex flex-wrap items-center gap-2">
+          {/* Action Footer: Print / Save PDF + Send to HR Email + Close on one clean row */}
+          <div className="px-4 sm:px-6 py-3 bg-white border-t border-[#D8DFD8] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <button
                 type="button"
                 onClick={handlePrintClick}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs sm:text-sm font-black shadow-xs transition cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs sm:text-sm font-black shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Printer className="w-4 h-4" />
-                <span>
-                  {isAr
-                    ? 'طباعة / حفظ PDF | Print Official Report'
-                    : 'Print Official Report | طباعة / حفظ PDF'}
-                </span>
+                <Printer className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'طباعة / حفظ PDF' : 'Print / Save PDF'}</span>
               </button>
 
               {onSendToHrEmail && (
                 <button
                   type="button"
                   onClick={() => onSendToHrEmail(evaluation)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white text-xs sm:text-sm font-extrabold transition cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
                 >
-                  <Mail className="w-4 h-4 text-[#4ADE80]" />
-                  <span>
-                    {isAr
-                      ? 'إرسال للموارد البشرية | Send to HR'
-                      : 'Send to HR | إرسال للموارد البشرية'}
-                  </span>
+                  <Mail className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                  <span>{isAr ? 'إرسال للموارد البشرية' : 'Send to HR'}</span>
                 </button>
               )}
             </div>
@@ -748,7 +877,7 @@ export function PrintEmployeePerformanceSheet({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#E7ECE7] text-[#3B443B] text-xs font-extrabold transition cursor-pointer"
+                className="px-4 py-2.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#E7ECE7] text-[#3B443B] text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 {isAr ? 'إغلاق' : 'Close'}
               </button>

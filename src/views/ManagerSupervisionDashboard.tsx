@@ -38,6 +38,8 @@ import {
 } from '../types';
 import { getMakkahTodayDateStr } from '../utils/makkahTime';
 import {
+  isHiddenSystemAccount,
+  isQaTestAccount,
   isSupportAccount,
   isSystemAdmin,
   matchesEmployeeIdentifier,
@@ -49,7 +51,8 @@ import {
   SeverityIndicator,
   StatusIndicator,
 } from '../components/StatusIndicator';
-import { isReportAwaitingManagerFinalSeal } from '../utils/supervisorReview';
+import { getRecordRiyadhDateStr } from '../utils/monthlyArchiveExport';
+import { countReportsAwaitingManagerApproval } from '../utils/supervisorReview';
 import type { FinalReportApprovalFilter } from './FinalReportsView';
 import type { TaskStatusFilter } from './TasksView';
 
@@ -72,6 +75,8 @@ export interface ManagerSupervisionDashboardProps {
   onNavigate: (route: RouteId) => void;
   onOpenFilteredTasks?: (filter: TaskStatusFilter) => void;
   onOpenFinalReports?: (filter: FinalReportApprovalFilter) => void;
+  onOpenAdminMinutes?: () => void;
+  onOpenCriticalReports?: () => void;
   onAssignFloorTask?: (floor: string, zoneLabel?: string) => void;
   onInspectReport: (reportId: string) => void;
   onPrintReport: (reportId: string) => void;
@@ -129,7 +134,7 @@ interface StaffRowMetric {
   completedTasks: number;
   remainingTasks: number;
   inspectionsCount: number;
-  completionPct: number;
+  completionPct: number | null;
   avgResponseMinutes: number | null;
   violationsCount: number;
   callCenterMissedCount: number;
@@ -166,6 +171,8 @@ export function ManagerSupervisionDashboard({
   performanceAlerts = [],
   onNavigate,
   onOpenFinalReports,
+  onOpenAdminMinutes,
+  onOpenCriticalReports,
   onAssignFloorTask,
   onInspectReport,
   onPrintReport,
@@ -446,7 +453,9 @@ export function ManagerSupervisionDashboard({
         const denom = memberTasks.length + memberInspections.length;
         const numer = completedTasks + approvedInspections;
         const completionPct =
-          denom > 0 ? Math.round((numer / denom) * 100) : 0;
+          memberTasks.length > 0 && denom > 0
+            ? Math.round((numer / denom) * 100)
+            : null;
 
         // Average response time (minutes) computed from real timestamps on member's tasks/reports
         const responseDurationsMin: number[] = [];
@@ -542,7 +551,7 @@ export function ManagerSupervisionDashboard({
               : `${memberMinutes.length} administrative minute(s) totaling -${totalDeductions} pts.`
           );
         }
-        if (denom > 0 && completionPct < 85) {
+        if (completionPct !== null && completionPct < 85) {
           developmentNotes.push(
             isAr
               ? `نسبة الإنجاز الفردي (${completionPct}%) أقل من المستهدف (85%) خلال الفترة المحددة.`
@@ -579,7 +588,7 @@ export function ManagerSupervisionDashboard({
       })
       .sort((a, b) => {
         if (a.isSupervisor !== b.isSupervisor) return a.isSupervisor ? -1 : 1;
-        return b.completionPct - a.completionPct;
+        return (b.completionPct ?? -1) - (a.completionPct ?? -1);
       });
   }, [
     activeAdminMinutes,
@@ -613,11 +622,11 @@ export function ManagerSupervisionDashboard({
   // Top-level executive summary indicators
   const teamAvgCompletionPct = useMemo(() => {
     const activeRows = staffMetrics.filter(
-      (s) => s.assignedTasks > 0 || s.inspectionsCount > 0
+      (s) => s.assignedTasks > 0 && s.completionPct !== null
     );
     if (activeRows.length === 0) return 0;
     return Math.round(
-      activeRows.reduce((sum, s) => sum + s.completionPct, 0) /
+      activeRows.reduce((sum, s) => sum + (s.completionPct ?? 0), 0) /
         activeRows.length
     );
   }, [staffMetrics]);
@@ -633,11 +642,10 @@ export function ManagerSupervisionDashboard({
     [activeReports]
   );
 
-  const pendingManagerApprovalsCount = useMemo(() => {
-    return activeReports.filter((r) =>
-      isReportAwaitingManagerFinalSeal(r)
-    ).length;
-  }, [activeReports]);
+  const pendingManagerApprovalsCount = useMemo(
+    () => countReportsAwaitingManagerApproval(activeReports),
+    [activeReports]
+  );
 
   const pendingAdminMinutesCount = useMemo(
     () =>
@@ -646,7 +654,37 @@ export function ManagerSupervisionDashboard({
     [activeAdminMinutes]
   );
 
-  const activeMedicalCases = useMemo(() => medicalCases || [], [medicalCases]);
+  // Sync Medical & First-Aid Cases with the active Asia/Riyadh period window (Today / Week / Month)
+  // and exclude hidden system/test accounts so "الشهر" matches Monthly Archive ("الأرشفة الشهرية") exactly.
+  const activeMedicalCases = useMemo(() => {
+    return (medicalCases || []).filter((mc) => {
+      if (
+        isSupportAccount({ id: mc.createdById || '', loginId: mc.createdById || '' }) ||
+        isQaTestAccount({ id: mc.createdById || '', loginId: mc.createdById || '' })
+      ) {
+        return false;
+      }
+      const cleanName = String(mc.createdByName || '').trim().toLowerCase();
+      if (
+        cleanName.includes('تجربة مشرف سلامة') ||
+        cleanName.includes('الدعم الفني') ||
+        cleanName === 'technical support' ||
+        cleanName === 'qa.tester'
+      ) {
+        return false;
+      }
+      if (mc.createdById) {
+        const matched = users.find(
+          (u) => u.id === mc.createdById || u.loginId === mc.createdById
+        );
+        if (matched && isHiddenSystemAccount(matched)) {
+          return false;
+        }
+      }
+      const caseDate = getRecordRiyadhDateStr(mc.date, mc.createdAt);
+      return Boolean(caseDate) && caseDate >= rangeStartStr && caseDate <= todayStr;
+    });
+  }, [medicalCases, users, rangeStartStr, todayStr]);
 
   const unsignedMedicalCasesCount = useMemo(
     () => activeMedicalCases.filter((mc) => !mc.dutyManagerSignature).length,
@@ -727,7 +765,11 @@ export function ManagerSupervisionDashboard({
       row.completedTasks,
       row.remainingTasks,
       row.inspectionsCount,
-      `${row.completionPct}%`,
+      row.completionPct === null
+        ? isAr
+          ? 'لا توجد مهام'
+          : '—'
+        : `${row.completionPct}%`,
       formatDurationMinutes(row.avgResponseMinutes, lang),
       row.violationsCount,
       row.callCenterMissedCount,
@@ -846,73 +888,103 @@ export function ManagerSupervisionDashboard({
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-        <div className="bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => onNavigate('oversight')}
+          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-right w-full transition cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        >
+          <div className="flex items-center justify-between pointer-events-none">
             <p className="text-xs font-bold text-[#5E6A5E]">
               {isAr ? 'تغطية طوابق الفندق' : 'Hotel Floor Coverage'}
             </p>
             <Building2 className="w-4 h-4 text-[#16A34A]" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2">
+          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
             {hotelCoveragePct}%
           </p>
-          <p className="text-[11px] text-[#6B766B] mt-1">
+          <p className="text-[11px] text-[#6B766B] mt-1 pointer-events-none">
             {isAr
               ? `${periodReports.length} جولة وبلاغ في الفترة`
               : `${periodReports.length} active rounds/reports`}
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => onNavigate('employee_performance')}
+          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-right w-full transition cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        >
+          <div className="flex items-center justify-between pointer-events-none">
             <p className="text-xs font-bold text-[#5E6A5E]">
               {isAr ? 'متوسط إنجاز الفريق' : 'Team Avg Completion'}
             </p>
             <UserCheck className="w-4 h-4 text-[#16A34A]" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2">
+          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
             {teamAvgCompletionPct}%
           </p>
-          <p className="text-[11px] text-[#6B766B] mt-1">
+          <p className="text-[11px] text-[#6B766B] mt-1 pointer-events-none">
             {isAr
               ? `${staffMetrics.length} موظف ومشرف نشط`
               : `${staffMetrics.length} active staff & supervisors`}
           </p>
-        </div>
+        </button>
 
-        <div className="bg-white rounded-2xl border border-[#DCE3DC] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => {
+            if (pendingManagerApprovalsCount > 0) {
+              if (onOpenFinalReports) {
+                onOpenFinalReports('awaiting_manager');
+              } else {
+                onNavigate('final_reports');
+              }
+            } else if (onOpenCriticalReports) {
+              onOpenCriticalReports();
+            } else {
+              onNavigate('reports_archive');
+            }
+          }}
+          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-right w-full transition cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        >
+          <div className="flex items-center justify-between pointer-events-none">
             <p className="text-xs font-bold text-[#5E6A5E]">
               {isAr ? 'بلاغات حرجة مفتوحة' : 'Open Critical Reports'}
             </p>
             <ShieldAlert className="w-4 h-4 text-rose-600" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2">
+          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
             {openCriticalReportsCount}
           </p>
-          <p className="text-[11px] text-[#6B766B] mt-1">
+          <p className="text-[11px] text-[#6B766B] mt-1 pointer-events-none">
             {isAr
               ? `${pendingManagerApprovalsCount} بانتظار اعتماد المدير`
               : `${pendingManagerApprovalsCount} awaiting manager sign-off`}
           </p>
-        </div>
+        </button>
 
         <button
           type="button"
-          onClick={() => onNavigate('admin_minutes')}
-          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-start transition cursor-pointer"
+          onClick={() => {
+            if (onOpenAdminMinutes) {
+              onOpenAdminMinutes();
+            } else {
+              onNavigate('admin_minutes');
+            }
+          }}
+          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-right w-full transition cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none] [-webkit-user-select:none]"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pointer-events-none">
             <p className="text-xs font-bold text-[#5E6A5E]">
               {isAr ? 'المحاضر الإدارية' : 'Administrative Minutes'}
             </p>
             <FileWarning className="w-4 h-4 text-amber-600" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2">
+          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
             {activeAdminMinutes.length}
           </p>
           <p
-            className={`text-[11px] mt-1 ${
+            className={`text-[11px] mt-1 pointer-events-none ${
               pendingAdminMinutesCount > 0
                 ? 'text-amber-700 font-bold'
                 : 'text-[#6B766B]'
@@ -931,19 +1003,19 @@ export function ManagerSupervisionDashboard({
         <button
           type="button"
           onClick={() => onNavigate('medical_cases')}
-          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-start transition cursor-pointer"
+          className="bg-white rounded-2xl border border-[#DCE3DC] hover:border-[#3B443B]/40 p-4 sm:p-5 text-right w-full transition cursor-pointer select-none touch-manipulation [-webkit-touch-callout:none] [-webkit-user-select:none]"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between pointer-events-none">
             <p className="text-xs font-bold text-[#5E6A5E]">
               {isAr ? 'الحالات الإسعافية' : 'Medical & First-Aid Cases'}
             </p>
             <HeartPulse className="w-4 h-4 text-rose-600" />
           </div>
-          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2">
+          <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
             {activeMedicalCases.length}
           </p>
           <p
-            className={`text-[11px] mt-1 ${
+            className={`text-[11px] mt-1 pointer-events-none ${
               unsignedMedicalCasesCount > 0
                 ? 'text-rose-700 font-bold'
                 : 'text-[#6B766B]'
@@ -1224,9 +1296,9 @@ export function ManagerSupervisionDashboard({
               ) : (
                 filteredStaffMetrics.map((row) => {
                   const pctTone =
-                    row.completionPct >= 85
+                    row.completionPct !== null && row.completionPct >= 85
                       ? 'bg-[#16A34A]'
-                      : row.completionPct >= 60
+                      : row.completionPct !== null && row.completionPct >= 60
                         ? 'bg-amber-500'
                         : 'bg-rose-600';
                   return (
@@ -1256,17 +1328,23 @@ export function ManagerSupervisionDashboard({
                         {row.remainingTasks}
                       </td>
                       <td className="px-4 py-3 min-w-[140px]">
-                        <div className="flex items-center gap-2">
-                          <div className="flex-1 h-2 rounded-full bg-[#E6ECE6] overflow-hidden">
-                            <div
-                              className={`h-full rounded-full ${pctTone}`}
-                              style={{ width: `${row.completionPct}%` }}
-                            />
-                          </div>
-                          <span className="font-mono-tabular font-black text-xs text-[#1E251E] w-9 text-end">
-                            {row.completionPct}%
+                        {row.completionPct === null ? (
+                          <span className="text-xs font-bold text-[#6B766B]">
+                            {isAr ? '— لا توجد مهام' : '— No tasks'}
                           </span>
-                        </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 h-2 rounded-full bg-[#E6ECE6] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${pctTone}`}
+                                style={{ width: `${row.completionPct}%` }}
+                              />
+                            </div>
+                            <span className="font-mono-tabular font-black text-xs text-[#1E251E] w-9 text-end">
+                              {row.completionPct}%
+                            </span>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-center font-mono-tabular font-bold text-[#4B554B]">
                         {formatDurationMinutes(row.avgResponseMinutes, lang)}
@@ -1585,7 +1663,9 @@ export function ManagerSupervisionDashboard({
                     {isAr ? 'الإنجاز الفردي' : 'Completion'}
                   </p>
                   <p className="text-xl font-black font-mono-tabular text-[#1E251E] mt-1">
-                    {selectedStaff.completionPct}%
+                    {selectedStaff.completionPct === null
+                      ? '—'
+                      : `${selectedStaff.completionPct}%`}
                   </p>
                 </div>
                 <div className="rounded-xl bg-[#F6F8F6] border border-[#E2E8E2] p-3">

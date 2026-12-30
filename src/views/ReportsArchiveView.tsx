@@ -18,7 +18,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { DeliveryChannelBadge } from '../components/DeliveryChannelField';
 import {
   PullmanLogTablePrintPortal,
@@ -66,9 +66,13 @@ export interface ReportsArchiveViewProps {
   onRequestVoidReport?: (report: HseReport) => void;
   onAdminEditReport?: (report: HseReport) => void;
   onAdminDeleteReport?: (report: HseReport) => void;
+  initialStatusFilter?: ArchiveStatusFilter | null;
+  onConsumeInitialStatusFilter?: () => void;
+  initialCriticalOpenOnly?: boolean;
+  onConsumeInitialCriticalOpenOnly?: () => void;
 }
 
-type ArchiveStatusFilter =
+export type ArchiveStatusFilter =
   | 'all'
   | 'open'
   | 'pending_supervisor'
@@ -227,6 +231,10 @@ export function ReportsArchiveView({
   onRequestVoidReport,
   onAdminEditReport,
   onAdminDeleteReport,
+  initialStatusFilter,
+  onConsumeInitialStatusFilter,
+  initialCriticalOpenOnly,
+  onConsumeInitialCriticalOpenOnly,
 }: ReportsArchiveViewProps) {
   // Strictly Technical Support (`0000` / `الدعم الفني`) ONLY for inline edit/delete controls
   const isSupportUser = isTechSupport(user);
@@ -238,8 +246,27 @@ export function ReportsArchiveView({
   const [trackFilter, setTrackFilter] = useState<'all' | UnifiedWorkflowTrack>(
     'all'
   );
-  const [statusFilter, setStatusFilter] = useState<ArchiveStatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<ArchiveStatusFilter>(
+    initialStatusFilter || 'all'
+  );
+  const [criticalOpenOnly, setCriticalOpenOnly] = useState<boolean>(
+    Boolean(initialCriticalOpenOnly)
+  );
   const [isPrintingLog, setIsPrintingLog] = useState(false);
+
+  useEffect(() => {
+    if (!initialStatusFilter) return;
+    setStatusFilter(initialStatusFilter);
+    setCriticalOpenOnly(false);
+    onConsumeInitialStatusFilter?.();
+  }, [initialStatusFilter, onConsumeInitialStatusFilter]);
+
+  useEffect(() => {
+    if (!initialCriticalOpenOnly) return;
+    setStatusFilter('all');
+    setCriticalOpenOnly(true);
+    onConsumeInitialCriticalOpenOnly?.();
+  }, [initialCriticalOpenOnly, onConsumeInitialCriticalOpenOnly]);
 
   // Resubmit Modal for Returned Reports
   const [editingReport, setEditingReport] = useState<HseReport | null>(null);
@@ -297,6 +324,15 @@ export function ReportsArchiveView({
 
   const filtered = useMemo(() => {
     return visibleBase.filter((r) => {
+      if (criticalOpenOnly) {
+        if (
+          isReportCancelled(r) ||
+          isReportFinalApproved(r) ||
+          (r.severity !== 'high' && r.severity !== 'critical')
+        ) {
+          return false;
+        }
+      }
       if (statusFilter === 'cancelled' && !isReportCancelled(r)) return false;
       if (statusFilter === 'open' && !isReportOpen(r)) return false;
       if (
@@ -328,7 +364,7 @@ export function ReportsArchiveView({
         (r.cancellationReason || '').toLowerCase().includes(q)
       );
     });
-  }, [visibleBase, statusFilter, trackFilter, searchQuery]);
+  }, [visibleBase, statusFilter, trackFilter, searchQuery, criticalOpenOnly]);
 
   const handleOpenResubmit = (r: HseReport) => {
     setEditingReport(r);
@@ -429,7 +465,10 @@ export function ReportsArchiveView({
             <button
               key={tab.key}
               type="button"
-              onClick={() => setStatusFilter(tab.key)}
+              onClick={() => {
+                setStatusFilter(tab.key);
+                setCriticalOpenOnly(false);
+              }}
               className={`rounded-xl px-3 py-2.5 border text-start transition cursor-pointer flex items-center justify-between gap-2 ${
                 active
                   ? 'bg-[#3B443B] text-white border-[#3B443B] shadow-xs'

@@ -419,6 +419,7 @@ import {
 } from './utils/taskConfirmations';
 import {
   classifyReportApprovalTrack,
+  countReportsAwaitingManagerApproval,
   getSupervisorPendingReviewSummary,
   isIncidentInvestigationReturned,
   isReportAwaitingManagerFinalSeal,
@@ -441,6 +442,7 @@ import {
 import type { FirstAidTaskDispatchPayload } from './views/FieldReportsView';
 import type { FinalReportApprovalFilter } from './views/FinalReportsView';
 import type { IncidentInvestigationSubmitPayload } from './views/IncidentInvestigationView';
+import type { ArchiveStatusFilter } from './views/ReportsArchiveView';
 import type {
   PrefilledDirective,
   TaskStatusFilter,
@@ -643,6 +645,11 @@ export default function App() {
     useState<TaskStatusFilter | null>(null);
   const [pendingFinalReportsFilter, setPendingFinalReportsFilter] =
     useState<FinalReportApprovalFilter | null>(null);
+  const [pendingArchiveStatusFilter, setPendingArchiveStatusFilter] =
+    useState<ArchiveStatusFilter | null>(null);
+  const [pendingArchiveCriticalOpenOnly, setPendingArchiveCriticalOpenOnly] =
+    useState(false);
+  const [adminMinutesResetNonce, setAdminMinutesResetNonce] = useState(0);
   const [hotelAreasModalOpen, setHotelAreasModalOpen] = useState(false);
   const [dailyAxesModalOpen, setDailyAxesModalOpen] = useState(false);
   const [savingDailyAxes, setSavingDailyAxes] = useState(false);
@@ -850,6 +857,22 @@ export default function App() {
       setLastSyncedTime(label);
     }
   }, []);
+
+  const lastCloudReadErrorToastAtRef = useRef<number>(0);
+  const notifyCloudReadFailure = useCallback(
+    (source: string, err: unknown) => {
+      console.warn(`[HSE Cloud Read Error: ${source}]`, err);
+      const now = Date.now();
+      if (now - lastCloudReadErrorToastAtRef.current >= 12_000) {
+        lastCloudReadErrorToastAtRef.current = now;
+        pushToast(
+          'تعذّر تحديث البيانات من السحابة — تأكد من الاتصال',
+          'warning'
+        );
+      }
+    },
+    [pushToast]
+  );
 
   useEffect(() => {
     return onQuotaStateChange((exhausted) => {
@@ -1448,6 +1471,10 @@ export default function App() {
             ? prev
             : prev.filter((n) => activeRemoteIds.has(n.id) && !deletedIds.has(n.id))
         );
+      },
+      (err) => {
+        if (!listenerActive) return;
+        notifyCloudReadFailure('notifications', err);
       }
     );
 
@@ -1558,6 +1585,7 @@ export default function App() {
     activeUserRolesKey,
     isPreviewMode,
     markCloudSynced,
+    notifyCloudReadFailure,
     pushToast,
   ]);
 
@@ -2410,9 +2438,9 @@ export default function App() {
     ).filter((d) => getDailyReportEffectiveStage(d) === 'pending_manager').length;
 
     const pendingSupervisor = supervisorPendingSummary.totalPendingCount;
-    const awaitingManagerSealCount = state.reports.filter((r) =>
-      isReportAwaitingManagerFinalSeal(r)
-    ).length;
+    const awaitingManagerSealCount = countReportsAwaitingManagerApproval(
+      state.reports
+    );
     const pendingInvestigationsForManager = state.reports.filter(
       (r) =>
         isIncidentInvestigationReport(r) &&
@@ -2681,10 +2709,17 @@ export default function App() {
     openActiveWorks.length,
   ]);
 
+  const isRouteAccessibleInNav =
+    routes.some((r) => r.id === activeRoute) ||
+    (activeRoute === 'admin_minutes' &&
+      Boolean(activeUser) &&
+      isSystemAdmin(activeUser) &&
+      routes.some((r) => r.id === 'employee_performance'));
+
   const effectiveRoute: RouteId =
     activeUser &&
     canAccessRouteForUser(activeRoute, activeUser) &&
-    routes.some((r) => r.id === activeRoute)
+    isRouteAccessibleInNav
       ? activeRoute
       : 'dashboard';
 
@@ -2770,9 +2805,232 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [activeUser?.id, activeUser?.role, activeRoute, effectiveRoute]);
 
+  // Silent automatic PWA updates:
+  // Checks registration.update() on launch and visibilitychange/pageshow,
+  // guards controllerchange so reload happens at most ONCE per update,
+  // and defers reloading while the user is actively typing, editing an unsaved form,
+  // or interacting with an open dialog/modal (zero banners or popups).
+  const hasReloadedForSwUpdateRef = useRef(false);
+  const pendingSilentSwReloadRef = useRef(false);
+  const hasUnsavedFormActivityRef = useRef(false);
+  const lastFormActivityAtRef = useRef(0);
+  const lastSwUpdateCheckAtRef = useRef(0);
+  const prevRouteForSwUpdateRef = useRef<RouteId>(effectiveRoute);
+
+  const isUserActivelyEditingForSwReload = useCallback((): boolean => {
+    if (typeof document === 'undefined') return false;
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl) {
+      const tag = activeEl.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
+        return true;
+      }
+      if (tag === 'INPUT') {
+        const inputType = ((activeEl as HTMLInputElement).type || 'text').toLowerCase();
+        if (
+          inputType !== 'button' &&
+          inputType !== 'submit' &&
+          inputType !== 'reset' &&
+          inputType !== 'hidden'
+        ) {
+          return true;
+        }
+      }
+    }
+    if (document.querySelector('[role="dialog"], [aria-modal="true"]')) {
+      return true;
+    }
+    if (hasUnsavedFormActivityRef.current) {
+      return true;
+    }
+    if (
+      lastFormActivityAtRef.current > 0 &&
+      Date.now() - lastFormActivityAtRef.current < 15000
+    ) {
+      return true;
+    }
+    return false;
+  }, []);
+
+  const trySilentSwReloadOnce = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    if (hasReloadedForSwUpdateRef.current) return;
+
+    const reloadGuardKey = '__pullman_pwa_sw_reloaded_at';
+    try {
+      const lastReloadAt = Number(sessionStorage.getItem(reloadGuardKey) || '0');
+      if (lastReloadAt > 0 && Date.now() - lastReloadAt < 15000) {
+        hasReloadedForSwUpdateRef.current = true;
+        pendingSilentSwReloadRef.current = false;
+        return;
+      }
+    } catch {
+      // Ignore storage access errors in restricted webviews
+    }
+
+    if (isUserActivelyEditingForSwReload()) {
+      pendingSilentSwReloadRef.current = true;
+      return;
+    }
+
+    hasReloadedForSwUpdateRef.current = true;
+    pendingSilentSwReloadRef.current = false;
+    try {
+      sessionStorage.setItem(reloadGuardKey, String(Date.now()));
+    } catch {
+      // Non-fatal
+    }
+    window.location.reload();
+  }, [isUserActivelyEditingForSwReload]);
+
+  useEffect(() => {
+    if (
+      !import.meta.env.PROD ||
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator)
+    ) {
+      return;
+    }
+
+    let hadControllerOnMount = Boolean(navigator.serviceWorker.controller);
+
+    const isEditableFieldTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+        return true;
+      }
+      if (tag === 'INPUT') {
+        const inputEl = target as HTMLInputElement;
+        const tpe = (inputEl.type || 'text').toLowerCase();
+        // Ignore pure search boxes outside forms; protect all real form entry fields
+        if (tpe === 'search' && !inputEl.closest('form')) return false;
+        if (tpe === 'button' || tpe === 'submit' || tpe === 'reset' || tpe === 'hidden') {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    };
+
+    const handleFormInputActivity = (event: Event) => {
+      if (isEditableFieldTarget(event.target)) {
+        hasUnsavedFormActivityRef.current = true;
+        lastFormActivityAtRef.current = Date.now();
+      }
+    };
+
+    const handleFormSubmit = () => {
+      // Form submitted: clear dirty flag but keep a 15s quiet window so async Firestore saves complete safely
+      hasUnsavedFormActivityRef.current = false;
+      lastFormActivityAtRef.current = Date.now();
+    };
+
+    const checkForSwUpdate = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastSwUpdateCheckAtRef.current < 15000) return;
+      lastSwUpdateCheckAtRef.current = now;
+
+      const inspectRegistration = (reg: ServiceWorkerRegistration | undefined) => {
+        if (!reg) return;
+        if (reg.waiting) {
+          try {
+            reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          } catch {
+            // Non-fatal
+          }
+        }
+        reg.update().catch(() => {});
+      };
+
+      navigator.serviceWorker
+        .getRegistration('/')
+        .then((reg) => {
+          if (reg) {
+            inspectRegistration(reg);
+            return;
+          }
+          return navigator.serviceWorker
+            .getRegistration()
+            .then((fallbackReg) => {
+              if (fallbackReg) {
+                inspectRegistration(fallbackReg);
+              } else {
+                navigator.serviceWorker.ready
+                  .then((readyReg) => inspectRegistration(readyReg))
+                  .catch(() => {});
+              }
+            });
+        })
+        .catch(() => {});
+    };
+
+    const handleControllerChange = () => {
+      if (!hadControllerOnMount) {
+        hadControllerOnMount = true;
+        return;
+      }
+      trySilentSwReloadOnce();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (pendingSilentSwReloadRef.current && !isUserActivelyEditingForSwReload()) {
+        trySilentSwReloadOnce();
+        return;
+      }
+      checkForSwUpdate(false);
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      if (pendingSilentSwReloadRef.current && !isUserActivelyEditingForSwReload()) {
+        trySilentSwReloadOnce();
+        return;
+      }
+      checkForSwUpdate(false);
+    };
+
+    document.addEventListener('input', handleFormInputActivity, true);
+    document.addEventListener('change', handleFormInputActivity, true);
+    document.addEventListener('submit', handleFormSubmit, true);
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
+
+    // Check immediately on launch
+    checkForSwUpdate(true);
+
+    return () => {
+      document.removeEventListener('input', handleFormInputActivity, true);
+      document.removeEventListener('change', handleFormInputActivity, true);
+      document.removeEventListener('submit', handleFormSubmit, true);
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [isUserActivelyEditingForSwReload, trySilentSwReloadOnce]);
+
+  // If a silent SW reload was deferred while editing a form, safely execute it once the user navigates away
+  useEffect(() => {
+    if (prevRouteForSwUpdateRef.current === effectiveRoute) return;
+    prevRouteForSwUpdateRef.current = effectiveRoute;
+    hasUnsavedFormActivityRef.current = false;
+
+    if (!import.meta.env.PROD || !pendingSilentSwReloadRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (pendingSilentSwReloadRef.current && !isUserActivelyEditingForSwReload()) {
+        trySilentSwReloadOnce();
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [effectiveRoute, isUserActivelyEditingForSwReload, trySilentSwReloadOnce]);
+
   const currentPageTitle =
     routes.find((r) => r.id === effectiveRoute)?.label ||
-    t(state.lang, 'navDashboard');
+    (effectiveRoute === 'admin_minutes'
+      ? t(state.lang, 'navAdminMinutes')
+      : t(state.lang, 'navDashboard'));
 
   const isNotificationForUser = useCallback(
     (n: HseNotification, user: UserAccount): boolean => {
@@ -6590,6 +6848,7 @@ export default function App() {
     const verifiedReports = latest.reports.filter(
       (r) =>
         requestedReportIds.has(r.id) &&
+        !isIncidentInvestigationReport(r) &&
         (r.category === 'inspection'
           ? isInspectionPurgeable(r)
           : isFieldReportPurgeable(r))
@@ -8195,6 +8454,10 @@ export default function App() {
       case 'dashboard':
         needed.add('reports');
         needed.add('tasks');
+        if (isSystemAdmin(activeUser)) {
+          needed.add('medical_cases');
+          needed.add('admin_minutes');
+        }
         break;
       case 'reports':
       case 'reports_archive':
@@ -8250,11 +8513,21 @@ export default function App() {
         needed.add('medical_cases');
         break;
       case 'supervisor_review':
+        needed.add('reports');
+        needed.add('tasks');
+        if (!isIsolated) {
+          needed.add('supervisor_daily_reports');
+        }
+        break;
       case 'final_reports':
         needed.add('reports');
         needed.add('tasks');
         if (!isIsolated) {
           needed.add('supervisor_daily_reports');
+          needed.add('medical_cases');
+          needed.add('shift_attendances');
+          needed.add('admin_minutes');
+          needed.add('performance_alerts');
         }
         break;
       case 'kpi':
@@ -8372,7 +8645,9 @@ export default function App() {
     if (needed.has('shift_handovers')) {
       tasksToRun.push(
         (attendancesLoadPromise
-          ? attendancesLoadPromise
+          ? attendancesLoadPromise.catch(
+              () => stateRef.current.shiftAttendances || []
+            )
           : Promise.resolve(stateRef.current.shiftAttendances || [])
         ).then((effectiveAttendances) =>
           loadShiftHandoversFromFirestore(scope, {
@@ -8436,9 +8711,24 @@ export default function App() {
     }
 
     if (tasksToRun.length > 0) {
-      void Promise.allSettled(tasksToRun).then(() => {
+      void Promise.allSettled(tasksToRun).then((results) => {
         if (cancelled) return;
-        markCloudSynced();
+        const rejected = results.filter(
+          (r): r is PromiseRejectedResult => r.status === 'rejected'
+        );
+        const fulfilledCount = results.length - rejected.length;
+
+        if (rejected.length > 0) {
+          notifyCloudReadFailure(`route:${effectiveRoute}`, rejected[0].reason);
+          if (fulfilledCount === 0) {
+            setCloudSyncStatus(isWriteQuotaExhausted() ? 'quota' : 'offline');
+          } else {
+            markCloudSynced();
+          }
+        } else {
+          markCloudSynced();
+        }
+
         if (
           effectiveRoute === 'supervisor_daily_report' &&
           loadedOperationalCollectionsRef.current.has('dailyReports') &&
@@ -8470,6 +8760,7 @@ export default function App() {
     profileModalOpen,
     notificationsOpen,
     markCloudSynced,
+    notifyCloudReadFailure,
     updateLocalState,
   ]);
 
@@ -8485,49 +8776,28 @@ export default function App() {
       (effectiveRoute === 'supervisor_review' || effectiveRoute === 'final_reports')
     ) {
       unsubs.push(
-        subscribeToPendingReportsQueue((pendingReports) => {
-          updateLocalState((prev) => {
-            const byId = new Map<string, HseReport>();
-            for (const r of prev.reports || []) byId.set(r.id, r);
-            for (const r of pendingReports) byId.set(r.id, r);
-            const merged = Array.from(byId.values()).sort(
-              (a, b) =>
-                (Date.parse(b.createdAt || '') || 0) -
-                (Date.parse(a.createdAt || '') || 0)
-            );
-            return { ...prev, reports: merged };
-          });
-        })
+        subscribeToPendingReportsQueue(
+          (pendingReports) => {
+            updateLocalState((prev) => {
+              const byId = new Map<string, HseReport>();
+              for (const r of prev.reports || []) byId.set(r.id, r);
+              for (const r of pendingReports) byId.set(r.id, r);
+              const merged = Array.from(byId.values()).sort(
+                (a, b) =>
+                  (Date.parse(b.createdAt || '') || 0) -
+                  (Date.parse(a.createdAt || '') || 0)
+              );
+              return { ...prev, reports: merged };
+            });
+          },
+          (err) => {
+            notifyCloudReadFailure('pending_reports_queue', err);
+          }
+        )
       );
       unsubs.push(
-        subscribeToPendingTasksQueue((pendingTasks) => {
-          updateLocalState((prev) => {
-            const byId = new Map<string, HseTask>();
-            for (const tk of prev.tasks || []) byId.set(tk.id, tk);
-            for (const tk of pendingTasks) byId.set(tk.id, tk);
-            const merged = Array.from(byId.values()).sort(
-              (a, b) =>
-                (Date.parse(b.createdAt || '') || 0) -
-                (Date.parse(a.createdAt || '') || 0)
-            );
-            return { ...prev, tasks: merged };
-          });
-        })
-      );
-    } else if (effectiveRoute === 'tasks') {
-      if (isIsolated) {
-        unsubs.push(
-          subscribeToTasks(
-            (remoteTasks) => {
-              updateLocalState((prev) => ({ ...prev, tasks: remoteTasks }));
-            },
-            undefined,
-            scope
-          )
-        );
-      } else {
-        unsubs.push(
-          subscribeToPendingTasksQueue((pendingTasks) => {
+        subscribeToPendingTasksQueue(
+          (pendingTasks) => {
             updateLocalState((prev) => {
               const byId = new Map<string, HseTask>();
               for (const tk of prev.tasks || []) byId.set(tk.id, tk);
@@ -8539,7 +8809,45 @@ export default function App() {
               );
               return { ...prev, tasks: merged };
             });
-          })
+          },
+          (err) => {
+            notifyCloudReadFailure('pending_tasks_queue', err);
+          }
+        )
+      );
+    } else if (effectiveRoute === 'tasks') {
+      if (isIsolated) {
+        unsubs.push(
+          subscribeToTasks(
+            (remoteTasks) => {
+              updateLocalState((prev) => ({ ...prev, tasks: remoteTasks }));
+            },
+            (err) => {
+              notifyCloudReadFailure('tasks_live', err);
+            },
+            scope
+          )
+        );
+      } else {
+        unsubs.push(
+          subscribeToPendingTasksQueue(
+            (pendingTasks) => {
+              updateLocalState((prev) => {
+                const byId = new Map<string, HseTask>();
+                for (const tk of prev.tasks || []) byId.set(tk.id, tk);
+                for (const tk of pendingTasks) byId.set(tk.id, tk);
+                const merged = Array.from(byId.values()).sort(
+                  (a, b) =>
+                    (Date.parse(b.createdAt || '') || 0) -
+                    (Date.parse(a.createdAt || '') || 0)
+                );
+                return { ...prev, tasks: merged };
+              });
+            },
+            (err) => {
+              notifyCloudReadFailure('pending_tasks_queue', err);
+            }
+          )
         );
       }
     }
@@ -8552,6 +8860,7 @@ export default function App() {
     activeUser?.role,
     activeUserRolesKey,
     effectiveRoute,
+    notifyCloudReadFailure,
     updateLocalState,
   ]);
 
@@ -12169,6 +12478,16 @@ export default function App() {
                     setPendingFinalReportsFilter(filter);
                     setActiveRoute('final_reports');
                   }}
+                  onOpenAdminMinutes={() => {
+                    setAdminMinutePreselect(null);
+                    setAdminMinutesResetNonce((n) => n + 1);
+                    setActiveRoute('admin_minutes');
+                  }}
+                  onOpenCriticalReports={() => {
+                    setPendingArchiveStatusFilter(null);
+                    setPendingArchiveCriticalOpenOnly(true);
+                    setActiveRoute('reports_archive');
+                  }}
                   onAssignFloorTask={(fl, zoneLabel) => {
                     setPrefilledDirective({
                       floor: fl,
@@ -12199,7 +12518,7 @@ export default function App() {
                   onPrintKpi={handlePrintKpi}
                   onShareKpi={(summary) => setSharingKpi(summary)}
                   onEmailKpi={handleOpenEmailForKpi}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                 />
               )}
 
@@ -12213,7 +12532,7 @@ export default function App() {
                   onSignMedicalCase={handleSignMedicalCase}
                   onPrintMedicalCase={handlePrintMedicalCase}
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                   canManageRecords={canManageAllRecords}
                   onAdminEditMedicalCase={(mc) =>
                     openAdminEdit({ kind: 'medical_case', record: mc })
@@ -12292,7 +12611,7 @@ export default function App() {
                     );
                   }}
                   onDispatchTask={handleCreateTask}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                 />
               )}
 
@@ -12392,7 +12711,7 @@ export default function App() {
                       : undefined
                   }
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                   canManageRecords={canManageAllRecords}
                   onAdminEditTask={(tk) =>
                     openAdminEdit({ kind: 'task', record: tk })
@@ -12439,13 +12758,25 @@ export default function App() {
                   onShareWhatsApp={handleOpenWhatsAppShare}
                   onViewAutomatedDispatch={(r) => setDispatchedReport(r)}
                   onNavigateToSubmitFieldReport={() => setActiveRoute('reports')}
-                  onNavigateToAdminMinutes={() => setActiveRoute('admin_minutes')}
+                  onNavigateToAdminMinutes={() => {
+                    setAdminMinutePreselect(null);
+                    setAdminMinutesResetNonce((n) => n + 1);
+                    setActiveRoute('admin_minutes');
+                  }}
                   onRequestVoidReport={handleRequestVoidReport}
                   onAdminEditReport={(r) =>
                     openAdminEdit({ kind: 'report', record: r })
                   }
                   onAdminDeleteReport={(r) =>
                     openAdminDelete({ kind: 'report', record: r })
+                  }
+                  initialStatusFilter={pendingArchiveStatusFilter}
+                  onConsumeInitialStatusFilter={() =>
+                    setPendingArchiveStatusFilter(null)
+                  }
+                  initialCriticalOpenOnly={pendingArchiveCriticalOpenOnly}
+                  onConsumeInitialCriticalOpenOnly={() =>
+                    setPendingArchiveCriticalOpenOnly(false)
                   }
                 />
               )}
@@ -12489,7 +12820,11 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => navigateRoute('admin_minutes')}
+                          onClick={() => {
+                            setAdminMinutePreselect(null);
+                            setAdminMinutesResetNonce((n) => n + 1);
+                            navigateRoute('admin_minutes');
+                          }}
                           className={`flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-black transition cursor-pointer ${
                             !showingPerformanceTab
                               ? 'bg-[#3B443B] text-[#4ADE80] shadow-xs'
@@ -12567,6 +12902,7 @@ export default function App() {
                           adminMinutePreselect?.employeeId ?? null
                         }
                         preselectNonce={adminMinutePreselect?.nonce ?? 0}
+                        resetToActiveTabNonce={adminMinutesResetNonce}
                       />
                     )}
                   </div>
@@ -12585,7 +12921,7 @@ export default function App() {
                   onTransferOfficerShift={handleTransferOfficerShift}
                   onApproveAndLockAttendance={handleApproveAndLockShiftAttendance}
                   onUnlockAttendance={handleUnlockShiftAttendance}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                   canManageRecords={canManageAllRecords}
                   onAdminEditAttendance={(rec) =>
                     openAdminEdit({ kind: 'shift_attendance', record: rec })
@@ -12612,7 +12948,7 @@ export default function App() {
                   onCreateHandover={handleCreateShiftHandover}
                   onConfirmHandover={handleConfirmShiftHandover}
                   onPrintHandover={handlePrintShiftHandover}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                   canManageRecords={canManageAllRecords}
                   onAdminEditHandover={(rec) =>
                     openAdminEdit({ kind: 'shift_handover', record: rec })
@@ -12646,7 +12982,7 @@ export default function App() {
                   onUnlockDailyReport={handleUnlockDailyReport}
                   onPrintDailyReport={handlePrintDailyReport}
                   onPreviewPhoto={(src) => setLightboxPhoto(src)}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                   canManageRecords={canManageAllRecords}
                   onAdminEditDailyReport={(dr) =>
                     openAdminEdit({ kind: 'daily_report', record: dr })
@@ -12744,6 +13080,8 @@ export default function App() {
                   canAccessMonthlyArchive={canAccessMonthlyArchive}
                   medicalCases={state.medicalCases || []}
                   shiftAttendances={state.shiftAttendances || []}
+                  adminMinutes={state.adminMinutes || []}
+                  performanceAlerts={state.performanceAlerts || []}
                   users={state.users}
                   onExecuteMonthlySafePurge={handleExecuteMonthlySafePurge}
                 />
@@ -12812,7 +13150,7 @@ export default function App() {
                   }}
                   onInspectReport={(id) => setInspectedReportId(id)}
                   onCreateTask={handleCreateTask}
-                  onToast={(msg, variant) => pushToast(msg, variant)}
+                  onToast={pushToast}
                 />
               )}
 
@@ -12922,7 +13260,7 @@ export default function App() {
           lang={state.lang}
           report={whatsappReport}
           onClose={() => setWhatsappReport(null)}
-          onToast={(msg, variant) => pushToast(msg, variant)}
+          onToast={pushToast}
         />
       )}
 
@@ -12931,7 +13269,7 @@ export default function App() {
           lang={state.lang}
           summary={sharingKpi}
           onClose={() => setSharingKpi(null)}
-          onToast={(msg, variant) => pushToast(msg, variant)}
+          onToast={pushToast}
         />
       )}
 
@@ -13348,7 +13686,7 @@ export default function App() {
             setEmailSendError(null);
             setEmailDraft(draft);
           }}
-          onToast={(msg, variant) => pushToast(msg, variant)}
+          onToast={pushToast}
         />
       )}
 
