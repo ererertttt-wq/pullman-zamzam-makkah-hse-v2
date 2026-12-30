@@ -27,6 +27,7 @@ import {
   Pencil,
   PlayCircle,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Share2,
@@ -66,12 +67,14 @@ import {
   isSystemAdmin,
   matchesEmployeeIdentifier,
 } from '../utils/permissions';
+import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
+import {
+  PullmanLogTablePrintPortal,
+  type PrintLogRow,
+} from '../components/PullmanLogTablePrintPortal';
 import { generateActiveWorkCardBlob } from '../utils/pullmanCardEngine';
 import { triggerBlobDownload } from '../utils/reportExport';
-import {
-  openWhatsAppShareUrl,
-  sanitizeArabicPersonName,
-} from '../utils/whatsappTemplates';
+import { sanitizeArabicPersonName } from '../utils/whatsappTemplates';
 
 type ActiveWorksFilter = 'all' | ActiveWorkStatus;
 
@@ -117,6 +120,7 @@ export function ActiveWorksView({
   } | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<ActiveWorksFilter>('all');
+  const [isPrintingLog, setIsPrintingLog] = useState<boolean>(false);
 
   // Keep parent callbacks in refs so mount-only subscription NEVER re-runs or loops on parent re-renders
   const onToastRef = useRef(onToast);
@@ -165,6 +169,7 @@ export function ActiveWorksView({
   const [sharingImageWorkId, setSharingImageWorkId] = useState<string | null>(
     null
   );
+  const [shareWork, setShareWork] = useState<ActiveWorkRecord | null>(null);
   // Temporary in-memory camera photo for iOS Safari user-gesture Web Share (never persisted/uploaded)
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const cameraTargetWorkIdRef = useRef<string | null>(null);
@@ -678,8 +683,7 @@ export function ActiveWorksView({
   };
 
   const handleShareWhatsApp = (work: ActiveWorkRecord) => {
-    const caption = buildActiveWorkWhatsAppText(work);
-    openWhatsAppShareUrl(caption);
+    setShareWork(work);
   };
 
   const handleShareCardImage = async (work: ActiveWorkRecord) => {
@@ -842,6 +846,15 @@ export function ActiveWorksView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsPrintingLog(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/15 text-xs font-extrabold transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-[#BBF7D0]" />
+              <span>طباعة السجل / PDF</span>
+            </button>
+
             <button
               type="button"
               onClick={() => void fetchAllWorks(true)}
@@ -1920,6 +1933,64 @@ export function ActiveWorksView({
           })}
         </div>
       )}
+
+      {shareWork && (
+        <UnifiedPngShareModal
+          open={Boolean(shareWork)}
+          lang="ar"
+          refId={shareWork.id}
+          titleAr="مشاركة بطاقة الأعمال الجارية عبر واتساب"
+          titleEn="Share Active Work Card"
+          filenamePrefix="pullman-active-work"
+          initialText={buildActiveWorkWhatsAppText(shareWork)}
+          generateCardBlob={() => generateActiveWorkCardBlob(shareWork)}
+          onClose={() => setShareWork(null)}
+          onToast={(msg, variant) => onToast?.(msg, variant)}
+        />
+      )}
+
+      <PullmanLogTablePrintPortal
+        open={isPrintingLog}
+        onClose={() => setIsPrintingLog(false)}
+        titleAr="سجل الأعمال الجارية والمتابعة الميدانية"
+        subtitleAr="كشف رسمي موثق للأعمال القائمة وحالتها في طوابق ومرافق الفندق — فندق بولمان زمزم مكة"
+        preparedByName={actorArabicName}
+        stats={[
+          { label: 'الأعمال المفتوحة', value: counts.open },
+          { label: 'جاري العمل', value: counts.in_progress, tone: 'green' },
+          { label: 'متوقف مؤقتاً', value: counts.paused, tone: 'amber' },
+          { label: 'مكتمل — آمن', value: counts.completed, tone: 'green' },
+        ]}
+        columns={[
+          { key: 'ref', label: 'المرجع والتوقيت', mono: true },
+          { key: 'location', label: 'الموقع والطابق' },
+          { key: 'work', label: 'نوع وتفصيل العمل' },
+          { key: 'status', label: 'الحالة', align: 'center' },
+          { key: 'actor', label: 'المُوثّق / آخر تحديث' },
+        ]}
+        rows={filteredRecords.map<PrintLogRow>((work) => {
+          const statusMeta =
+            ACTIVE_WORK_STATUS_META[work.status] ||
+            ACTIVE_WORK_STATUS_META.in_progress;
+          const dateStr = work.updatedAt
+            ? formatMakkahTimestamp(work.updatedAt, true)
+            : work.createdAt
+              ? formatMakkahTimestamp(work.createdAt, true)
+              : '—';
+          return {
+            id: work.id,
+            cells: {
+              ref: `${work.id}\n${dateStr}`,
+              location: formatActiveWorkLocation(work.floor, work.zone),
+              work: `${work.workType}${work.workDetail ? ` — ${work.workDetail}` : ''}`,
+              status: statusMeta.labelAr,
+              actor: sanitizeArabicPersonName(
+                work.lastUpdatedByName || work.createdByName
+              ),
+            },
+          };
+        })}
+      />
     </div>
   );
 }

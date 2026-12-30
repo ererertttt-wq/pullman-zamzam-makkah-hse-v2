@@ -1,3 +1,4 @@
+import { getPullmanBrandSvgMarkup } from '../components/PullmanBrand';
 import {
   getRoleLabel,
   getSeverityLabel,
@@ -1373,6 +1374,18 @@ function buildMonthlySummaryHtml(
           )
           .join('');
 
+  const totalRecordsCount =
+    dataset.fieldReports.length +
+    dataset.inspections.length +
+    dataset.medicalCases.length +
+    dataset.shiftAttendances.length +
+    dataset.dailyReports.length +
+    dataset.adminMinutes.length +
+    dataset.performanceAlerts.length +
+    dataset.riskAssessments.length +
+    dataset.incidentInvestigations.length;
+  const pullmanMarkSvg = getPullmanBrandSvgMarkup(40);
+
   return `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -1384,55 +1397,123 @@ function buildMonthlySummaryHtml(
     body {
       margin: 0;
       padding: 24px;
-      font-family: 'Segoe UI', Tahoma, Arial, sans-serif;
+      font-family: 'Cairo', 'Plus Jakarta Sans', 'Segoe UI', Tahoma, Arial, sans-serif;
       background: #F4F6F4;
-      color: #1F2937;
+      color: #1F261F;
       line-height: 1.6;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .toolbar {
+      max-width: 1180px;
+      margin: 0 auto 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #FFFFFF;
+      border: 1px solid #D5DDD6;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-size: 12px;
+      color: #47524A;
     }
     .container {
       max-width: 1180px;
       margin: 0 auto;
       background: #FFFFFF;
-      border: 1px solid #D8DFD8;
-      border-radius: 16px;
+      border: 1px solid #D5DDD6;
+      border-radius: 14px;
       overflow: hidden;
-      box-shadow: 0 6px 24px rgba(59, 68, 59, 0.08);
+      box-shadow: 0 6px 24px rgba(71, 82, 74, 0.08);
     }
     .header {
-      background: #3B443B;
+      background: #47524A;
       color: #FFFFFF;
-      padding: 24px 28px;
-      border-bottom: 4px solid #4ADE80;
+      padding: 20px 26px;
+      border-bottom: 4px solid #15803D;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      flex-wrap: wrap;
       gap: 16px;
     }
+    .header-right {
+      text-align: right;
+      min-width: 0;
+    }
     .header-eyebrow {
-      color: #4ADE80;
+      color: #BBF7D0;
       font-size: 12px;
       font-weight: 800;
       margin: 0 0 4px 0;
     }
     .header h1 {
       margin: 0;
-      font-size: 22px;
+      font-size: 20px;
       font-weight: 800;
+      color: #FFFFFF;
     }
-    .header-meta {
-      font-size: 12px;
+    .header-sub {
+      font-size: 11.5px;
       color: #DCE5DD;
-      margin-top: 6px;
+      margin-top: 4px;
+      font-weight: 600;
     }
+    .header-brand {
+      direction: ltr;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      flex-shrink: 0;
+    }
+    .brand-top {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .wordmark {
+      font-size: 28px;
+      font-weight: 400;
+      letter-spacing: 0.06em;
+      line-height: 1;
+      color: #FFFFFF;
+      text-transform: lowercase;
+      font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, sans-serif;
+    }
+    .subbrand {
+      margin-top: 6px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: #E6EFEA;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .subbrand .sep { color: #4ADE80; font-weight: 400; }
+    .subbrand .ar { direction: rtl; letter-spacing: 0; }
+    .meta-strip {
+      background: #F4F6F4;
+      border-bottom: 1px solid #D5DDD6;
+      padding: 10px 26px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      font-size: 12px;
+    }
+    .meta-lbl { color: #47524A; font-weight: 700; }
+    .meta-val { color: #1F261F; font-weight: 800; }
+    .meta-count { color: #15803D; font-weight: 800; }
+    .ltr { direction: ltr; unicode-bidi: isolate; display: inline-block; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     .print-btn {
-      background: #4ADE80;
-      color: #1A241A;
+      background: #15803D;
+      color: #FFFFFF;
       border: none;
-      padding: 10px 18px;
-      border-radius: 10px;
+      padding: 8px 16px;
+      border-radius: 8px;
       font-weight: 800;
-      font-size: 13px;
+      font-size: 12.5px;
       cursor: pointer;
     }
     .body {
@@ -1465,30 +1546,36 @@ function buildMonthlySummaryHtml(
       margin-top: 26px;
     }
     .section-title {
-      font-size: 16px;
+      font-size: 15px;
       font-weight: 800;
-      color: #3B443B;
-      border-right: 4px solid #4ADE80;
+      color: #47524A;
+      border-right: 4px solid #15803D;
       padding-right: 10px;
-      margin: 0 0 12px 0;
+      margin: 0 0 10px 0;
+      break-after: avoid;
+      page-break-after: avoid;
     }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12px;
+      font-size: 11.5px;
       background: #FFFFFF;
     }
+    thead {
+      display: table-header-group;
+    }
     th {
-      background: #3B443B;
+      background: #47524A;
       color: #FFFFFF;
       text-align: right;
-      padding: 10px 8px;
-      font-weight: 700;
-      border: 1px solid #2E362E;
+      padding: 9px 8px;
+      font-weight: 800;
+      border: 1px solid #3B443E;
+      border-bottom: 2px solid #15803D;
     }
     td {
       padding: 8px;
-      border: 1px solid #D8DFD8;
+      border: 1px solid #D5DDD6;
       vertical-align: top;
     }
     tr:nth-child(even) td {
@@ -1568,25 +1655,44 @@ function buildMonthlySummaryHtml(
       color: #4B5563;
     }
     @media print {
-      body { background: #FFFFFF; padding: 0; }
-      .container { box-shadow: none; border: none; }
-      .print-btn { display: none; }
-      .section { page-break-inside: avoid; }
-      tr { page-break-inside: avoid; }
+      @page { size: A4; margin: 10mm; }
+      body { background: #FFFFFF; padding: 0; font-family: 'Cairo', 'Plus Jakarta Sans', 'Segoe UI', Tahoma, Arial, sans-serif; }
+      .toolbar, .print-btn { display: none !important; }
+      .container { box-shadow: none; border: none; border-radius: 0; overflow: visible; }
+      .kpi-grid, .footer { break-inside: avoid; page-break-inside: avoid; }
+      thead { display: table-header-group; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
     }
   </style>
 </head>
 <body>
+  <div class="toolbar">
+    <span>نسخة أرشفة رسمية قابلة للطباعة والحفظ كـ PDF — فندق بولمان زمزم مكة</span>
+    <button type="button" class="print-btn" onclick="window.print()">طباعة السجل / PDF</button>
+  </div>
   <div class="container">
     <div class="header">
-      <div>
-        <p class="header-eyebrow">إدارة الصحة والسلامة والبيئة · فندق بولمان زمزم مكة</p>
-        <h1>التقرير الشهري المجمع — أرشيف شهر ${escapeHtml(monthLabel)}</h1>
-        <div class="header-meta">
-          تاريخ التصدير (بتوقيت الرياض): ${escapeHtml(exportedAtRiyadh)} · بواسطة: ${escapeHtml(exportedByName)} · نسخة أرشفة محلية رسمية
+      <div class="header-right">
+        <p class="header-eyebrow">إدارة السلامة والصحة المهنية (HSE)</p>
+        <h1>التقرير الشهري المجمع — أرشيف شهر <span class="ltr">${escapeHtml(monthLabel)}</span></h1>
+        <div class="header-sub">نسخة أرشفة رسمية شاملة لكافة سجلات السلامة والامتثال — فندق بولمان زمزم مكة</div>
+      </div>
+      <div class="header-brand">
+        <div class="brand-top">
+          <span class="wordmark">pullman</span>
+          ${pullmanMarkSvg}
+        </div>
+        <div class="subbrand">
+          <span>ZAMZAM MAKKAH</span>
+          <span class="sep">|</span>
+          <span class="ar">زمزم مكة</span>
         </div>
       </div>
-      <button type="button" class="print-btn" onclick="window.print()">طباعة / حفظ كـ PDF</button>
+    </div>
+    <div class="meta-strip">
+      <div><span class="meta-lbl">تاريخ ووقت الطباعة: </span><span class="meta-val ltr">${escapeHtml(exportedAtRiyadh)}</span> <span class="sub">(توقيت الرياض)</span></div>
+      <div><span class="meta-lbl">المصدّر: </span><span class="meta-val">${escapeHtml(exportedByName)}</span></div>
+      <div><span class="meta-lbl">عدد السجلات: </span><span class="meta-count ltr">${totalRecordsCount}</span></div>
     </div>
 
     <div class="body">

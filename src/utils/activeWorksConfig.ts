@@ -269,9 +269,10 @@ export function buildActiveWorkWhatsAppText(work: ActiveWorkRecord): string {
   const actorName = sanitizeArabicPersonName(
     work.lastUpdatedByName || work.createdByName
   );
+  const detailPart = work.workDetail ? `${work.workType} (${work.workDetail})` : work.workType;
   return [
     `*الأعمال الجارية* | ${work.id}`,
-    `الموقع: ${floorLabel} — ${work.workType} (${work.workDetail})`,
-    `${statusLabel} • بواسطة: ${actorName}`,
+    `${floorLabel} — ${detailPart}`,
+    `بواسطة: ${actorName} – ${statusLabel}`,
   ].join('\n');
 }

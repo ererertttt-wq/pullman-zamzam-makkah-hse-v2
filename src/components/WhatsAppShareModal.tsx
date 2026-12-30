@@ -202,17 +202,16 @@ export function WhatsAppShareModal({
       }}
       className="no-print fixed inset-0 z-[100] bg-[#1B241D]/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
-      <div className="bg-white rounded-2xl border border-[#D5DDD6] shadow-2xl flex flex-col w-full max-w-3xl max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] overflow-hidden">
-        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b-2 border-[#4ADE80] bg-[#3B443B] text-white">
+      <div className="bg-white rounded-2xl border border-[#CBD5CE] shadow-2xl flex flex-col w-full max-w-3xl max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] overflow-hidden">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b-2 border-[#15803D] bg-[#47524A] text-white">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#4ADE80] flex items-center justify-center shrink-0">
-              <MessageCircle className="w-5 h-5 text-[#1B241D]" />
+            <div className="w-9 h-9 rounded-xl bg-[#15803D] flex items-center justify-center shrink-0">
+              <MessageCircle className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
-                {lang === 'ar'
-                  ? `مشاركة التقرير عبر واتساب (${report.id})`
-                  : `Professional WhatsApp Share (${report.id})`}
+                {lang === 'ar' ? 'مشاركة التقرير عبر واتساب' : 'Professional WhatsApp Share'}{' '}
+                (<span dir="ltr" className="inline-block">{report.id}</span>)
               </h3>
               <p className="text-[11px] text-[#DCE5DD] truncate">
                 {lang === 'ar'
@@ -279,7 +278,7 @@ export function WhatsAppShareModal({
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -297,10 +296,10 @@ export function WhatsAppShareModal({
                   }
                 }}
                 disabled={!cardBlob}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 touch-manipulation"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
                   {lang === 'ar' ? 'حفظ كصورة للواتساب (PNG)' : 'Save WhatsApp PNG'}
                 </span>
               </button>
@@ -309,14 +308,14 @@ export function WhatsAppShareModal({
                 type="button"
                 onClick={() => void handleCopyCardImage()}
                 disabled={!cardBlob}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#D5DDD6] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#CBD5CE] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50 touch-manipulation"
               >
                 {copiedImg ? (
-                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                  <Check className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5 text-[#2D6A42]" />
+                  <Copy className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
                 )}
-                <span>
+                <span className="truncate">
                   {copiedImg
                     ? lang === 'ar'
                       ? 'تم نسخ الصورة!'
@@ -338,10 +337,10 @@ export function WhatsAppShareModal({
                     'success'
                   );
                 }}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#D5DDD6] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#CBD5CE] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer touch-manipulation"
               >
-                <FileDown className="w-3.5 h-3.5 text-[#2D6A42]" />
-                <span>
+                <FileDown className="w-3.5 h-3.5 text-[#47524A] shrink-0" />
+                <span className="truncate">
                   {lang === 'ar' ? 'حفظ ملف التقرير' : 'Save Report File'}
                 </span>
               </button>
@@ -395,14 +394,14 @@ export function WhatsAppShareModal({
                 : 'Tip: Use "Share Report Card" on mobile/supported browsers, or click "Copy Card Image" + "Open WhatsApp" and paste the PNG card directly into your chat.'}
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={sharingNative || generating}
                 onClick={() => void handleNativeShareCard()}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1B241D] text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60 touch-manipulation"
               >
-                <Share2 className="w-4 h-4" />
+                <Share2 className="w-4 h-4 shrink-0" />
                 <span>
                   {sharingNative
                     ? lang === 'ar'
@@ -418,9 +417,9 @@ export function WhatsAppShareModal({
                 href={waUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl navy-surface hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-sm whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#47524A] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-sm whitespace-nowrap touch-manipulation"
               >
-                <ExternalLink className="w-4 h-4 text-[#4ADE80]" />
+                <ExternalLink className="w-4 h-4 text-[#86EFAC] shrink-0" />
                 <span>
                   {lang === 'ar' ? 'فتح واتساب الآن' : 'Open WhatsApp'}
                 </span>

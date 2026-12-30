@@ -521,39 +521,49 @@ export function downloadKpiHtmlReport(
   body { font-family: 'Cairo', system-ui, -apple-system, 'Segoe UI', sans-serif; margin: 0; padding: 24px; background: #F4F6F4; color: #1F261F; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .toolbar { max-width: 980px; margin: 0 auto 14px; display: flex; justify-content: space-between; align-items: center; background: #FFFFFF; border: 1px solid #D5DDD6; border-radius: 10px; padding: 10px 14px; font-size: 12px; color: #3B443B; }
   .sheet { max-width: 980px; margin: 0 auto; background: #FFFFFF; border: 1.5px solid #D5DDD6; border-radius: 14px; overflow: hidden; }
-  .header { background: #3B443B; color: #FFFFFF; padding: 22px 26px; border-bottom: 4px solid #4ADE80; display: flex; justify-content: space-between; align-items: center; gap: 16px; direction: rtl; }
+  .header { background: #47524A; color: #FFFFFF; padding: 20px 26px; border-bottom: 4px solid #15803D; display: flex; justify-content: space-between; align-items: center; gap: 16px; direction: rtl; }
   .header-right { text-align: right; }
-  .header-right .dept { font-size: 12.5px; color: #4ADE80; font-weight: 800; margin: 0; }
+  .header-right .dept { font-size: 12px; color: #BBF7D0; font-weight: 800; margin: 0; }
   .header-right h1 { margin: 4px 0 2px; font-size: 20px; font-weight: 800; color: #FFFFFF; }
-  .header-right .en { margin: 0; font-size: 10.5px; letter-spacing: 0.08em; color: #C8D5C9; font-weight: 700; text-transform: uppercase; }
-  .header-left { display: flex; align-items: center; gap: 12px; direction: ltr; text-align: left; }
-  .wordmark { font-size: 30px; font-weight: 600; letter-spacing: 0.04em; line-height: 1; color: #FFFFFF; text-transform: lowercase; }
-  .subbrand { font-size: 9.5px; font-weight: 700; color: #E5ECE6; margin-top: 4px; letter-spacing: 0.08em; }
-  .meta-bar { background: #FFFFFF; padding: 12px 26px; border-bottom: 1px solid #E4EAE5; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-  .badge { background: #4ADE80; color: #1F261F; padding: 5px 14px; border-radius: 999px; font-weight: 800; font-size: 12px; display: inline-block; white-space: nowrap; }
+  .header-right .en { margin: 0; font-size: 10.5px; letter-spacing: 0.08em; color: #DCE5DD; font-weight: 700; text-transform: uppercase; }
+  .header-left { display: flex; flex-direction: column; align-items: flex-start; direction: ltr; text-align: left; }
+  .brand-top { display: flex; align-items: center; gap: 10px; }
+  .wordmark { font-size: 28px; font-weight: 400; letter-spacing: 0.06em; line-height: 1; color: #FFFFFF; text-transform: lowercase; }
+  .subbrand { font-size: 9.5px; font-weight: 700; color: #E6EFEA; margin-top: 5px; letter-spacing: 0.1em; }
+  .meta-bar { background: #F4F6F4; padding: 10px 26px; border-bottom: 1px solid #D5DDD6; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; font-size: 11.5px; }
+  .badge { background: #15803D; color: #FFFFFF; padding: 4px 12px; border-radius: 999px; font-weight: 800; font-size: 11.5px; display: inline-block; white-space: nowrap; }
   .body-pad { padding: 20px 26px; }
-  .gauges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; }
+  .gauges { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 18px; break-inside: avoid; page-break-inside: avoid; }
   .gauge-card { border: 1px solid #D5DDD6; border-radius: 12px; padding: 14px 10px; text-align: center; background: #F4F6F4; }
   .gauge-lbl { margin-top: 6px; font-size: 12px; font-weight: 800; color: #1F261F; }
-  .medical-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; }
+  .medical-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px; break-inside: avoid; page-break-inside: avoid; }
   .medical-box { border: 1px solid #D5DDD6; border-radius: 10px; padding: 10px 12px; background: #F4F6F4; }
   .medical-box.rose { border-color: #fecdd3; background: #fff1f2; }
-  .medical-box.emerald { border-color: #4ADE80; background: #F4FBF6; }
+  .medical-box.emerald { border-color: #86EFAC; background: #F4FBF6; }
   .medical-box.sky { border-color: #bae6fd; background: #f0f9ff; }
   .medical-box .lbl { font-size: 11px; font-weight: 700; color: #525E54; }
   .medical-box .val { font-size: 18px; font-weight: 800; font-family: monospace; color: #1F261F; margin-top: 4px; }
-  .range-ltr { display: inline-block; font-family: monospace; font-size: 11px; color: #3B443B; }
-  h2 { font-size: 14px; margin: 18px 0 10px; color: #3B443B; background: #F4F6F4; border: 1px solid #D5DDD6; border-radius: 8px; padding: 8px 12px; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 16px; }
+  .range-ltr { display: inline-block; direction: ltr; font-family: monospace; font-size: 11px; color: #47524A; }
+  h2 { font-size: 14px; margin: 18px 0 10px; color: #47524A; background: #F4F6F4; border: 1px solid #D5DDD6; border-right: 4px solid #15803D; border-radius: 8px; padding: 8px 12px; break-after: avoid; page-break-after: avoid; }
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 16px; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
   th, td { border: 1px solid #D5DDD6; padding: 8px 10px; text-align: start; }
-  th { background: #3B443B; color: #FFFFFF; font-weight: 700; }
-  .num { font-family: monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .muted { color: #5B685E; font-size: 11px; font-family: monospace; }
+  th { background: #47524A; color: #FFFFFF; font-weight: 800; border-bottom: 2px solid #15803D; }
+  .num { font-family: monospace; font-variant-numeric: tabular-nums; white-space: nowrap; direction: ltr; }
+  .muted { color: #5B685E; font-size: 11px; font-family: monospace; direction: ltr; display: inline-block; }
   .bar-wrap { display: flex; align-items: center; gap: 8px; }
   .bar-track { flex: 1; min-width: 72px; height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
   .bar-fill { height: 100%; border-radius: 999px; }
-  .footer { background: #3B443B; color: #FFFFFF; border-top: 3px solid #4ADE80; padding: 12px 20px; text-align: center; font-size: 12px; font-weight: 800; }
-  @media print { .toolbar { display: none; } body { background: #fff; padding: 0; } .sheet { border-radius: 0; } }
+  .footer { background: #47524A; color: #FFFFFF; border-top: 3px solid #15803D; padding: 12px 20px; text-align: center; font-size: 12px; font-weight: 800; break-inside: avoid; page-break-inside: avoid; }
+  @media print {
+    @page { size: A4; margin: 10mm; }
+    .toolbar { display: none !important; }
+    body { background: #FFFFFF; padding: 0; font-family: 'Cairo', 'Plus Jakarta Sans', 'Segoe UI', Tahoma, Arial, sans-serif; }
+    .sheet { border-radius: 0; border: none; overflow: visible; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
@@ -566,11 +576,11 @@ export function downloadKpiHtmlReport(
         <p class="en">EXECUTIVE HSE KPI & COMPLIANCE REPORT</p>
       </div>
       <div class="header-left">
-        ${logoSvg}
-        <div>
-          <div class="wordmark">pullman</div>
-          <div class="subbrand">ZAMZAM MAKKAH | زمزم مكة</div>
+        <div class="brand-top">
+          <span class="wordmark">pullman</span>
+          ${logoSvg}
         </div>
+        <div class="subbrand">ZAMZAM MAKKAH | زمزم مكة</div>
       </div>
     </div>
     <div class="meta-bar">

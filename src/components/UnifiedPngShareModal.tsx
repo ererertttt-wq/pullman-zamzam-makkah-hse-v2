@@ -3,6 +3,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileDown,
   Image as ImageIcon,
   MessageCircle,
   Share2,
@@ -11,6 +12,49 @@ import {
 import { useEffect, useState } from 'react';
 import type { Language } from '../types';
 import { triggerBlobDownload } from '../utils/reportExport';
+
+async function downloadCardAsOfflineHtml(
+  cardBlob: Blob,
+  refId: string,
+  titleAr: string,
+  captionText: string,
+  filenamePrefix: string
+): Promise<void> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to encode card'));
+    reader.readAsDataURL(cardBlob);
+  });
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  const html = `<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>${escapeHtml(titleAr)} — ${escapeHtml(refId)}</title>
+<style>
+  body { margin: 0; padding: 24px; background: #F4F6F4; font-family: "Cairo", system-ui, sans-serif; color: #1F2922; }
+  .sheet { max-width: 960px; margin: 0 auto; background: #FFFFFF; border: 1px solid #CBD5CE; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,.06); }
+  .card-img { display: block; width: 100%; height: auto; }
+  .caption { padding: 16px 20px; border-top: 1px solid #CBD5CE; background: #F4F6F4; white-space: pre-wrap; font-size: 14px; line-height: 1.7; }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <img class="card-img" src="${dataUrl}" alt="${escapeHtml(titleAr)} ${escapeHtml(refId)}" />
+    <div class="caption">${escapeHtml(captionText)}</div>
+  </div>
+</body>
+</html>`;
+  const htmlBlob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  triggerBlobDownload(htmlBlob, `${filenamePrefix}-${refId}.html`);
+}
 
 interface UnifiedPngShareModalProps {
   open: boolean;
@@ -23,6 +67,7 @@ interface UnifiedPngShareModalProps {
   filenamePrefix?: string;
   initialText: string;
   generateCardBlob: () => Promise<Blob>;
+  onDownloadHtml?: () => void;
   onClose: () => void;
   onToast?: (message: string, variant: 'success' | 'info' | 'warning') => void;
 }
@@ -38,6 +83,7 @@ export function UnifiedPngShareModal({
   filenamePrefix = 'pullman-hse',
   initialText,
   generateCardBlob,
+  onDownloadHtml,
   onClose,
   onToast,
 }: UnifiedPngShareModalProps) {
@@ -207,15 +253,15 @@ export function UnifiedPngShareModal({
       className="no-print fixed inset-0 z-[100] bg-[#1B241D]/70 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
       <div className="bg-white rounded-2xl border border-[#D5DDD6] shadow-2xl flex flex-col w-full max-w-3xl max-h-[88vh] supports-[height:100dvh]:max-h-[88dvh] overflow-hidden">
-        {/* Pullman Olive-Charcoal Header */}
-        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b-2 border-[#4ADE80] bg-[#3B443B] text-white">
+        {/* Approved Pullman Dark Olive Header (#47524A + #15803D) */}
+        <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-6 py-3.5 sm:py-4 border-b-2 border-[#15803D] bg-[#47524A] text-white">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#4ADE80] flex items-center justify-center shrink-0">
-              <MessageCircle className="w-5 h-5 text-[#1B241D]" />
+            <div className="w-9 h-9 rounded-xl bg-[#15803D] flex items-center justify-center shrink-0">
+              <MessageCircle className="w-5 h-5 text-white" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm sm:text-base font-extrabold text-white truncate">
-                {isAr ? titleAr : titleEn} ({refId})
+                {isAr ? titleAr : titleEn} (<span dir="ltr" className="inline-block">{refId}</span>)
               </h3>
               <p className="text-[11px] text-[#DCE5DD] truncate">
                 {isAr
@@ -280,7 +326,7 @@ export function UnifiedPngShareModal({
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => {
@@ -295,10 +341,10 @@ export function UnifiedPngShareModal({
                   }
                 }}
                 disabled={!cardBlob}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 touch-manipulation"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">
                   {isAr ? 'حفظ كصورة للواتساب (PNG)' : 'Save WhatsApp PNG'}
                 </span>
               </button>
@@ -307,14 +353,14 @@ export function UnifiedPngShareModal({
                 type="button"
                 onClick={() => void handleCopyCardImage()}
                 disabled={!cardBlob}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-[#D5DDD6] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50"
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#CBD5CE] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50 touch-manipulation"
               >
                 {copiedImg ? (
-                  <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                  <Check className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
                 ) : (
-                  <Copy className="w-3.5 h-3.5 text-[#2D6A42]" />
+                  <Copy className="w-3.5 h-3.5 text-[#15803D] shrink-0" />
                 )}
-                <span>
+                <span className="truncate">
                   {copiedImg
                     ? isAr
                       ? 'تم نسخ الصورة!'
@@ -322,6 +368,43 @@ export function UnifiedPngShareModal({
                     : isAr
                       ? 'نسخ صورة البطاقة'
                       : 'Copy Card Image'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!onDownloadHtml && !cardBlob}
+                onClick={() => {
+                  if (onDownloadHtml) {
+                    onDownloadHtml();
+                    onToast?.(
+                      isAr
+                        ? 'تم حفظ ملف التقرير الكامل بنجاح.'
+                        : 'Complete offline report file downloaded.',
+                      'success'
+                    );
+                  } else if (cardBlob) {
+                    void downloadCardAsOfflineHtml(
+                      cardBlob,
+                      refId,
+                      titleAr,
+                      messageText,
+                      filenamePrefix
+                    ).then(() => {
+                      onToast?.(
+                        isAr
+                          ? 'تم حفظ ملف التقرير الكامل بنجاح.'
+                          : 'Complete offline report file downloaded.',
+                        'success'
+                      );
+                    });
+                  }
+                }}
+                className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[#CBD5CE] bg-white hover:bg-[#E6ECE7] text-[#242B25] text-xs font-bold cursor-pointer disabled:opacity-50 touch-manipulation"
+              >
+                <FileDown className="w-3.5 h-3.5 text-[#47524A] shrink-0" />
+                <span className="truncate">
+                  {isAr ? 'حفظ ملف التقرير' : 'Save Report File'}
                 </span>
               </button>
             </div>
@@ -368,28 +451,28 @@ export function UnifiedPngShareModal({
               className="flex-1 w-full p-3.5 rounded-xl border border-[#D5DDD6] bg-white text-xs sm:text-sm text-[#242B25] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
             />
 
-            <div className="p-3 rounded-xl bg-[#EEFBF2] border border-[#4ADE80]/60 text-[11px] text-[#1B241D] leading-relaxed font-medium">
+            <div className="p-3 rounded-xl bg-[#EEFBF2] border border-[#86EFAC] text-[11px] text-[#1F2922] leading-relaxed font-medium">
               {isAr
-                ? 'للمشاركة الاحترافية: اضغط "مشاركة البطاقة المصورة" على الجوال، أو اضغط "نسخ صورة البطاقة" ثم "فتح واتساب الآن" والصق البطاقة مباشرة في المحادثة.'
-                : 'Tip: Tap "Share PNG Card" on mobile/supported browsers, or click "Copy Card Image" + "Open WhatsApp" and paste the PNG card directly into chat.'}
+                ? 'للمشاركة الاحترافية: اضغط "مشاركة بطاقة التقرير" على الجوال، أو اضغط "نسخ صورة البطاقة" ثم "فتح واتساب الآن" والصق البطاقة مباشرة في المحادثة.'
+                : 'Tip: Tap "Share Report Card" on mobile/supported browsers, or click "Copy Card Image" + "Open WhatsApp" and paste the PNG card directly into chat.'}
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
                 disabled={sharingNative || generating}
                 onClick={() => void handleNativeShareCard()}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#34D374] text-[#1B241D] text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer disabled:opacity-60 touch-manipulation"
               >
-                <Share2 className="w-4 h-4" />
+                <Share2 className="w-4 h-4 shrink-0" />
                 <span>
                   {sharingNative
                     ? isAr
-                      ? 'جاري التجهيز...'
+                      ? 'جاري تجهيز المشاركة...'
                       : 'Preparing...'
                     : isAr
-                      ? 'مشاركة البطاقة المصورة'
-                      : 'Share PNG Card'}
+                      ? 'مشاركة بطاقة التقرير'
+                      : 'Share Report Card'}
                 </span>
               </button>
 
@@ -397,9 +480,9 @@ export function UnifiedPngShareModal({
                 href={waUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl navy-surface hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-sm whitespace-nowrap"
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#47524A] hover:opacity-95 text-white text-xs sm:text-sm font-extrabold shadow-sm whitespace-nowrap touch-manipulation"
               >
-                <ExternalLink className="w-4 h-4 text-[#4ADE80]" />
+                <ExternalLink className="w-4 h-4 text-[#86EFAC] shrink-0" />
                 <span>{isAr ? 'فتح واتساب الآن' : 'Open WhatsApp'}</span>
               </a>
             </div>

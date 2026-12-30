@@ -1,4 +1,5 @@
-import { Mail, Printer, ShieldCheck, X } from 'lucide-react';
+import { Mail, MessageCircle, Printer, ShieldCheck, X } from 'lucide-react';
+import { useState } from 'react';
 import { getRoleLabel } from '../i18n';
 import type { Language } from '../types';
 import { formatMakkahTimestamp } from '../utils/makkahTime';
@@ -8,11 +9,14 @@ import {
   getPerformanceAlertSeverityLabel,
   getPerformanceAlertSourceLabel,
 } from '../utils/employeePerformanceMetrics';
+import { generateEmployeeEvaluationCardBlob } from '../utils/pullmanCardEngine';
+import { buildEmployeeEvaluationWhatsAppText } from '../utils/whatsappTemplates';
 import {
   OfficialDigitalStampCard,
   synthesizeLegacyStamp,
 } from './OfficialDigitalStamp';
 import { PullmanLogoMark } from './PullmanLogo';
+import { UnifiedPngShareModal } from './UnifiedPngShareModal';
 
 interface PrintEmployeePerformanceSheetProps {
   evaluation: EmployeeMonthlyEvaluation | null;
@@ -777,6 +781,7 @@ export function PrintEmployeePerformanceSheet({
   onClose,
   onSendToHrEmail,
 }: PrintEmployeePerformanceSheetProps) {
+  const [shareCardOpen, setShareCardOpen] = useState(false);
   if (!evaluation) return null;
   const isAr = lang === 'ar';
 
@@ -855,17 +860,26 @@ export function PrintEmployeePerformanceSheet({
               <button
                 type="button"
                 onClick={handlePrintClick}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs sm:text-sm font-black shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#4ADE80] hover:bg-[#3FCF74] text-[#1B241D] text-xs sm:text-sm font-black shadow-xs transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="w-4 h-4 shrink-0" />
                 <span>{isAr ? 'طباعة / حفظ PDF' : 'Print / Save PDF'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShareCardOpen(true)}
+                className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="w-4 h-4 shrink-0" />
+                <span>{isAr ? 'بطاقة PNG / واتساب' : 'PNG Card / WhatsApp'}</span>
               </button>
 
               {onSendToHrEmail && (
                 <button
                   type="button"
                   onClick={() => onSendToHrEmail(evaluation)}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
+                  className="min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2F372F] text-white text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Mail className="w-4 h-4 text-[#4ADE80] shrink-0" />
                   <span>{isAr ? 'إرسال للموارد البشرية' : 'Send to HR'}</span>
@@ -877,7 +891,7 @@ export function PrintEmployeePerformanceSheet({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2.5 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#E7ECE7] text-[#3B443B] text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D8DFD8] bg-[#F4F6F4] hover:bg-[#E7ECE7] text-[#3B443B] text-xs sm:text-sm font-extrabold transition cursor-pointer whitespace-nowrap shrink-0"
               >
                 {isAr ? 'إغلاق' : 'Close'}
               </button>
@@ -895,6 +909,25 @@ export function PrintEmployeePerformanceSheet({
           printMode
         />
       </div>
+
+      {shareCardOpen && (
+        <UnifiedPngShareModal
+          open={shareCardOpen}
+          lang={lang}
+          refId={`HR-${evaluation.evaluationMonth}-${evaluation.user.loginId}`}
+          titleAr="مشاركة بطاقة تقييم الأداء الشهري (HR)"
+          titleEn="Share HR Monthly Performance Card"
+          filenamePrefix="pullman-hse-hr-eval"
+          initialText={buildEmployeeEvaluationWhatsAppText(
+            evaluation,
+            preparedByName
+          )}
+          generateCardBlob={() =>
+            generateEmployeeEvaluationCardBlob(evaluation, preparedByName)
+          }
+          onClose={() => setShareCardOpen(false)}
+        />
+      )}
     </>
   );
 }

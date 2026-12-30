@@ -15,6 +15,10 @@ import {
   Users,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import {
+  PullmanLogTablePrintPortal,
+  type PrintLogRow,
+} from '../components/PullmanLogTablePrintPortal';
 import { getRoleLabel } from '../i18n';
 import type {
   AdminViolationMinute,
@@ -93,6 +97,7 @@ export function EmployeePerformanceView({
   >(null);
   const [deletingAlertId, setDeletingAlertId] = useState<string | null>(null);
   const [highlightAlertsLog, setHighlightAlertsLog] = useState(false);
+  const [isPrintingLog, setIsPrintingLog] = useState(false);
   const alertsLogSectionRef = useRef<HTMLDivElement | null>(null);
 
   const allEvaluations = useMemo(
@@ -439,7 +444,7 @@ export function EmployeePerformanceView({
               </h2>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   { id: 'all', ar: 'الكل', en: 'All' },
@@ -460,6 +465,14 @@ export function EmployeePerformanceView({
                   {isAr ? t.ar : t.en}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => setIsPrintingLog(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#47524A] hover:bg-[#3A433C] text-white text-xs font-extrabold transition cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>طباعة السجل / PDF</span>
+              </button>
             </div>
           </div>
 
@@ -1131,6 +1144,79 @@ export function EmployeePerformanceView({
           </div>
         </div>
       )}
+
+      <PullmanLogTablePrintPortal
+        open={isPrintingLog}
+        onClose={() => setIsPrintingLog(false)}
+        titleAr={`كشف تقييم الأداء والامتثال الشهري (${monthKey})`}
+        subtitleAr="تقرير شامل لمؤشر الامتثال الشهري للمشرفين وموظفي السلامة — فندق بولمان زمزم مكة"
+        preparedByName={currentUser.name}
+        stats={(() => {
+          const withAtt = visibleEvaluations.filter((e) => e.hasAttendanceData);
+          const avgScore =
+            withAtt.length > 0
+              ? Math.round(
+                  withAtt.reduce((s, e) => s + e.finalComplianceScore, 0) /
+                    withAtt.length
+                )
+              : 0;
+          const nonCompliant = withAtt.filter(
+            (e) => e.isNonCompliant || e.finalComplianceScore < 80
+          ).length;
+          const totalAlerts = visibleEvaluations.reduce(
+            (s, e) => s + e.alertsInMonth.length,
+            0
+          );
+          return [
+            { label: 'إجمالي الكادر', value: visibleEvaluations.length },
+            {
+              label: 'متوسط الامتثال الشهري',
+              value: withAtt.length > 0 ? `${avgScore}%` : '—',
+              tone: 'green' as const,
+            },
+            {
+              label: 'دون حد الامتثال (80%)',
+              value: nonCompliant,
+              tone: nonCompliant > 0 ? ('red' as const) : ('default' as const),
+            },
+            {
+              label: 'إجمالي التنبيهات',
+              value: totalAlerts,
+              tone: totalAlerts > 0 ? ('amber' as const) : ('default' as const),
+            },
+          ];
+        })()}
+        columns={[
+          { key: 'staff', label: 'الموظف / المشرف' },
+          { key: 'badge', label: 'الرقم الوظيفي', mono: true, align: 'center' },
+          { key: 'track', label: 'المسار التقييمي', align: 'center' },
+          { key: 'kpi', label: 'المؤشر الرئيسي' },
+          { key: 'attendance', label: 'غياب / تأخر', align: 'center' },
+          { key: 'alerts', label: 'التنبيهات', mono: true, align: 'center' },
+          { key: 'score', label: 'الامتثال النهائي', align: 'center' },
+        ]}
+        rows={visibleEvaluations.map<PrintLogRow>((ev) => ({
+          id: ev.user.id,
+          cells: {
+            staff: ev.localizedName,
+            badge: `#${ev.user.loginId}`,
+            track:
+              ev.roleTrack === 'supervisor' ? 'إشراف وردية' : 'تنفيذ ميداني',
+            kpi: !ev.hasAttendanceData
+              ? `لا يوجد دوام مسجل خلال ${monthKey}`
+              : ev.roleTrack === 'supervisor'
+                ? `ورديات ${ev.presentDays} · إشراف ${ev.supervisoryComplianceRate}% · تقارير يومية ${ev.dailyReportsSubmitted} · مراجعات ${ev.supervisorReviewsCompleted}`
+                : `ورديات ${ev.presentDays} · مهام ${ev.tasksCompleted}/${ev.tasksAssigned} · جولات ${ev.inspectionsConducted} · بلاغات ${ev.incidentReportsSubmitted}`,
+            attendance: `غياب: ${ev.unexcusedAbsences} · تأخر: ${ev.lateArrivalsCount}`,
+            alerts: String(ev.alertsInMonth.length),
+            score: !ev.hasAttendanceData
+              ? ev.unexcusedAbsences > 0
+                ? 'غياب بدون عذر'
+                : 'لا يوجد دوام'
+              : `${ev.finalComplianceScore}%`,
+          },
+        }))}
+      />
     </div>
   );
 }

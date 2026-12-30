@@ -12,6 +12,7 @@ import {
   FileSearch,
   Lock,
   MapPin,
+  MessageCircle,
   Plus,
   Printer,
   RotateCcw,
@@ -29,6 +30,7 @@ import {
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { OfficialIncidentInvestigationCard } from '../components/OfficialIncidentInvestigationCard';
 import { SignaturePad } from '../components/SignaturePad';
+import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
 import { getLocalizedUserName, getRoleLabel } from '../i18n';
 import type {
   HseReport,
@@ -61,7 +63,10 @@ import {
   formatInvestigationFullLocationAr,
   getIncidentCategoryBadgeStyle,
   getIncidentCategoryLabelAr,
+  renderIncidentInvestigationCardBlob,
 } from '../utils/incidentInvestigationExport';
+import { downloadReportAsHtml } from '../utils/reportExport';
+import { buildUnifiedReportWhatsAppText } from '../utils/whatsappTemplates';
 import {
   formatMakkahTimestamp,
   getMakkahCurrentHHMM,
@@ -674,6 +679,7 @@ export function IncidentInvestigationView({
   >('all');
   const [selectedArchiveReport, setSelectedArchiveReport] =
     useState<HseReport | null>(null);
+  const [shareReport, setShareReport] = useState<HseReport | null>(null);
 
   const preparerName = useMemo(
     () =>
@@ -2986,6 +2992,22 @@ export function IncidentInvestigationView({
                                 </button>
                                 <button
                                   type="button"
+                                  onClick={() => setShareReport(rep)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>واتساب</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setShareReport(rep)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-[11px] font-extrabold cursor-pointer"
+                                >
+                                  <MessageCircle className="w-3.5 h-3.5" />
+                                  <span>واتساب</span>
+                                </button>
+                                <button
+                                  type="button"
                                   disabled={exportingPngId === rep.id}
                                   onClick={() => void handleDownloadPng(rep)}
                                   className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#3B443B] hover:bg-[#2E362E] text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
@@ -3150,6 +3172,22 @@ export function IncidentInvestigationView({
                         </button>
                         <button
                           type="button"
+                          onClick={() => setShareReport(rep)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>واتساب / بطاقة</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShareReport(rep)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>واتساب / بطاقة</span>
+                        </button>
+                        <button
+                          type="button"
                           disabled={exportingPngId === rep.id}
                           onClick={() => void handleDownloadPng(rep)}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
@@ -3247,6 +3285,14 @@ export function IncidentInvestigationView({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShareReport(activeModalReport)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>مشاركة بطاقة التقرير</span>
+                </button>
+                <button
+                  type="button"
                   disabled={exportingPngId === activeModalReport.id}
                   onClick={() => void handleDownloadPng(activeModalReport)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#3B443B] hover:bg-[#2E362E] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
@@ -3266,6 +3312,25 @@ export function IncidentInvestigationView({
             </div>
           </div>
         </div>
+      )}
+
+      {shareReport && (
+        <UnifiedPngShareModal
+          open={Boolean(shareReport)}
+          lang={lang}
+          refId={shareReport.id}
+          titleAr="مشاركة تقرير التحقيق في الحادث عبر واتساب"
+          titleEn="Share Incident Investigation Report"
+          filenamePrefix="pullman-hse-investigation"
+          initialText={buildUnifiedReportWhatsAppText(shareReport, 'ar')}
+          generateCardBlob={async () => {
+            const blob = await renderIncidentInvestigationCardBlob(shareReport);
+            if (!blob) throw new Error('Failed to generate investigation card');
+            return blob;
+          }}
+          onDownloadHtml={() => downloadReportAsHtml(shareReport, lang)}
+          onClose={() => setShareReport(null)}
+        />
       )}
     </div>
   );

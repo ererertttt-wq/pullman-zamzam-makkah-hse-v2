@@ -11,6 +11,7 @@ import {
   Eye,
   FileCheck2,
   Layers,
+  MessageCircle,
   Pencil,
   Plus,
   RefreshCw,
@@ -35,7 +36,10 @@ import {
   OfficialDigitalStampCard,
 } from '../components/OfficialDigitalStamp';
 import { PullmanLogo } from '../components/PullmanLogo';
+import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
 import { getLocalizedUserName, getRoleLabel, getShiftLabel } from '../i18n';
+import { generateRiskAssessmentCardBlob } from '../utils/pullmanCardEngine';
+import { buildRiskAssessmentWhatsAppText } from '../utils/whatsappTemplates';
 import {
   loadRiskAssessmentsFromFirestore,
   saveRiskAssessmentToFirestore,
@@ -368,6 +372,8 @@ export function RiskAssessmentView({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [riskFilter, setRiskFilter] = useState<'all' | RiskLevel>('all');
   const [selectedRecord, setSelectedRecord] =
+    useState<RiskAssessmentRecord | null>(null);
+  const [shareRecord, setShareRecord] =
     useState<RiskAssessmentRecord | null>(null);
   const [approvalNote, setApprovalNote] = useState<string>('');
   const [approving, setApproving] = useState<boolean>(false);
@@ -1491,7 +1497,7 @@ export function RiskAssessmentView({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0 pt-1 md:pt-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0 pt-1 md:pt-0">
                         <button
                           type="button"
                           onClick={() => {
@@ -1502,6 +1508,14 @@ export function RiskAssessmentView({
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span>عرض التفاصيل</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShareRecord(rec)}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>واتساب / بطاقة</span>
                         </button>
                         {canEditRecord(rec) && (
                           <button
@@ -3291,6 +3305,21 @@ export function RiskAssessmentView({
             </div>
           </form>
         </div>
+      )}
+
+      {shareRecord && (
+        <UnifiedPngShareModal
+          open={Boolean(shareRecord)}
+          lang={lang}
+          refId={shareRecord.id}
+          titleAr="مشاركة بطاقة تقييم المخاطر (HSE)"
+          titleEn="Share HSE Risk Assessment Card"
+          filenamePrefix="pullman-hse-risk"
+          initialText={buildRiskAssessmentWhatsAppText(shareRecord)}
+          generateCardBlob={() => generateRiskAssessmentCardBlob(shareRecord)}
+          onClose={() => setShareRecord(null)}
+          onToast={(msg, variant) => onToast?.(msg, variant)}
+        />
       )}
     </div>
   );

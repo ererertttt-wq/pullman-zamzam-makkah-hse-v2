@@ -7,10 +7,12 @@ import {
   Clock,
   FileWarning,
   Lock,
+  MessageCircle,
   PenTool,
   PhoneCall,
   PhoneMissed,
   PlusCircle,
+  Printer,
   Search,
   ShieldCheck,
   Stamp,
@@ -24,7 +26,14 @@ import {
 } from '../components/OfficialDigitalStamp';
 import { SignaturePad } from '../components/SignaturePad';
 import { StatusIndicator } from '../components/StatusIndicator';
+import { UnifiedPngShareModal } from '../components/UnifiedPngShareModal';
+import {
+  PullmanLogTablePrintPortal,
+  type PrintLogRow,
+} from '../components/PullmanLogTablePrintPortal';
 import { getLocalizedUserName, getShiftLabel, getUserRoleLabel } from '../i18n';
+import { generateAdminMinuteCardBlob } from '../utils/pullmanCardEngine';
+import { buildAdminMinuteWhatsAppText } from '../utils/whatsappTemplates';
 import type {
   AdminMinuteApprovalStage,
   AdminViolationMinute,
@@ -219,6 +228,9 @@ export function AdminMinutesView({
   const [expandedActionMinuteId, setExpandedActionMinuteId] = useState<
     string | null
   >(null);
+  const [shareMinute, setShareMinute] =
+    useState<AdminViolationMinute | null>(null);
+  const [isPrintingLog, setIsPrintingLog] = useState(false);
   const [actionSignature, setActionSignature] = useState('');
   const [actionNote, setActionNote] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
@@ -709,6 +721,15 @@ export function AdminMinutesView({
                   : `خصم ${minute.deductionPoints}- نقطة`}
               </span>
             </span>
+
+            <button
+              type="button"
+              onClick={() => setShareMinute(minute)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-extrabold transition cursor-pointer"
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              <span>واتساب / بطاقة</span>
+            </button>
           </div>
         </div>
 
@@ -1650,9 +1671,9 @@ export function AdminMinutesView({
               />
             </div>
 
-            {activeTab === 'active' && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeTab === 'active' &&
+                (
                   [
                     { id: 'all', label: 'الكل' },
                     { id: 'pending_employee', label: 'بانتظار الموظف' },
@@ -1674,8 +1695,15 @@ export function AdminMinutesView({
                     {chip.label}
                   </button>
                 ))}
-              </div>
-            )}
+              <button
+                type="button"
+                onClick={() => setIsPrintingLog(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#47524A] hover:bg-[#3A433C] text-white text-xs font-extrabold transition cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#4ADE80]" />
+                <span>طباعة السجل / PDF</span>
+              </button>
+            </div>
           </div>
 
           {/* Cards */}
@@ -1718,6 +1746,67 @@ export function AdminMinutesView({
           )}
         </div>
       )}
+
+      {shareMinute && (
+        <UnifiedPngShareModal
+          open={Boolean(shareMinute)}
+          lang={lang}
+          refId={shareMinute.id}
+          titleAr="مشاركة بطاقة المحضر الإداري عبر واتساب"
+          titleEn="Share Administrative Minute Card"
+          filenamePrefix="pullman-hse-minute"
+          initialText={buildAdminMinuteWhatsAppText(shareMinute)}
+          generateCardBlob={() => generateAdminMinuteCardBlob(shareMinute)}
+          onClose={() => setShareMinute(null)}
+        />
+      )}
+
+      <PullmanLogTablePrintPortal
+        open={isPrintingLog}
+        onClose={() => setIsPrintingLog(false)}
+        titleAr={
+          activeTab === 'archive'
+            ? 'أرشيف المحاضر الإدارية الملغاة'
+            : 'سجل المحاضر الإدارية ومسار الاعتماد'
+        }
+        subtitleAr="كشف رسمي موثق للمحاضر الإدارية والمخالفات وحالة التوقيع والاعتماد — فندق بولمان زمزم مكة"
+        preparedByName={getLocalizedUserName(currentUser, 'ar') || currentUser.name}
+        stats={[
+          { label: 'إجمالي النشطة', value: counts.totalActive },
+          { label: 'بانتظار الموظف', value: counts.pendingEmployee, tone: 'red' },
+          {
+            label: 'بانتظار المشرف / المدير',
+            value: counts.pendingSupervisor + counts.pendingManager,
+            tone: 'amber',
+          },
+          { label: 'معتمد نهائياً', value: counts.approved, tone: 'green' },
+        ]}
+        columns={[
+          { key: 'ref', label: 'رقم المحضر والتاريخ', mono: true },
+          { key: 'employee', label: 'الموظف المعني' },
+          { key: 'violation', label: 'نوع وتفاصيل المخالفة' },
+          { key: 'shift', label: 'الوردية والموقع' },
+          { key: 'stage', label: 'مرحلة الاعتماد', align: 'center' },
+          { key: 'creator', label: 'المُحرر' },
+        ]}
+        rows={(activeTab === 'archive'
+          ? filteredArchiveMinutes
+          : filteredActiveMinutes
+        ).map<PrintLogRow>((minute) => ({
+          id: minute.id,
+          cells: {
+            ref: `${minute.id}\n${minute.violationDate || ''}${minute.violationTime ? ` ${minute.violationTime}` : ''}`,
+            employee: `${minute.employeeName || '—'}${minute.employeeLoginId ? ` (#${minute.employeeLoginId})` : ''}`,
+            violation: `${minute.violationTypeLabelAr}${minute.summary ? ` — ${minute.summary}` : ''}`,
+            shift: `${getShiftLabel('ar', minute.shift)}${minute.location ? ` · ${minute.location}` : ''}`,
+            stage:
+              activeTab === 'archive'
+                ? 'ملغى إدارياً'
+                : getStageLabel(minute.approvalStage),
+            creator: minute.createdByName || '—',
+          },
+        }))}
+      />
     </div>
   );
 }

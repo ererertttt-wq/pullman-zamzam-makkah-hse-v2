@@ -374,7 +374,12 @@ export function buildFieldReportOfficialCard(
     : statusAr;
   const executorAr = resolved.responsibleDeptAr;
   const receiverAr = resolved.receivedViaAr;
-  const trackAr = resolved.reportTrackDisplayAr;
+  const isSharedPodiumFireAlarmCard =
+    (report.notes || '').includes('نطاق موقع الإنذار:') ||
+    (report.notes || '').includes('مناطق مشتركة أو خارج نطاق الفندق');
+  const trackAr = isSharedPodiumFireAlarmCard
+    ? resolved.reportTrackDisplayAr.replace(/\s*\(FACP\)\s*/gi, '').trim()
+    : resolved.reportTrackDisplayAr;
   const makkahCreatedDisplay = formatMakkahDateTimeWithShift(
     report.createdAt,
     'ar'
@@ -390,6 +395,14 @@ export function buildFieldReportOfficialCard(
     !isManagerFinalApproved &&
     !isRoutineDirectApproved;
 
+  const isSharedPodiumFireAlarm =
+    (report.notes || '').includes('نطاق موقع الإنذار:') ||
+    (report.notes || '').includes('مناطق مشتركة أو خارج نطاق الفندق');
+  const sharedScopeMatch = (report.notes || '').match(
+    /نطاق موقع الإنذار\s*:\s*([^\n]+)/
+  );
+  const sharedScopeAr = sharedScopeMatch ? sharedScopeMatch[1].trim() : '';
+
   const summaryRows: OfficialCardSummaryRow[] = [
     {
       labelAr: isInspection ? 'عنوان الجولة التفتيشية' : 'عنوان البلاغ / التقرير',
@@ -402,7 +415,20 @@ export function buildFieldReportOfficialCard(
     summaryRows.push({
       labelAr: 'نظام / مكوّن السلامة',
       labelEn: 'Safety / Fire Component',
-      value: resolved.fireComponentDisplayAr,
+      value: isSharedPodiumFireAlarm
+        ? 'لوحة إنذار الحريق'
+        : resolved.fireComponentDisplayAr,
+    });
+  }
+
+  if (isSharedPodiumFireAlarm && sharedScopeAr) {
+    const sourceBadgeAr = sharedScopeAr.includes('داخل نطاق الفندق')
+      ? 'داخل الفندق'
+      : 'خارج الفندق';
+    summaryRows.push({
+      labelAr: 'نطاق ومصدر الإنذار',
+      labelEn: 'Alarm Scope & Source',
+      value: `الدور ${report.floor} — ${sourceBadgeAr} (${sharedScopeAr})`,
     });
   }
 

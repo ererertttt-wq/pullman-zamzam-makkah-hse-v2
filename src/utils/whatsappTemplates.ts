@@ -37,6 +37,7 @@ import {
   getActionStatusLabel,
   resolveReportCardMetadata,
 } from './unifiedWorkflow';
+import type { EmployeeMonthlyEvaluation } from './employeePerformanceMetrics';
 
 export const WHATSAPP_UNIFIED_HEADER =
   '*فندق بولمان زمزم مكة | إدارة السلامة (HSE)*';
@@ -166,8 +167,13 @@ export function formatConciseWhatsAppCaption({
   const line1 = cleanRef ? `*${cleanType}* | ${cleanRef}` : `*${cleanType}*`;
   const line2 = cleanMessageBody(shortLocationOrShiftOrDate) || '—';
   const cleanPerson = sanitizeArabicPersonName(arabicNameOnly);
-  const cleanStatus = stripEnglishParentheticals(shortStatus) || 'مسجل';
-  const line3 = `${shortPersonLabel}: ${cleanPerson} — ${cleanStatus}`;
+  const translatedStatus = translateSystemKey(shortStatus, 'ar');
+  const cleanStatus =
+    stripEnglishParentheticals(translatedStatus) ||
+    stripEnglishParentheticals(shortStatus) ||
+    'مسجل';
+  const personPrefix = shortPersonLabel?.trim() || 'بواسطة';
+  const line3 = `${personPrefix}: ${cleanPerson} – ${cleanStatus}`;
   return [line1, line2, line3].join('\n');
 }
 
@@ -209,6 +215,8 @@ const KEY_LABELS_AR: Record<string, string> = {
   hospital_other: 'مستشفى آخر',
   none: 'لا يوجد (علاج / خدمة بالموقع)',
   // Priorities & severities
+  critical: 'حرج',
+  extreme: 'شديد جداً',
   high: 'عاجلة',
   medium: 'متوسطة',
   low: 'اعتيادية',
@@ -230,11 +238,28 @@ const KEY_LABELS_AR: Record<string, string> = {
   report: 'بلاغ ميداني',
   incident: 'بلاغ حالة سلامة',
   inspection: 'جولة تفتيش',
-  // Workflow statuses
-  open: 'قيد التنفيذ',
-  completed_by_staff: 'بانتظار الاعتماد',
-  pending_supervisor: 'بانتظار الاعتماد',
-  approved_by_supervisor: 'معتمد',
+  // Workflow, approval, work & handover statuses
+  open: 'مفتوح',
+  in_progress: 'قيد التنفيذ',
+  paused: 'متوقف مؤقتاً',
+  monitoring: 'تحت المتابعة',
+  completed: 'مكتمل',
+  completed_by_staff: 'بانتظار مراجعة المشرف',
+  pending: 'قيد الانتظار',
+  pending_employee: 'بانتظار توقيع الموظف',
+  pending_receiver: 'بانتظار الاستلام والتأكيد',
+  pending_supervisor: 'بانتظار مراجعة المشرف',
+  pending_manager: 'بانتظار اعتماد المدير',
+  approved: 'معتمد',
+  approved_by_supervisor: 'معتمد من المشرف',
+  approved_by_manager: 'معتمد نهائياً',
+  confirmed: 'مؤكد ومعتمد',
+  resolved: 'تمت المعالجة',
+  closed: 'مغلق',
+  returned: 'معاد للتعديل',
+  rejected: 'مرفوض',
+  cancelled: 'ملغى',
+  draft: 'مسودة',
 };
 
 const KEY_LABELS_EN: Record<string, string> = {
@@ -251,6 +276,8 @@ const KEY_LABELS_EN: Record<string, string> = {
   hospital_al_bait: 'Al Bait Medical Hospital',
   hospital_other: 'Other Hospital',
   none: 'N/A (On-site care)',
+  critical: 'Critical',
+  extreme: 'Extreme',
   high: 'Urgent',
   medium: 'Medium',
   low: 'Normal',
@@ -269,10 +296,27 @@ const KEY_LABELS_EN: Record<string, string> = {
   report: 'Safety Report',
   incident: 'Safety Incident',
   inspection: 'Floor Safety Inspection',
-  open: 'In Progress',
-  completed_by_staff: 'Completed by Assignee — Awaiting Approval',
-  pending_supervisor: 'Pending Approval',
-  approved_by_supervisor: 'Approved',
+  open: 'Open',
+  in_progress: 'In Progress',
+  paused: 'Paused',
+  monitoring: 'Monitoring',
+  completed: 'Completed',
+  completed_by_staff: 'Completed by Assignee — Awaiting Review',
+  pending: 'Pending',
+  pending_employee: 'Pending Employee Signature',
+  pending_receiver: 'Pending Receiver Confirmation',
+  pending_supervisor: 'Pending Supervisor Review',
+  pending_manager: 'Pending Manager Approval',
+  approved: 'Approved',
+  approved_by_supervisor: 'Approved by Supervisor',
+  approved_by_manager: 'Final Manager Approved',
+  confirmed: 'Confirmed',
+  resolved: 'Resolved',
+  closed: 'Closed',
+  returned: 'Returned for Revision',
+  rejected: 'Rejected',
+  cancelled: 'Cancelled',
+  draft: 'Draft',
 };
 
 export function translateSystemKey(
@@ -834,6 +878,55 @@ export function buildUnifiedReportWhatsAppText(
 ): string {
   const resolved = resolveReportCardMetadata(report);
   const titleStr = report.title || '';
+  const notesStr = report.notes || '';
+  const isSharedPodiumFireAlarm =
+    notesStr.includes('نطاق موقع الإنذار:') ||
+    notesStr.includes('مناطق مشتركة أو خارج نطاق الفندق');
+
+  const statusAr = report.managerApprovedAt
+    ? 'معتمد نهائياً'
+    : report.actionStatus
+      ? getActionStatusLabel(report.actionStatus, 'ar')
+      : translateSystemKey(report.status, 'ar');
+
+  if (isSharedPodiumFireAlarm) {
+    const extractField = (label: string): string => {
+      const m = notesStr.match(new RegExp(`${label}\\s*:\\s*([^\\n]+)`));
+      return m ? m[1].trim() : '';
+    };
+    const alarmTypeAr = extractField('نوع الإنذار') || 'إنذار حريق';
+    const scopeFullAr = extractField('نطاق موقع الإنذار');
+    const sourceFieldAr = extractField('مصدر الإنذار');
+    const locationCode = extractField('رمز الموقع');
+    const isInsideHotel =
+      sourceFieldAr === 'داخل الفندق' ||
+      scopeFullAr.includes('داخل نطاق الفندق');
+    const isOutsideSmoke = scopeFullAr.includes('والريحة/الدخان');
+    const sourceTagAr = isInsideHotel ? 'داخل الفندق' : 'خارج الفندق';
+    const scopeSummaryAr = isInsideHotel
+      ? 'داخل الفندق'
+      : isOutsideSmoke
+        ? 'خارج الفندق — دخول دخان أو رائحة للداخل'
+        : 'خارج الفندق';
+
+    const floorDisplay = formatCleanFloorLabel(report.floor);
+    const line2Parts = [
+      floorDisplay,
+      scopeSummaryAr,
+      locationCode ? `رمز الموقع ${locationCode}` : '',
+    ].filter(Boolean);
+
+    return formatConciseWhatsAppCaption({
+      shortDocType: `${alarmTypeAr} (${sourceTagAr})`,
+      refId: report.id,
+      shortLocationOrShiftOrDate:
+        line2Parts.join(' — ') || report.createdAt?.slice(0, 10) || '—',
+      shortPersonLabel: 'بواسطة',
+      arabicNameOnly: report.createdByName || 'فريق السلامة',
+      shortStatus: statusAr,
+    });
+  }
+
   const isEvacMapCheck =
     report.area === 'room_evacuation_map' ||
     titleStr.includes('خريطة الهروب') ||
@@ -869,12 +962,6 @@ export function buildUnifiedReportWhatsAppText(
   const dateFallback = report.createdAt?.slice(0, 10) || '';
   const line2 = locationText !== '—' ? locationText : dateFallback || '—';
 
-  const statusAr = report.managerApprovedAt
-    ? 'معتمد نهائياً'
-    : report.actionStatus
-      ? getActionStatusLabel(report.actionStatus, 'ar')
-      : translateSystemKey(report.status, 'ar');
-
   return formatConciseWhatsAppCaption({
     shortDocType,
     refId: report.id,
@@ -905,7 +992,7 @@ export function buildDailyReportWhatsAppText(
     shortDocType: 'التقرير اليومي الموحد',
     refId: rep.id,
     shortLocationOrShiftOrDate: `${shiftAr} — ${rep.date}`,
-    shortPersonLabel: 'المشرف',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly:
       rep.supervisorReviewedByName || rep.supervisorName || 'فريق السلامة',
     shortStatus: approvalLabel,
@@ -962,7 +1049,7 @@ export function buildTaskWhatsAppText(
     shortDocType,
     refId: task.id,
     shortLocationOrShiftOrDate: line2,
-    shortPersonLabel: 'المكلف',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly: assigneesText || 'فريق السلامة',
     shortStatus: statusAr,
   });
@@ -996,7 +1083,7 @@ export function buildShiftAttendanceWhatsAppText(
     shortDocType: 'تحضير الوردية',
     refId: rec.id,
     shortLocationOrShiftOrDate: `${shiftAr} — ${rec.date}`,
-    shortPersonLabel: 'مُعدّ الكشف',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly: rec.editedByName || rec.supervisorName || 'فريق السلامة',
     shortStatus: statusAr,
   });
@@ -1024,13 +1111,13 @@ export function buildShiftHandoverWhatsAppText(
 ): string {
   const shiftAr = formatShiftLabelLtr(rec.shift);
   const statusAr =
-    rec.status === 'confirmed' ? 'مؤكد ومعتمد' : 'بانتظار التأكيد';
+    rec.status === 'confirmed' ? 'مؤكد ومعتمد' : 'بانتظار الاستلام والتأكيد';
 
   return formatConciseWhatsAppCaption({
     shortDocType: 'تسليم العهدة والوردية',
     refId: rec.id,
     shortLocationOrShiftOrDate: `${shiftAr} — ${rec.date}`,
-    shortPersonLabel: 'المُسلِّم',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly: rec.senderName || 'فريق السلامة',
     shortStatus: statusAr,
   });
@@ -1055,16 +1142,16 @@ export function buildRiskAssessmentWhatsAppText(
     ra.managerApprovedAt || ra.status === 'approved_by_manager'
       ? 'معتمد نهائياً'
       : ra.status === 'approved_by_supervisor'
-        ? 'معتمد'
+        ? 'معتمد من المشرف'
         : ra.status === 'pending_manager'
           ? 'بانتظار اعتماد المدير'
-          : 'بانتظار المشرف';
+          : 'بانتظار مراجعة المشرف';
 
   return formatConciseWhatsAppCaption({
-    shortDocType: 'تقييم مخاطر',
+    shortDocType: 'تقييم المخاطر',
     refId: ra.id,
     shortLocationOrShiftOrDate: line2,
-    shortPersonLabel: 'المُقيِّم',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly: ra.assessorName || ra.createdByName || 'فريق السلامة',
     shortStatus: statusAr,
   });
@@ -1085,7 +1172,7 @@ export function buildAdminMinuteWhatsAppText(
       : minute.approvalStage === 'pending_manager'
         ? 'بانتظار اعتماد المدير'
         : minute.approvalStage === 'pending_supervisor'
-          ? 'بانتظار المشرف'
+          ? 'بانتظار مراجعة المشرف'
           : minute.approvalStage === 'cancelled'
             ? 'ملغى'
             : 'بانتظار توقيع الموظف';
@@ -1093,9 +1180,9 @@ export function buildAdminMinuteWhatsAppText(
   return formatConciseWhatsAppCaption({
     shortDocType: 'محضر إداري',
     refId: minute.id,
-    shortLocationOrShiftOrDate: line2,
-    shortPersonLabel: 'الموظف',
-    arabicNameOnly: minute.employeeName || 'موظف السلامة',
+    shortLocationOrShiftOrDate: `${minute.employeeName || 'موظف السلامة'} — ${line2}`,
+    shortPersonLabel: 'بواسطة',
+    arabicNameOnly: minute.createdByName || minute.employeeName || 'فريق السلامة',
     shortStatus: statusAr,
   });
 }
@@ -1132,9 +1219,40 @@ export function buildPerformanceAlertWhatsAppText(
     shortDocType: 'تنبيه أداء',
     refId,
     shortLocationOrShiftOrDate: categoryOrDate,
-    shortPersonLabel: 'الموظف',
+    shortPersonLabel: 'بواسطة',
     arabicNameOnly: alert.targetUserName || 'موظف السلامة',
     shortStatus: statusAr,
+  });
+}
+
+/**
+ * 9. HR Monthly Performance & Compliance Evaluation — Crisp 3-Line Arabic WhatsApp Caption
+ */
+export function buildEmployeeEvaluationWhatsAppText(
+  ev: EmployeeMonthlyEvaluation,
+  preparedByName?: string
+): string {
+  const refId = `HR-${ev.evaluationMonth}-${ev.user.loginId}`;
+  const empName = sanitizeArabicPersonName(ev.localizedName || ev.user.name);
+  const gradeAr =
+    ev.finalComplianceScore >= 90
+      ? 'ممتاز'
+      : ev.finalComplianceScore >= 80
+        ? 'جيد جداً'
+        : ev.finalComplianceScore >= 70
+          ? 'جيد'
+          : 'يحتاج تحسين';
+  const scoreLabel = ev.hasAttendanceData
+    ? `الامتثال ${ev.finalComplianceScore}% (${gradeAr})`
+    : 'لا يوجد دوام مسجل';
+
+  return formatConciseWhatsAppCaption({
+    shortDocType: 'تقييم الأداء الشهري (HR)',
+    refId,
+    shortLocationOrShiftOrDate: `${empName} (#${ev.user.loginId}) — إدارة السلامة`,
+    shortPersonLabel: 'بواسطة',
+    arabicNameOnly: preparedByName || 'مدير السلامة',
+    shortStatus: scoreLabel,
   });
 }
 

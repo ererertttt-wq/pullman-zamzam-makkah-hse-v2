@@ -3,6 +3,7 @@ import {
   inferTaskInspectionFrequency,
 } from '../constants';
 import {
+  getRoleLabel,
   getSeverityLabel,
   getShiftLabel,
   getStatusLabel,
@@ -11,14 +12,17 @@ import {
 } from '../i18n';
 import type {
   ActiveWorkRecord,
+  AdminViolationMinute,
   HseReport,
   HseTask,
   Language,
   MedicalCase,
+  RiskAssessmentRecord,
   ShiftAttendanceRecord,
   ShiftHandoverRecord,
   SupervisorDailyReport,
 } from '../types';
+import type { EmployeeMonthlyEvaluation } from './employeePerformanceMetrics';
 import {
   computeAttendanceSummary,
   getCanonicalStatusLabel,
@@ -61,22 +65,22 @@ import {
 } from './whatsappTemplates';
 
 export const PULLMAN_COLORS = {
-  oliveDark: '#1F3A31',
-  oliveDeep: '#172C25',
-  emeraldBanner: '#1F3A31',
-  emeraldDeep: '#2A3B34',
-  mintAccent: '#5E8474',
-  mintBright: '#8BB5A3',
-  mintDarkText: '#18241F',
-  mintTintBg: '#E7EFEA',
-  canvasBg: '#FFFFFF',
+  oliveDark: '#47524A',
+  oliveDeep: '#3A433C',
+  emeraldBanner: '#47524A',
+  emeraldDeep: '#3A433C',
+  mintAccent: '#15803D',
+  mintBright: '#86EFAC',
+  mintDarkText: '#1F2922',
+  mintTintBg: '#ECFDF5',
+  canvasBg: '#F4F6F4',
   cardBg: '#FFFFFF',
-  cardHeaderBg: '#EEF2F0',
-  border: '#D6DFDA',
-  divider: '#E2EAE5',
-  textPrimary: '#18241F',
-  textSecondary: '#4E5E56',
-  textMuted: '#55645C',
+  cardHeaderBg: '#F4F6F4',
+  border: '#CBD5CE',
+  divider: '#DCE4DE',
+  textPrimary: '#1F2922',
+  textSecondary: '#47524A',
+  textMuted: '#5C6960',
   signatureBlue: '#1D4ED8',
 };
 
@@ -349,13 +353,13 @@ export function drawPullmanCardHeader(
 ): number {
   const headerH = 176;
 
-  // Unified Official Pullman Zamzam Makkah Forest-Charcoal (#1F3A31) banner
-  ctx.fillStyle = '#1F3A31';
+  // Approved Official Pullman Zamzam Makkah Dark Olive (#47524A) banner
+  ctx.fillStyle = '#47524A';
   ctx.fillRect(0, 0, width, headerH);
 
-  // Subtle Pullman Forest-Sage (#5E8474) bottom trim
-  ctx.fillStyle = '#5E8474';
-  ctx.fillRect(0, headerH - 5, width, 5);
+  // Approved Emerald (#15803D) accent divider
+  ctx.fillStyle = '#15803D';
+  ctx.fillRect(0, headerH - 6, width, 6);
 
   // Left Brand Lockup (always LTR)
   ctx.save();
@@ -370,33 +374,33 @@ export function drawPullmanCardHeader(
     wx += ctx.measureText(ch).width + 2.6;
   }
 
-  // Diagonal-striped circular Pullman sphere emblem (#8BB5A3)
+  // Diagonal-striped circular Pullman sphere emblem (#86EFAC)
   const emblemCx = wx + 40;
   const emblemCy = 64;
-  drawPullmanSplitEmblem(ctx, emblemCx, emblemCy, 33, '#8BB5A3');
+  drawPullmanSplitEmblem(ctx, emblemCx, emblemCy, 33, '#86EFAC');
 
   // Bilingual property lockup beneath wordmark
   ctx.font = `700 15px ${fontStackEn}`;
-  ctx.fillStyle = '#E6EFEA';
+  ctx.fillStyle = '#EDF2EE';
   const enSub = 'ZAMZAM MAKKAH';
   ctx.fillText(enSub, 48, 114);
   const enSubW = ctx.measureText(enSub).width;
-  ctx.fillStyle = '#8BB5A3';
+  ctx.fillStyle = '#86EFAC';
   ctx.fillText(' | ', 48 + enSubW, 114);
   const pipeW = ctx.measureText(' | ').width;
-  ctx.fillStyle = '#E6EFEA';
+  ctx.fillStyle = '#EDF2EE';
   ctx.font = `700 15.5px ${fontStackAr}`;
   ctx.fillText('زمزم مكة', 48 + enSubW + pipeW, 114);
 
-  // Reference code badge neatly inside the official letterhead (when provided)
+  // Reference code pill neatly inside the official letterhead (when provided)
   if (refId) {
     ctx.font = `800 14px "IBM Plex Mono", ${fontStackEn}`;
     const refText = `REF: ${refId}`;
     const badgeW = Math.min(340, Math.max(170, ctx.measureText(refText).width + 28));
     drawRoundedRect(ctx, 46, 128, badgeW, 30, 8);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.10)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.strokeStyle = 'rgba(134, 239, 172, 0.45)';
     ctx.lineWidth = 1.2;
     ctx.stroke();
     ctx.fillStyle = '#FFFFFF';
@@ -411,10 +415,10 @@ export function drawPullmanCardHeader(
   ctx.textAlign = 'right';
   const rx = width - 46;
 
-  ctx.fillStyle = '#B7D3C6';
+  ctx.fillStyle = '#BBF7D0';
   ctx.font = `800 19px ${fontStackAr}`;
   ctx.fillText(
-    'فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية',
+    'فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية',
     rx,
     46,
     maxTitleW
@@ -426,7 +430,7 @@ export function drawPullmanCardHeader(
 
   ctx.direction = 'ltr';
   ctx.textAlign = 'right';
-  ctx.fillStyle = '#CFDCD6';
+  ctx.fillStyle = '#DCE5DD';
   ctx.font = `700 14px ${fontStackEn}`;
   ctx.fillText(moduleTitleEn.toUpperCase(), rx, 134, maxTitleW);
   ctx.restore();
@@ -435,8 +439,8 @@ export function drawPullmanCardHeader(
 }
 
 /**
- * Draws the unified Official Pullman Zamzam Makkah Forest-Charcoal (#1F3A31) bottom footer bar
- * with English department line and unified Makkah timestamp (Asia/Riyadh).
+ * Draws the unified Official Pullman Zamzam Makkah Dark Olive (#47524A) bottom footer bar
+ * with emerald top divider (#15803D) and unified Makkah timestamp (Asia/Riyadh).
  */
 export function drawPullmanFooterBar(
   ctx: CanvasRenderingContext2D,
@@ -448,11 +452,11 @@ export function drawPullmanFooterBar(
 ) {
   const footerH = 74;
   const fy = totalHeight - footerH;
-  ctx.fillStyle = '#1F3A31';
+  ctx.fillStyle = '#47524A';
   ctx.fillRect(0, fy, width, footerH);
 
-  ctx.fillStyle = '#5E8474';
-  ctx.fillRect(0, fy, width, 3);
+  ctx.fillStyle = '#15803D';
+  ctx.fillRect(0, fy, width, 4);
 
   const stampText = makkahTimestamp || formatMakkahTimestamp(new Date().toISOString(), true);
 
@@ -462,18 +466,18 @@ export function drawPullmanFooterBar(
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `700 15.5px ${fontStackAr}`;
   ctx.fillText(
-    `فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية  |  توقيت مكة المكرمة (Asia/Riyadh): ${stampText}`,
+    `فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية  |  توقيت مكة المكرمة (Asia/Riyadh): ${stampText}`,
     width / 2,
-    fy + 31,
+    fy + 32,
     width - 60
   );
 
   ctx.direction = 'ltr';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#B7D3C6';
+  ctx.fillStyle = '#BBF7D0';
   ctx.font = `700 12.5px ${fontStackEn}`;
   ctx.fillText(
-    'ZAMZAM PULLMAN MAKKAH — Safety & Occupational Health Department',
+    'PULLMAN ZAMZAM MAKKAH — Safety & Occupational Health Department',
     width / 2,
     fy + 56,
     width - 60
@@ -486,12 +490,12 @@ function getTonePalette(tone: 'ok' | 'warn' | 'danger' | 'info' | 'neutral') {
     case 'ok':
       return {
         bg: '#FFFFFF',
-        border: '#DCE3DF',
-        badgeBg: '#1F3A31',
+        border: '#CBD5CE',
+        badgeBg: '#15803D',
         badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#18241F',
-        subText: '#4E5E56',
+        text: '#1F2922',
+        subText: '#47524A',
       };
     case 'warn':
       return {
@@ -500,38 +504,38 @@ function getTonePalette(tone: 'ok' | 'warn' | 'danger' | 'info' | 'neutral') {
         badgeBg: '#9A5B04',
         badgeText: '#FFFFFF',
         symbol: '!',
-        text: '#18241F',
+        text: '#1F2922',
         subText: '#7C4A03',
       };
     case 'danger':
       return {
         bg: '#FFFFFF',
         border: '#DEC2C2',
-        badgeBg: '#8C2323',
+        badgeBg: '#991B1B',
         badgeText: '#FFFFFF',
         symbol: '!',
         text: '#7F1D1D',
-        subText: '#8C2323',
+        subText: '#991B1B',
       };
     case 'info':
       return {
         bg: '#FFFFFF',
-        border: '#D6DFDA',
-        badgeBg: '#2A3B34',
+        border: '#CBD5CE',
+        badgeBg: '#47524A',
         badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#18241F',
-        subText: '#2A3B34',
+        text: '#1F2922',
+        subText: '#47524A',
       };
     default:
       return {
         bg: '#FFFFFF',
-        border: '#DCE3DF',
-        badgeBg: '#5A6B63',
+        border: '#CBD5CE',
+        badgeBg: '#5C6960',
         badgeText: '#FFFFFF',
         symbol: '✓',
-        text: '#18241F',
-        subText: '#55645C',
+        text: '#1F2922',
+        subText: '#5C6960',
       };
   }
 }
@@ -541,11 +545,11 @@ function getStatusPillColors(tone: 'ok' | 'warn' | 'danger' | 'info' = 'ok') {
     case 'warn':
       return { bg: '#FEF9EC', border: '#E7D2A3', text: '#7C4A03', checkBg: '#9A5B04' };
     case 'danger':
-      return { bg: '#FBF1F1', border: '#DEC2C2', text: '#7F1D1D', checkBg: '#8C2323' };
+      return { bg: '#FEF2F2', border: '#FECACA', text: '#991B1B', checkBg: '#991B1B' };
     case 'info':
-      return { bg: '#EEF2F0', border: '#C8D4CE', text: '#1F3A31', checkBg: '#2A3B34' };
+      return { bg: '#F4F6F4', border: '#CBD5CE', text: '#47524A', checkBg: '#47524A' };
     default:
-      return { bg: '#E7EFEA', border: '#B9CCC2', text: '#1F3A31', checkBg: '#1F3A31' };
+      return { bg: '#ECFDF5', border: '#86EFAC', text: '#15803D', checkBg: '#15803D' };
   }
 }
 
@@ -1653,7 +1657,12 @@ export async function generateUnifiedReportCardBlob(
     : statusAr;
   const executorAr = resolved.responsibleDeptAr;
   const receiverAr = resolved.receivedViaAr;
-  const trackAr = resolved.reportTrackDisplayAr;
+  const isSharedPodiumFireAlarmCard =
+    (report.notes || '').includes('نطاق موقع الإنذار:') ||
+    (report.notes || '').includes('مناطق مشتركة أو خارج نطاق الفندق');
+  const trackAr = isSharedPodiumFireAlarmCard
+    ? resolved.reportTrackDisplayAr.replace(/\s*\(FACP\)\s*/gi, '').trim()
+    : resolved.reportTrackDisplayAr;
   const makkahCreatedDisplay = formatMakkahDateTimeWithShift(
     report.createdAt,
     'ar'
@@ -1728,6 +1737,14 @@ export async function generateUnifiedReportCardBlob(
     },
   ];
 
+  const isSharedPodiumFireAlarm =
+    (report.notes || '').includes('نطاق موقع الإنذار:') ||
+    (report.notes || '').includes('مناطق مشتركة أو خارج نطاق الفندق');
+  const sharedScopeMatch = (report.notes || '').match(
+    /نطاق موقع الإنذار\s*:\s*([^\n]+)/
+  );
+  const sharedScopeAr = sharedScopeMatch ? sharedScopeMatch[1].trim() : '';
+
   const rows: CardSummaryRow[] = [
     {
       labelAr: isInspection ? 'نوع الجولة التفتيشية' : 'نوع البلاغ / العنوان',
@@ -1738,11 +1755,27 @@ export async function generateUnifiedReportCardBlob(
   ];
 
   if (resolved.isFireRelated && resolved.fireComponentDisplayAr) {
+    const cleanComponentAr = isSharedPodiumFireAlarm
+      ? 'لوحة إنذار الحريق'
+      : resolved.fireComponentDisplayAr;
     rows.push({
       labelAr: 'نظام / مكوّن السلامة',
       labelEn: 'Safety / Fire Component',
-      valueAr: resolved.fireComponentDisplayAr,
-      ar: `نظام / مكوّن السلامة: ${resolved.fireComponentDisplayAr}`,
+      valueAr: cleanComponentAr,
+      ar: `نظام / مكوّن السلامة: ${cleanComponentAr}`,
+    });
+  }
+
+  if (isSharedPodiumFireAlarm && sharedScopeAr) {
+    const sourceBadgeAr = sharedScopeAr.includes('داخل نطاق الفندق')
+      ? 'داخل الفندق'
+      : 'خارج الفندق';
+    const scopeDisplay = `الدور ${report.floor} — ${sourceBadgeAr} (${sharedScopeAr})`;
+    rows.push({
+      labelAr: 'نطاق ومصدر الإنذار',
+      labelEn: 'Alarm Scope & Source',
+      valueAr: scopeDisplay,
+      ar: `نطاق ومصدر الإنذار: ${scopeDisplay}`,
     });
   }
 
@@ -1929,11 +1962,7 @@ export async function generateUnifiedMedicalCaseCardBlob(
   mc: MedicalCase,
   _lang: Language = 'ar'
 ): Promise<Blob> {
-  const [loadedSig, loadedEmpSig, loadedSupSig] = await Promise.all([
-    loadCanvasImageSafe(mc.dutyManagerSignature),
-    loadCanvasImageSafe(mc.employeeSignature),
-    loadCanvasImageSafe(mc.supervisorSignature),
-  ]);
+  const loadedSig = await loadCanvasImageSafe(mc.dutyManagerSignature);
   const specificCaseTypeAr = getMedicalCaseTypeLabel(
     mc.medicalCaseType,
     mc.medicalCaseTypeOther,
@@ -2186,37 +2215,31 @@ export async function generateUnifiedMedicalCaseCardBlob(
       const empDisplay = `${mc.employeeSignedByName || mc.createdByName || 'موظف السلامة'}${
         empId ? ` (#${empId})` : ''
       }`;
+      // Strict Pullman Standard: Medical Cases keep Duty Manager drawn signature ONLY;
+      // Reporting Officer and Safety Supervisor remain text-only auto-attribution.
       const list: CardSignatureBox[] = [
         {
-          titleAr: loadedEmpSig
-            ? 'الموظف (مُعد الحالة)'
-            : 'الموظف مُعد الحالة (توثيق تلقائي)',
-          titleEn: loadedEmpSig
-            ? 'Reporting Officer'
-            : 'Reporting Officer (Auto-Recorded)',
+          titleAr: 'الموظف مُعد الحالة (توثيق تلقائي)',
+          titleEn: 'Reporting Officer (Auto-Recorded)',
           signerName: empDisplay,
-          signatureImage: loadedEmpSig,
-          textOnly: !loadedEmpSig,
-          subtitleAr: loadedEmpSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          signatureImage: null,
+          textOnly: true,
+          subtitleAr: 'تم التوثيق تلقائياً من حساب النظام',
           timestamp: mc.employeeSignedAt
             ? formatMakkahTimestamp(mc.employeeSignedAt)
             : makkahMedicalDateTime,
         },
       ];
-      if (mc.supervisorSignedByName || loadedSupSig) {
+      if (mc.supervisorSignedByName) {
         list.push({
-          titleAr: loadedSupSig
-            ? 'مشرف السلامة'
-            : 'مشرف السلامة (توثيق تلقائي)',
-          titleEn: loadedSupSig
-            ? 'Safety Supervisor'
-            : 'Safety Supervisor (Auto-Recorded)',
-          signerName: `${mc.supervisorSignedByName || 'مشرف السلامة'}${
+          titleAr: 'مشرف السلامة (توثيق تلقائي)',
+          titleEn: 'Safety Supervisor (Auto-Recorded)',
+          signerName: `${mc.supervisorSignedByName}${
             mc.supervisorSignedById ? ` (#${mc.supervisorSignedById})` : ''
           }`,
-          signatureImage: loadedSupSig,
-          textOnly: !loadedSupSig,
-          subtitleAr: loadedSupSig ? undefined : 'تم التوثيق تلقائياً من حساب النظام',
+          signatureImage: null,
+          textOnly: true,
+          subtitleAr: 'تم التوثيق تلقائياً من حساب النظام',
           timestamp: mc.supervisorSignedAt
             ? formatMakkahTimestamp(mc.supervisorSignedAt)
             : makkahMedicalDateTime,
@@ -2544,9 +2567,9 @@ export async function generateActiveWorkCardBlob(
   const updateBodyH = 26 + reasonLines.length * 36 + 24 + 92 + 24;
   const updateCardH = 56 + updateBodyH;
 
-  const headerH = 156;
+  const headerH = 176;
   const refBarH = 74;
-  const footerH = 62;
+  const footerH = 74;
   const totalHeight =
     headerH + refBarH + 24 + topCardH + 20 + updateCardH + 26 + footerH;
 
@@ -2559,52 +2582,22 @@ export async function generateActiveWorkCardBlob(
   ctx.fillStyle = '#F4F6F4';
   ctx.fillRect(0, 0, width, totalHeight);
 
-  // 1. Dark Olive Header (#47524A) with Emerald bottom trim (#15803D)
-  ctx.fillStyle = '#47524A';
-  ctx.fillRect(0, 0, width, headerH);
-  ctx.fillStyle = '#15803D';
-  ctx.fillRect(0, headerH - 6, width, 6);
-
-  // Left brand lockup (LTR)
-  ctx.save();
-  ctx.direction = 'ltr';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `400 42px ${fontStackEn}`;
-  let wx = pad;
-  for (const ch of 'pullman') {
-    ctx.fillText(ch, wx, 68);
-    wx += ctx.measureText(ch).width + 2.2;
-  }
-  drawPullmanSplitEmblem(ctx, wx + 34, 56, 28, '#BBF7D0');
-  ctx.fillStyle = '#DCE5DD';
-  ctx.font = `700 14px ${fontStackEn}`;
-  ctx.fillText('ZAMZAM MAKKAH', pad, 102);
-  ctx.fillStyle = '#BBF7D0';
-  ctx.font = `700 15px ${fontStackAr}`;
-  ctx.fillText('فندق بولمان زمزم مكة', pad, 126);
-  ctx.restore();
-
-  // Right Arabic title (RTL)
-  ctx.save();
-  ctx.direction = 'rtl';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#BBF7D0';
-  ctx.font = `700 17px ${fontStackAr}`;
-  ctx.fillText('إدارة السلامة والصحة المهنية (HSE)', width - pad, 52);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 34px ${fontStackAr}`;
-  ctx.fillText('الأعمال الجارية', width - pad, 98);
-  ctx.fillStyle = '#DCE5DD';
-  ctx.font = `600 15px ${fontStackAr}`;
-  ctx.fillText('بطاقة متابعة ميدانية معتمدة للمشاركة', width - pad, 128);
-  ctx.restore();
+  // 1. Unified Pullman Dark Olive Header (#47524A) with Emerald divider (#15803D) & REF pill
+  drawPullmanCardHeader(
+    ctx,
+    width,
+    'الأعمال الجارية',
+    'ACTIVE WORKS TRACKING',
+    fontStackAr,
+    fontStackEn,
+    work.id
+  );
 
   // 2. Reference ID & Status Badge Strip (#FFFFFF)
   const refTop = headerH;
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, refTop, width, refBarH);
-  ctx.fillStyle = '#D5DDD6';
+  ctx.fillStyle = '#CBD5CE';
   ctx.fillRect(0, refTop + refBarH - 1.5, width, 1.5);
 
   const badgeBg =
@@ -2808,31 +2801,15 @@ export async function generateActiveWorkCardBlob(
   ctx.fillText(createdAtStr, leftMetaX + metaW - 18, metaTop + 76);
   ctx.restore();
 
-  // 5. Crisp Footer Bar (#47524A)
-  const footerTop = totalHeight - footerH;
-  ctx.fillStyle = '#47524A';
-  ctx.fillRect(0, footerTop, width, footerH);
-
-  ctx.save();
-  ctx.direction = 'rtl';
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `700 15px ${fontStackAr}`;
-  ctx.fillText(
-    'فندق بولمان زمزم مكة — نظام إدارة السلامة والصحة المهنية',
-    width - pad,
-    footerTop + 37
+  // 5. Unified Pullman Footer Bar (#47524A + #15803D divider + Asia/Riyadh timestamp)
+  drawPullmanFooterBar(
+    ctx,
+    width,
+    totalHeight,
+    fontStackAr,
+    fontStackEn,
+    formatMakkahTimestamp(work.updatedAt || work.createdAt, true)
   );
-  ctx.direction = 'ltr';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#BBF7D0';
-  ctx.font = `700 14px ${fontStackEn}`;
-  ctx.fillText(
-    `KSA (Asia/Riyadh): ${formatMakkahTimestamp(new Date().toISOString(), true)}`,
-    pad,
-    footerTop + 37
-  );
-  ctx.restore();
 
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob(
@@ -2846,6 +2823,554 @@ export async function generateActiveWorkCardBlob(
       'image/png',
       1
     );
+  });
+}
+
+/* ============================================================================
+ * MODULE 9: RISK ASSESSMENT (HSE) OFFICIAL PULLMAN PNG CARD
+ * ============================================================================ */
+export async function generateRiskAssessmentCardBlob(
+  ra: RiskAssessmentRecord
+): Promise<Blob> {
+  const typeLabels: Record<RiskAssessmentRecord['assessmentType'], { ar: string; en: string }> = {
+    routine_activity: { ar: 'نشاط روتيني', en: 'Routine Activity' },
+    contractor_work: { ar: 'أعمال مقاولين', en: 'Contractor Work' },
+    event_season: { ar: 'موسم / فعالية', en: 'Event / Season' },
+    post_incident: { ar: 'ما بعد حادث', en: 'Post-Incident' },
+  };
+  const levelLabels: Record<string, { ar: string; en: string; tone: 'ok' | 'warn' | 'danger' }> = {
+    low: { ar: 'منخفض', en: 'Low', tone: 'ok' },
+    medium: { ar: 'متوسط', en: 'Medium', tone: 'warn' },
+    high: { ar: 'مرتفع', en: 'High', tone: 'danger' },
+    extreme: { ar: 'شديد جداً', en: 'Extreme', tone: 'danger' },
+  };
+  const typeInfo = typeLabels[ra.assessmentType] || typeLabels.routine_activity;
+  const initInfo = levelLabels[ra.highestInitialLevel] || levelLabels.medium;
+  const resInfo = levelLabels[ra.highestResidualLevel] || levelLabels.low;
+
+  const isManagerApproved =
+    Boolean(ra.managerApprovedAt) || ra.status === 'approved_by_manager';
+  const isSupervisorApproved =
+    isManagerApproved ||
+    Boolean(ra.supervisorApprovedAt) ||
+    ra.status === 'approved_by_supervisor' ||
+    ra.status === 'pending_manager';
+
+  const statusPillText = isManagerApproved
+    ? 'معتمد نهائياً | FINAL MANAGER APPROVED'
+    : ra.status === 'pending_manager'
+      ? 'بانتظار اعتماد المدير | PENDING MANAGER'
+      : ra.status === 'approved_by_supervisor'
+        ? 'معتمد من المشرف | SUPERVISOR APPROVED'
+        : 'بانتظار مراجعة المشرف | PENDING SUPERVISOR';
+
+  const statusTone: 'ok' | 'warn' | 'danger' | 'info' = isManagerApproved
+    ? 'ok'
+    : ra.status === 'approved_by_supervisor'
+      ? 'ok'
+      : 'warn';
+
+  const hazardRowsSummary: CardSummaryRow[] = (ra.hazardRows || [])
+    .slice(0, 6)
+    .map((h, idx) => {
+      const iLv = levelLabels[h.initialLevel]?.ar || h.initialLevel;
+      const rLv = levelLabels[h.residualLevel]?.ar || h.residualLevel;
+      return {
+        labelAr: `الخطر ${idx + 1} (${iLv} ← ${rLv})`,
+        valueAr: `${cleanMessageBody(h.hazardDescription) || '—'} — الضوابط: ${
+          cleanMessageBody(h.controlMeasures) || '—'
+        }`,
+        labelEn: `Hazard #${idx + 1} · Owner: ${h.responsiblePerson || '—'} · Target: ${h.targetDate || '—'}`,
+        ar: `${h.hazardDescription}`,
+      };
+    });
+
+  if ((ra.hazardRows || []).length > 6) {
+    hazardRowsSummary.push({
+      labelAr: 'مخاطر إضافية',
+      valueAr: `+${(ra.hazardRows || []).length - 6} بنود مخاطر إضافية موثقة في السجل الكامل`,
+      ar: '',
+    });
+  }
+
+  const signatures: CardSignatureBox[] = [
+    {
+      titleAr: 'مُعد التقييم (توثيق تلقائي)',
+      titleEn: 'Risk Assessor (Auto-Recorded)',
+      signerName: `${sanitizeArabicPersonName(ra.assessorName || ra.createdByName)}${
+        ra.assessorId ? ` (#${ra.assessorId})` : ''
+      }`,
+      textOnly: true,
+      subtitleAr: 'تم إعداد تقييم المخاطر وتوثيقه إلكترونياً',
+      timestamp: formatMakkahTimestamp(ra.createdAt),
+    },
+    {
+      titleAr: 'مراجعة واعتماد المشرف',
+      titleEn: 'Supervisor Review',
+      signerName: ra.supervisorApprovedByName
+        ? `${sanitizeArabicPersonName(ra.supervisorApprovedByName)}${
+            ra.supervisorApprovedById ? ` (#${ra.supervisorApprovedById})` : ''
+          }`
+        : 'بانتظار مراجعة المشرف',
+      textOnly: true,
+      subtitleAr: isSupervisorApproved
+        ? 'تم التحقق والمراجعة التشغيلية ✓'
+        : 'بانتظار المراجعة في النظام',
+      timestamp: ra.supervisorApprovedAt
+        ? formatMakkahTimestamp(ra.supervisorApprovedAt)
+        : 'قيد الانتظار',
+    },
+  ];
+
+  if (ra.requiresManagerApproval || isManagerApproved) {
+    signatures.push({
+      titleAr: 'اعتماد مدير السلامة النهائي',
+      titleEn: 'Safety Manager Final Approval',
+      signerName: ra.managerApprovedByName
+        ? `${sanitizeArabicPersonName(ra.managerApprovedByName)}${
+            ra.managerApprovedById ? ` (#${ra.managerApprovedById})` : ''
+          }`
+        : 'بانتظار اعتماد مدير السلامة',
+      textOnly: true,
+      subtitleAr: isManagerApproved
+        ? 'معتمد نهائياً بختم مدير السلامة ✓'
+        : 'مطلوب اعتماد مدير السلامة',
+      timestamp: ra.managerApprovedAt
+        ? formatMakkahTimestamp(ra.managerApprovedAt)
+        : 'بانتظار الاعتماد',
+    });
+  }
+
+  return renderPullmanCardBlob({
+    moduleTitleAr: 'تقييم المخاطر (HSE)',
+    moduleTitleEn: 'HSE RISK ASSESSMENT REPORT',
+    refId: ra.id,
+    statusPillText,
+    statusTone,
+    sections: [
+      {
+        kind: 'grid',
+        titleAr: 'بيانات الموقع والنشاط',
+        titleEn: 'Location & Activity Information',
+        columns: 2,
+        cells: [
+          {
+            ar: typeInfo.ar,
+            en: typeInfo.en,
+            labelAr: 'نوع التقييم',
+            labelEn: 'Assessment Type',
+            value: typeInfo.ar,
+          },
+          {
+            ar: `${ra.department || '—'} — الطابق ${ra.floor || '—'}${ra.areaDetail ? ` (${ra.areaDetail})` : ''}`,
+            en: 'Department / Floor',
+            labelAr: 'القسم والموقع',
+            labelEn: 'Department & Location',
+            value: `${ra.department || '—'} — الطابق ${ra.floor || '—'}${ra.areaDetail ? ` (${ra.areaDetail})` : ''}`,
+          },
+          {
+            ar: ra.executionDate || '—',
+            en: 'Execution Date',
+            labelAr: 'تاريخ التنفيذ',
+            labelEn: 'Execution Date',
+            value: ra.executionDate || '—',
+          },
+          {
+            ar: ra.nextReviewDate || '—',
+            en: 'Next Review Date',
+            labelAr: 'تاريخ المراجعة القادمة',
+            labelEn: 'Next Review Date',
+            value: ra.nextReviewDate || '—',
+          },
+        ],
+      },
+      {
+        kind: 'tiles',
+        titleAr: 'ملخص مستويات الخطورة',
+        titleEn: 'Risk Matrix Summary',
+        columns: 3,
+        tiles: [
+          {
+            ar: 'الخطر الأولي الأعلى',
+            en: 'Highest Initial Risk',
+            valueAr: initInfo.ar,
+            tone: initInfo.tone,
+          },
+          {
+            ar: 'الخطر المتبقي الأعلى',
+            en: 'Highest Residual Risk',
+            valueAr: resInfo.ar,
+            tone: resInfo.tone,
+          },
+          {
+            ar: 'عدد المخاطر المحددة',
+            en: 'Identified Hazards',
+            valueAr: `${(ra.hazardRows || []).length} بنود`,
+            tone: 'info',
+          },
+        ],
+      },
+      {
+        kind: 'rows',
+        titleAr: 'وصف النشاط وتحليل المخاطر والضوابط',
+        titleEn: 'Activity & Hazard Control Measures',
+        rows: [
+          {
+            labelAr: 'وصف النشاط',
+            labelEn: 'Activity Description',
+            valueAr: cleanMessageBody(ra.activityDescription) || '—',
+            ar: cleanMessageBody(ra.activityDescription) || '—',
+          },
+          ...hazardRowsSummary,
+        ],
+      },
+    ],
+    signaturesTitleAr: 'سلسلة التوثيق والاعتماد الرسمي',
+    signaturesTitleEn: 'Official Assessment & Approval Chain',
+    signatures,
+  });
+}
+
+/* ============================================================================
+ * MODULE 10: ADMINISTRATIVE VIOLATION MINUTE OFFICIAL PULLMAN PNG CARD
+ * ============================================================================ */
+export async function generateAdminMinuteCardBlob(
+  minute: AdminViolationMinute
+): Promise<Blob> {
+  const shiftAr = translateSystemKey(minute.shift, 'ar');
+  const isApproved =
+    minute.approvalStage === 'approved' || Boolean(minute.managerApprovedAt);
+  const isCancelled = minute.approvalStage === 'cancelled';
+
+  const statusPillText = isCancelled
+    ? 'محضر ملغى | CANCELLED'
+    : isApproved
+      ? 'معتمد نهائياً | FINAL APPROVED'
+      : minute.approvalStage === 'pending_manager'
+        ? 'بانتظار اعتماد المدير | PENDING MANAGER'
+        : minute.approvalStage === 'pending_supervisor'
+          ? 'بانتظار مراجعة المشرف | PENDING SUPERVISOR'
+          : 'بانتظار توقيع الموظف | PENDING EMPLOYEE';
+
+  const statusTone: 'ok' | 'warn' | 'danger' | 'info' = isCancelled
+    ? 'danger'
+    : isApproved
+      ? 'ok'
+      : 'warn';
+
+  const callCenterLabels: Record<AdminViolationMinute['callCenterStatus'], string> = {
+    answered: 'تم الرد على كول سنتر السلامة (13)',
+    no_answer: 'لم يتم الرد على كول سنتر السلامة (13)',
+  };
+
+  const rows: CardSummaryRow[] = [
+    {
+      labelAr: 'نوع المخالفة الإدارية',
+      labelEn: 'Violation Category',
+      valueAr: minute.violationTypeLabelAr || translateSystemKey(minute.violationType, 'ar'),
+      ar: minute.violationTypeLabelAr || '',
+    },
+    {
+      labelAr: 'تفاصيل وملخص المحضر',
+      labelEn: 'Incident Summary',
+      valueAr: cleanMessageBody(minute.summary) || '—',
+      ar: cleanMessageBody(minute.summary) || '—',
+    },
+    {
+      labelAr: 'حالة تحويلة مركز السلامة (13)',
+      labelEn: 'Safety Call Center Ext. 13',
+      valueAr: `${callCenterLabels[minute.callCenterStatus] || '—'}${
+        minute.callAttemptTime ? ` (${minute.callAttemptTime})` : ''
+      }`,
+      ar: '',
+    },
+  ];
+
+  if (minute.employeeResponseNote) {
+    rows.push({
+      labelAr: 'إفادة الموظف',
+      labelEn: 'Employee Statement',
+      valueAr: cleanMessageBody(minute.employeeResponseNote),
+      ar: cleanMessageBody(minute.employeeResponseNote),
+    });
+  }
+  if (minute.supervisorVerificationNote) {
+    rows.push({
+      labelAr: 'ملاحظة مشرف الوردية',
+      labelEn: 'Supervisor Verification Note',
+      valueAr: cleanMessageBody(minute.supervisorVerificationNote),
+      ar: cleanMessageBody(minute.supervisorVerificationNote),
+    });
+  }
+  if (minute.managerDecisionNote) {
+    rows.push({
+      labelAr: 'قرار مدير السلامة',
+      labelEn: 'Safety Manager Decision',
+      valueAr: cleanMessageBody(minute.managerDecisionNote),
+      ar: cleanMessageBody(minute.managerDecisionNote),
+    });
+  }
+
+  return renderPullmanCardBlob({
+    moduleTitleAr: 'محضر مخالفة إدارية',
+    moduleTitleEn: 'ADMINISTRATIVE VIOLATION MINUTE',
+    refId: minute.id,
+    statusPillText,
+    statusTone,
+    sections: [
+      {
+        kind: 'grid',
+        titleAr: 'بيانات الموظف والواقعة',
+        titleEn: 'Employee & Incident Details',
+        columns: 2,
+        cells: [
+          {
+            ar: `${sanitizeArabicPersonName(minute.employeeName)} (#${minute.employeeLoginId})`,
+            en: 'Employee Name & Badge ID',
+            labelAr: 'الموظف والرقم الوظيفي',
+            labelEn: 'Employee & Badge ID',
+            value: `${sanitizeArabicPersonName(minute.employeeName)} (#${minute.employeeLoginId})`,
+          },
+          {
+            ar: `${minute.violationDate}${minute.violationTime ? ` · ${minute.violationTime}` : ''}`,
+            en: 'Violation Date & Time',
+            labelAr: 'تاريخ ووقت الواقعة',
+            labelEn: 'Date & Time',
+            value: `${minute.violationDate}${minute.violationTime ? ` · ${minute.violationTime}` : ''}`,
+          },
+          {
+            ar: shiftAr,
+            en: 'Shift',
+            labelAr: 'الوردية',
+            labelEn: 'Operational Shift',
+            value: shiftAr,
+          },
+          {
+            ar: `${minute.location || '—'} · الخصم: ${minute.deductionPoints} نقطة`,
+            en: 'Location & Deduction',
+            labelAr: 'الموقع والنقاط المخصومة',
+            labelEn: 'Location & Points',
+            value: `${minute.location || '—'} · ${minute.deductionPoints} نقطة`,
+          },
+        ],
+      },
+      {
+        kind: 'rows',
+        titleAr: 'تفاصيل المحضر والإفادات',
+        titleEn: 'Minute Details & Statements',
+        rows,
+      },
+    ],
+    signaturesTitleAr: 'الاعتمادات والتوثيق الثلاثي للمحضر',
+    signaturesTitleEn: 'Three-Stage Official Attribution',
+    signatures: [
+      {
+        titleAr: 'اطلاع وتوثيق الموظف',
+        titleEn: 'Employee Acknowledgment',
+        signerName: `${sanitizeArabicPersonName(minute.employeeName)} (#${minute.employeeLoginId})`,
+        textOnly: true,
+        subtitleAr: minute.employeeAcknowledgedAt
+          ? 'تم الاطلاع والتوثيق الإلكتروني ✓'
+          : 'بانتظار اطلاع وتوقيع الموظف',
+        timestamp: minute.employeeAcknowledgedAt
+          ? formatMakkahTimestamp(minute.employeeAcknowledgedAt)
+          : 'قيد الانتظار',
+      },
+      {
+        titleAr: 'تحقق مشرف السلامة',
+        titleEn: 'Supervisor Verification',
+        signerName: minute.supervisorReviewedByName
+          ? `${sanitizeArabicPersonName(minute.supervisorReviewedByName)}${
+              minute.supervisorReviewedById ? ` (#${minute.supervisorReviewedById})` : ''
+            }`
+          : 'بانتظار مشرف الوردية',
+        textOnly: true,
+        subtitleAr: minute.supervisorReviewedAt
+          ? 'تم التحقق والرفع للمدير ✓'
+          : 'بانتظار المراجعة',
+        timestamp: minute.supervisorReviewedAt
+          ? formatMakkahTimestamp(minute.supervisorReviewedAt)
+          : 'قيد الانتظار',
+      },
+      {
+        titleAr: 'اعتماد مدير السلامة',
+        titleEn: 'Safety Manager Final Approval',
+        signerName: minute.managerApprovedByName
+          ? `${sanitizeArabicPersonName(minute.managerApprovedByName)}${
+              minute.managerApprovedById ? ` (#${minute.managerApprovedById})` : ''
+            }`
+          : 'بانتظار مدير السلامة',
+        textOnly: true,
+        subtitleAr: isApproved
+          ? 'معتمد نهائياً بختم مدير السلامة ✓'
+          : isCancelled
+            ? 'محضر ملغى إدارياً'
+            : 'بانتظار الاعتماد النهائي',
+        timestamp: minute.managerApprovedAt
+          ? formatMakkahTimestamp(minute.managerApprovedAt)
+          : 'قيد الانتظار',
+      },
+    ],
+  });
+}
+
+/* ============================================================================
+ * MODULE 11: HR MONTHLY PERFORMANCE & COMPLIANCE EVALUATION PNG CARD
+ * ============================================================================ */
+export async function generateEmployeeEvaluationCardBlob(
+  ev: EmployeeMonthlyEvaluation,
+  preparedByName?: string
+): Promise<Blob> {
+  const refId = `HR-${ev.evaluationMonth}-${ev.user.loginId}`;
+  const empName = sanitizeArabicPersonName(ev.localizedName || ev.user.name);
+  const roleAr = getRoleLabel('ar', ev.user.role);
+  const totalDeductions =
+    (ev.alertPenaltyPoints || 0) + (ev.adminMinutePenaltyPoints || 0);
+  const gradeAr = !ev.hasAttendanceData
+    ? 'لا يوجد دوام مسجل'
+    : ev.finalComplianceScore >= 90
+      ? 'ممتاز'
+      : ev.finalComplianceScore >= 80
+        ? 'جيد جداً'
+        : ev.finalComplianceScore >= 70
+          ? 'جيد'
+          : 'يحتاج تحسين';
+  const meetsThreshold = ev.hasAttendanceData && ev.finalComplianceScore >= 80;
+
+  const statusPillText = !ev.hasAttendanceData
+    ? 'لا يوجد دوام مسجل | NO ATTENDANCE'
+    : meetsThreshold
+      ? `مستوفٍ للامتثال (${ev.finalComplianceScore}%) | COMPLIANT`
+      : `تحت الحد الأدنى (${ev.finalComplianceScore}%) | BELOW 80%`;
+
+  const statusTone: 'ok' | 'warn' | 'danger' | 'info' = !ev.hasAttendanceData
+    ? 'info'
+    : ev.finalComplianceScore >= 80
+      ? 'ok'
+      : ev.finalComplianceScore >= 70
+        ? 'warn'
+        : 'danger';
+
+  const totalReportsSubmitted =
+    ev.inspectionsConducted + ev.incidentReportsSubmitted + ev.dailyReportsSubmitted;
+
+  const summaryRows: CardSummaryRow[] = [
+    {
+      labelAr: 'ملخص الأداء والامتثال الشهري',
+      labelEn: 'Monthly Compliance Formula',
+      valueAr: ev.hasAttendanceData
+        ? `الورديات الحاضرة: ${ev.presentDays} • الأساسي: ${ev.baseComplianceScore}% • الخصومات: -${totalDeductions} • النهائي: ${ev.finalComplianceScore}% (${gradeAr})`
+        : 'لا توجد ورديات حضور مسجلة خلال شهر التقييم المحدد.',
+      ar: '',
+    },
+    {
+      labelAr: 'مؤشر الإنجاز الميداني والمهام',
+      labelEn: 'Field Activity & Task Completion',
+      valueAr: `البلاغات والتفتيشات: ${totalReportsSubmitted} • المهام المكتملة: ${ev.tasksCompleted}/${ev.tasksAssigned} • مؤشر الانضباط: ${ev.disciplineIndex}%`,
+      ar: '',
+    },
+    {
+      labelAr: 'سجل الانضباط والتنبيهات والمحاضر',
+      labelEn: 'Compliance Alerts & Minutes',
+      valueAr: `التنبيهات النشطة: ${ev.alertsInMonth.length} • المحاضر المعتمدة: ${ev.adminMinutesInMonth.length} • إجمالي خصم النقاط: -${totalDeductions}`,
+      ar: '',
+    },
+  ];
+
+  return renderPullmanCardBlob({
+    moduleTitleAr: 'التقييم الشهري للأداء والامتثال (HR)',
+    moduleTitleEn: 'MONTHLY PERFORMANCE & COMPLIANCE EVALUATION',
+    refId,
+    statusPillText,
+    statusTone,
+    sections: [
+      {
+        kind: 'grid',
+        titleAr: 'بيانات الموظف وفترة التقييم',
+        titleEn: 'Employee & Evaluation Period',
+        columns: 2,
+        cells: [
+          {
+            ar: `${empName} (#${ev.user.loginId})`,
+            en: 'Employee & Badge ID',
+            labelAr: 'اسم الموظف والرقم الوظيفي',
+            labelEn: 'Employee & Badge ID',
+            value: `${empName} (#${ev.user.loginId})`,
+          },
+          {
+            ar: `${roleAr} — إدارة السلامة`,
+            en: 'Role & Department',
+            labelAr: 'المسمى الوظيفي والقسم',
+            labelEn: 'Role & Department',
+            value: `${roleAr} — إدارة السلامة`,
+          },
+          {
+            ar: ev.evaluationMonth,
+            en: 'Evaluation Period',
+            labelAr: 'فترة التقييم الشهرية',
+            labelEn: 'Evaluation Month',
+            value: ev.evaluationMonth,
+          },
+          {
+            ar: ev.hasAttendanceData ? `${ev.finalComplianceScore}% — ${gradeAr}` : 'لا يوجد دوام',
+            en: 'Final Score & Rating',
+            labelAr: 'النتيجة والتقدير العام',
+            labelEn: 'Final Rating',
+            value: ev.hasAttendanceData ? `${ev.finalComplianceScore}% (${gradeAr})` : 'لا يوجد دوام مسجل',
+          },
+        ],
+      },
+      {
+        kind: 'tiles',
+        titleAr: 'مؤشرات التقييم الرئيسية',
+        titleEn: 'Key Performance Metrics',
+        columns: 4,
+        tiles: [
+          {
+            ar: 'درجة الامتثال',
+            en: 'Compliance Score',
+            valueAr: ev.hasAttendanceData ? `${ev.finalComplianceScore}%` : '—',
+            tone: statusTone,
+          },
+          {
+            ar: 'الورديات الحاضرة',
+            en: 'Present Shifts',
+            valueAr: `${ev.presentDays}`,
+            tone: ev.presentDays > 0 ? 'ok' : 'neutral',
+          },
+          {
+            ar: 'المهام المكتملة',
+            en: 'Tasks Completed',
+            valueAr: `${ev.tasksCompleted}/${ev.tasksAssigned}`,
+            tone: ev.tasksAssigned === 0 || ev.tasksCompleted === ev.tasksAssigned ? 'ok' : 'warn',
+          },
+          {
+            ar: 'المحاضر والخصومات',
+            en: 'Deductions',
+            valueAr: `-${totalDeductions}`,
+            tone: totalDeductions === 0 ? 'ok' : 'danger',
+          },
+        ],
+      },
+      {
+        kind: 'rows',
+        titleAr: 'التفاصيل التشغيلية والتوصية للموارد البشرية',
+        titleEn: 'Operational Summary for HR',
+        rows: summaryRows,
+      },
+    ],
+    signaturesTitleAr: 'اعتماد إدارة السلامة والصحة المهنية (HR)',
+    signaturesTitleEn: 'HSE Department Official Certification',
+    signatures: [
+      {
+        titleAr: 'إعداد واعتماد مدير السلامة',
+        titleEn: 'Safety Manager Certification',
+        signerName: sanitizeArabicPersonName(preparedByName || 'مدير السلامة والصحة المهنية'),
+        textOnly: true,
+        subtitleAr: 'كشف رسمي موثق ومعتمد للموارد البشرية (HR) ✓',
+        timestamp: formatMakkahTimestamp(new Date().toISOString(), true),
+      },
+    ],
   });
 }
 

@@ -337,6 +337,34 @@ export const DEFAULT_FIRE_COMPONENT_CHIPS: CustomFireComponentOption[] = [
   { labelAr: 'صندوق خرطوم / باب مقاوم للحريق', key: 'fire_hose_reel' },
 ];
 
+export const SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL =
+  'إنذار حريق أو إنذار مبكر — مناطق مشتركة أو خارج نطاق الفندق';
+
+export const SHARED_PODIUM_ALARM_SCOPE_OPTIONS = [
+  'داخل نطاق الفندق (بولمان زمزم)',
+  'خارج نطاق الفندق (يخص البرج)',
+  'خارج الفندق — والريحة/الدخان دخلت للداخل وكشفها الإنذار',
+] as const;
+
+export type SharedPodiumAlarmScope =
+  (typeof SHARED_PODIUM_ALARM_SCOPE_OPTIONS)[number];
+
+export const SHARED_PODIUM_ALARM_TYPE_OPTIONS = [
+  'إنذار مبكر',
+  'إنذار حريق',
+  'إنذار كاذب',
+] as const;
+
+export type SharedPodiumAlarmType =
+  (typeof SHARED_PODIUM_ALARM_TYPE_OPTIONS)[number];
+
+export const SHARED_PODIUM_SYSTEM_ACTIVATED_OPTIONS = ['لا', 'نعم'] as const;
+
+export type SharedPodiumSystemActivated =
+  (typeof SHARED_PODIUM_SYSTEM_ACTIVATED_OPTIONS)[number];
+
+export const SHARED_PODIUM_QUICK_FLOORS = ['P11', 'P12', 'P13'] as const;
+
 // Even 4-item (2×2) fault lists per component — zero orphan buttons on iPad
 export const DEFAULT_FIRE_FAULTS_BY_COMPONENT: Record<string, string[]> = {
   smoke_detector: [
@@ -386,6 +414,7 @@ export const DEFAULT_FIRE_FAULTS_BY_COMPONENT: Record<string, string[]> = {
     'صوت تنبيه داخلي مستمر في اللوحة',
     'فصل في أحد الخطوط أو المناطق (Zone Fault)',
     'عطل في مصدر التغذية الكهربائية للوحة',
+    SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL,
   ],
   emergency_lighting: [
     'الإضاءة مطفأة بالكامل أو ضعيفة',
@@ -411,6 +440,19 @@ export function getFireComponentFaultStorageKey(
     : comp.labelAr.trim() || 'other_component';
 }
 
+function ensureFireAlarmPanelSharedOption(
+  storageKey: string,
+  list: string[]
+): string[] {
+  if (
+    storageKey === 'fire_alarm_panel' &&
+    !list.includes(SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL)
+  ) {
+    return [...list, SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL];
+  }
+  return list;
+}
+
 export function resolveFireFaultsForComponent(
   config: ReportBuilderConfig,
   comp?: CustomFireComponentOption | null
@@ -419,17 +461,20 @@ export function resolveFireFaultsForComponent(
   if (comp) {
     const storageKey = getFireComponentFaultStorageKey(comp);
     if (Array.isArray(map[storageKey]) && map[storageKey].length > 0) {
-      return map[storageKey];
+      return ensureFireAlarmPanelSharedOption(storageKey, map[storageKey]);
     }
     if (Array.isArray(map[comp.labelAr]) && map[comp.labelAr].length > 0) {
-      return map[comp.labelAr];
+      return ensureFireAlarmPanelSharedOption(storageKey, map[comp.labelAr]);
     }
     if (
       comp.key &&
       Array.isArray(DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key]) &&
       DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key].length > 0
     ) {
-      return DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key];
+      return ensureFireAlarmPanelSharedOption(
+        storageKey,
+        DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key]
+      );
     }
   }
   return config.fireFaultChips && config.fireFaultChips.length > 0
@@ -911,6 +956,12 @@ export function sanitizeReportBuilderConfig(
       fireFaultsByComponent[storageKey] = [
         ...(DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key] || fireFaultChips),
       ];
+    }
+    if (storageKey === 'fire_alarm_panel') {
+      fireFaultsByComponent[storageKey] = ensureFireAlarmPanelSharedOption(
+        storageKey,
+        fireFaultsByComponent[storageKey]
+      );
     }
   }
 
