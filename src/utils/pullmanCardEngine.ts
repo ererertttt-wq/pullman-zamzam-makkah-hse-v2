@@ -38,6 +38,7 @@ import {
   formatMakkahDateAndTimeWithShift,
   formatMakkahDateTimeWithShift,
   formatMakkahTimestamp,
+  resolveUnifiedDisplayShiftHours,
 } from './makkahTime';
 import { isDirectSupervisorApprovedRoutineReport } from './supervisorReview';
 import {
@@ -253,6 +254,88 @@ function drawTopRoundedRect(
   ctx.closePath();
 }
 
+const BIDI_CONTROL_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const CANVAS_LTR_TOKEN_RE =
+  /(\(\s*\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\s*\)|\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}|\d{1,2}:\d{2})/g;
+
+/**
+ * Draws mixed Arabic/RTL text containing ISO dates (`2026-12-31`) or shift time
+ * ranges (`(23:00 - 07:00)`, `15:00 - 23:00`) onto Canvas 2D by rendering each
+ * LTR token in its own explicit `ctx.direction = 'ltr'` draw call so Safari/WebKit
+ * and Chromium Canvas 2D can never reverse dates or shift hours.
+ */
+function drawBidiSafeCanvasText(
+  ctx: CanvasRenderingContext2D,
+  rawText: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  align: 'right' | 'center' = 'right'
+) {
+  const clean = (rawText || '').replace(BIDI_CONTROL_RE, '');
+  if (!clean) return;
+
+  // Pure LTR text (e.g. `2026-12-31 23:05` with no Arabic chars)
+  if (!/[\u0600-\u06FF]/.test(clean)) {
+    ctx.save();
+    ctx.direction = 'ltr';
+    ctx.textAlign = align;
+    ctx.fillText(clean, x, y, maxWidth);
+    ctx.restore();
+    return;
+  }
+
+  CANVAS_LTR_TOKEN_RE.lastIndex = 0;
+  if (!CANVAS_LTR_TOKEN_RE.test(clean)) {
+    ctx.save();
+    ctx.direction = 'rtl';
+    ctx.textAlign = align;
+    ctx.fillText(clean, x, y, maxWidth);
+    ctx.restore();
+    return;
+  }
+
+  CANVAS_LTR_TOKEN_RE.lastIndex = 0;
+  const segments: Array<{ text: string; isLtr: boolean }> = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = CANVAS_LTR_TOKEN_RE.exec(clean)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({
+        text: clean.slice(lastIndex, match.index),
+        isLtr: false,
+      });
+    }
+    segments.push({ text: match[0], isLtr: true });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < clean.length) {
+    segments.push({ text: clean.slice(lastIndex), isLtr: false });
+  }
+
+  ctx.save();
+  const measured = segments.map((seg) => {
+    ctx.direction = seg.isLtr ? 'ltr' : 'rtl';
+    return { ...seg, width: ctx.measureText(seg.text).width };
+  });
+  const totalWidth = measured.reduce((sum, seg) => sum + seg.width, 0);
+  const scaleX =
+    maxWidth > 0 && totalWidth > maxWidth ? maxWidth / totalWidth : 1;
+
+  ctx.translate(x, y);
+  if (scaleX < 1) {
+    ctx.scale(scaleX, 1);
+  }
+  let cursorX = align === 'center' ? totalWidth / 2 : 0;
+  for (const seg of measured) {
+    ctx.direction = seg.isLtr ? 'ltr' : 'rtl';
+    ctx.textAlign = 'right';
+    ctx.fillText(seg.text, cursorX, 0);
+    cursorX -= seg.width;
+  }
+  ctx.restore();
+}
+
 export function wrapCanvasLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -466,7 +549,7 @@ export function drawPullmanFooterBar(
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `700 15.5px ${fontStackAr}`;
   ctx.fillText(
-    `فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية  |  توقيت مكة المكرمة (Asia/Riyadh): ${stampText}`,
+    `فندق بولمان زمزم مكة — إدارة السلامة والصحة المهنية  |  توقيت مكة المكرمة (Asia/Riyadh): \u2066${stampText}\u2069`,
     width / 2,
     fy + 32,
     width - 60
@@ -642,7 +725,7 @@ export async function renderPullmanCardBlob(
     const measuredRows = sec.rows.map((r) => {
       const mainText = r.labelAr && r.valueAr ? `${r.labelAr}: ${r.valueAr}` : r.ar;
       mCtx.font = `700 19px ${fontStackAr}`;
-      const arLines = wrapCanvasLines(mCtx, mainText, innerW - 56, 6);
+      const arLines = wrapCanvasLines(mCtx, mainText, innerW - 56, 10);
       const subText = r.labelEn || r.en || '';
       mCtx.font = `500 14px ${fontStackEn}`;
       const enLines = subText ? wrapCanvasLines(mCtx, subText, innerW - 56, 2) : [];
@@ -843,7 +926,14 @@ export async function renderPullmanCardBlob(
 
           ctx.fillStyle = PULLMAN_COLORS.textPrimary;
           ctx.font = `800 17.5px ${fontStackAr}`;
-          ctx.fillText(cell.value || '—', bx + cellW - 14, by + 54, cellW - 28);
+          drawBidiSafeCanvasText(
+            ctx,
+            cell.value || '—',
+            bx + cellW - 14,
+            by + 54,
+            cellW - 28,
+            'right'
+          );
 
           if (cell.labelEn) {
             ctx.direction = 'ltr';
@@ -853,11 +943,16 @@ export async function renderPullmanCardBlob(
             ctx.fillText(cell.labelEn, bx + cellW - 14, by + 75, cellW - 28);
           }
         } else {
-          ctx.direction = 'rtl';
-          ctx.textAlign = 'right';
           ctx.fillStyle = PULLMAN_COLORS.textPrimary;
           ctx.font = `800 17.5px ${fontStackAr}`;
-          ctx.fillText(cell.ar, bx + cellW - 14, by + 32, cellW - 28);
+          drawBidiSafeCanvasText(
+            ctx,
+            cell.ar,
+            bx + cellW - 14,
+            by + 32,
+            cellW - 28,
+            'right'
+          );
 
           ctx.direction = 'ltr';
           ctx.textAlign = 'right';
@@ -988,12 +1083,17 @@ export async function renderPullmanCardBlob(
 
         let lineY = ry + 30;
         ctx.save();
-        ctx.direction = 'rtl';
-        ctx.textAlign = 'right';
         ctx.fillStyle = PULLMAN_COLORS.textPrimary;
         ctx.font = `700 19px ${fontStackAr}`;
         for (const line of mr.arLines) {
-          ctx.fillText(line, width - pad - 22, lineY, innerW - 44);
+          drawBidiSafeCanvasText(
+            ctx,
+            line,
+            width - pad - 22,
+            lineY,
+            innerW - 44,
+            'right'
+          );
           lineY += 29;
         }
 
@@ -1150,10 +1250,16 @@ export async function renderPullmanCardBlob(
       ctx.lineWidth = 1;
       ctx.stroke();
 
-      ctx.direction = 'ltr';
       ctx.fillStyle = PULLMAN_COLORS.textSecondary;
-      ctx.font = `600 12.5px "IBM Plex Mono", monospace`;
-      ctx.fillText(sig.timestamp || '—', centerX, by + 146, boxW - 24);
+      ctx.font = `600 12.5px "IBM Plex Mono", ${fontStackAr}, monospace`;
+      drawBidiSafeCanvasText(
+        ctx,
+        sig.timestamp || '—',
+        centerX,
+        by + 146,
+        boxW - 24,
+        'center'
+      );
       ctx.restore();
     });
   }
@@ -1182,7 +1288,8 @@ export async function renderPullmanCardBlob(
  * ============================================================================ */
 export async function generateShiftAttendanceCardBlob(
   rec: ShiftAttendanceRecord,
-  _lang: Language = 'ar'
+  _lang: Language = 'ar',
+  activeWorksCount = 0
 ): Promise<Blob> {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
   const shiftEn = translateSystemKey(rec.shift, 'en');
@@ -1196,15 +1303,34 @@ export async function generateShiftAttendanceCardBlob(
     const stAr = getCanonicalStatusLabel(ent.status, 'ar', ent.verificationMethod);
     const stEn = getCanonicalStatusLabel(ent.status, 'en', ent.verificationMethod);
     const onDutyFlag = isOnDutyAttendanceEntry(ent);
-    const fromT = ent.shiftFrom || defaultHours.from;
-    const toT = ent.shiftTo || defaultHours.to;
-    const checkInClock = ent.checkInTimeLabel ? ` · دخول ${ent.checkInTimeLabel}` : '';
-    const hoursAr = onDutyFlag ? ` · الدوام: ${fromT} - ${toT}${checkInClock}` : '';
+    const { from: fromT, to: toT } = resolveUnifiedDisplayShiftHours(
+      rec.shift,
+      ent.shiftFrom || defaultHours.from,
+      ent.shiftTo || defaultHours.to
+    );
+    const checkInClock = ent.checkInTimeLabel
+      ? ` · دخول \u2066${ent.checkInTimeLabel}\u2069`
+      : '';
+    const hoursAr = onDutyFlag
+      ? ` · الدوام: \u2066${fromT} - ${toT}\u2069${checkInClock}`
+      : '';
     const hoursEn = onDutyFlag
       ? ` | Hours: ${fromT}-${toT}${ent.checkInTimeLabel ? ` (${ent.checkInTimeLabel})` : ''}`
       : '';
     const reasonText = getEntryReasonText(ent, 'ar');
-    const noteClean = reasonText ? ` — ${cleanMessageBody(reasonText)}` : '';
+    const normalizedStatus = stAr.replace(/\s+/g, ' ').trim();
+    const cleanedReason = cleanMessageBody(reasonText).replace(/\s+/g, ' ').trim();
+    const isDuplicateLeaveReason =
+      !cleanedReason ||
+      cleanedReason === normalizedStatus ||
+      (normalizedStatus === 'إجازة / راحة' &&
+        (cleanedReason === 'إجازة / راحة' ||
+          cleanedReason === 'إجازة/راحة' ||
+          cleanedReason === 'راحة' ||
+          cleanedReason === 'إجازة رسمية' ||
+          cleanedReason === 'إجازة')) ||
+      (normalizedStatus === 'إجازة مرضية' && cleanedReason === 'إجازة مرضية');
+    const noteClean = isDuplicateLeaveReason ? '' : ` — ${cleanedReason}`;
     return {
       ar: `${idx + 1}. ${ent.userName} — ${stAr}${hoursAr}${noteClean}`,
       en: `Status: ${stEn}${hoursEn}`,
@@ -1218,10 +1344,14 @@ export async function generateShiftAttendanceCardBlob(
     });
   }
 
-  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(rec);
+  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(
+    rec,
+    undefined,
+    activeWorksCount
+  );
   if (resolvedSummaryNotes.trim()) {
     rosterRows.push({
-      ar: `الملخص التشغيلي للوردية: ${cleanMessageBody(resolvedSummaryNotes)}`,
+      ar: `الملخص التشغيلي للوردية:\n${cleanMessageBody(resolvedSummaryNotes)}`,
       en: 'Operational Shift Summary',
     });
   }
@@ -1250,7 +1380,7 @@ export async function generateShiftAttendanceCardBlob(
             en: `Shift: ${shiftEn}`,
           },
           {
-            ar: `تاريخ التحضير: ${rec.date}`,
+            ar: `تاريخ التحضير: \u2066${rec.date}\u2069`,
             en: `Attendance Date: ${rec.date}`,
           },
           {
@@ -1321,7 +1451,7 @@ export async function generateShiftAttendanceCardBlob(
         signerName: rec.managerApprovedBy || 'محمد العصيمي',
         timestamp: rec.managerApprovedAt
           ? formatMakkahTimestamp(rec.managerApprovedAt, true)
-          : `مكة المكرمة · ${rec.date}`,
+          : `مكة المكرمة · \u2066${rec.date}\u2069`,
       },
     ],
   });
@@ -1497,8 +1627,14 @@ export async function generateTaskCardBlob(
   const shiftEn = translateSystemKey(task.shift || 'morning', 'en');
   const prioAr = getPriorityLabelOfficial(task.priority, 'ar');
   const prioEn = getPriorityLabelOfficial(task.priority, 'en');
-  const statusAr = getStatusLabel('ar', task.status);
-  const statusEn = getStatusLabel('en', task.status);
+  const isSupervisorDirectTask =
+    task.status === 'approved' && !task.managerApprovedAt;
+  const statusAr = getStatusLabel('ar', task.status, {
+    isSupervisorDirect: isSupervisorDirectTask,
+  });
+  const statusEn = getStatusLabel('en', task.status, {
+    isSupervisorDirect: isSupervisorDirectTask,
+  });
 
   const statusTone: 'ok' | 'warn' | 'danger' =
     task.status === 'approved_by_supervisor'
@@ -1698,7 +1834,13 @@ export async function generateUnifiedReportCardBlob(
     },
     {
       ar: 'حالة الإجراء',
-      valueAr: actionAr,
+      valueAr: isSharedPodiumFireAlarmCard
+        ? report.actionStatus === 'resolved'
+          ? 'مغلق'
+          : report.actionStatus === 'in_progress'
+            ? 'قيد المتابعة'
+            : actionAr
+        : actionAr,
       en: `Action: ${report.actionStatus === 'resolved' ? 'Resolved' : statusEn}`,
       tone:
         report.actionStatus === 'resolved' ||
@@ -1770,7 +1912,17 @@ export async function generateUnifiedReportCardBlob(
     const sourceBadgeAr = sharedScopeAr.includes('داخل نطاق الفندق')
       ? 'داخل الفندق'
       : 'خارج الفندق';
-    const scopeDisplay = `الدور ${report.floor} — ${sourceBadgeAr} (${sharedScopeAr})`;
+    const rawFloor = (report.floor || '').trim();
+    const isExternalFloor = rawFloor.startsWith('خارج');
+    const floorDisplayAr =
+      !rawFloor || isExternalFloor
+        ? ''
+        : /^(الدور|الطابق|الأدوار|الطوابق)/.test(rawFloor)
+          ? rawFloor
+          : `الدور ${rawFloor}`;
+    const scopeDisplay = [floorDisplayAr, `${sourceBadgeAr} (${sharedScopeAr})`]
+      .filter(Boolean)
+      .join(' — ');
     rows.push({
       labelAr: 'نطاق ومصدر الإنذار',
       labelEn: 'Alarm Scope & Source',
@@ -1831,8 +1983,17 @@ export async function generateUnifiedReportCardBlob(
         {
           labelAr: 'الطابق والموقع',
           labelEn: 'Floor & Zone',
-          value: `الطابق ${report.floor}${report.locationZone ? ` — ${localizeZoneLabel('ar', report.locationZone)}` : ''}`,
-          ar: `الطابق: ${report.floor}`,
+          value: (() => {
+            const rf = (report.floor || '').trim();
+            const base =
+              !rf
+                ? '—'
+                : /^(الطابق|الدور|الطوابق|الأدوار|خارج)/.test(rf)
+                  ? rf
+                  : `الطابق ${rf}`;
+            return `${base}${report.locationZone ? ` — ${localizeZoneLabel('ar', report.locationZone)}` : ''}`;
+          })(),
+          ar: `الموقع: ${report.floor}`,
           en: 'Floor & Zone',
         },
         {

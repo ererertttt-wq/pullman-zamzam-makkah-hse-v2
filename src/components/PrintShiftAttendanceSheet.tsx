@@ -6,10 +6,12 @@ import {
 
 interface PrintShiftAttendanceSheetProps {
   attendance: ShiftAttendanceRecord | null;
+  activeWorksCount?: number;
 }
 
 export function PrintShiftAttendanceSheet({
   attendance,
+  activeWorksCount = 0,
 }: PrintShiftAttendanceSheetProps) {
   if (!attendance) return null;
 
@@ -19,7 +21,7 @@ export function PrintShiftAttendanceSheet({
       className="hidden print-only-sheet bg-white p-4 max-w-4xl mx-auto text-[#14241C]"
     >
       <OfficialPullmanReportCard
-        data={buildShiftAttendanceOfficialCard(attendance)}
+        data={buildShiftAttendanceOfficialCard(attendance, activeWorksCount)}
         printMode
       />
     </div>

@@ -4,11 +4,13 @@ import type { Language, SeverityLevel, WorkflowStatus } from '../types';
 export function StatusIndicator({
   status,
   lang,
+  isSupervisorDirect,
 }: {
   status: WorkflowStatus;
   lang: Language;
+  isSupervisorDirect?: boolean;
 }) {
-  const label = getStatusLabel(lang, status);
+  const label = getStatusLabel(lang, status, { isSupervisorDirect });
 
   if (status === 'cancelled') {
     return (

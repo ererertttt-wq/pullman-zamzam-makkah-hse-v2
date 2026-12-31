@@ -34,7 +34,11 @@ import {
   getOperationalShiftDate,
 } from '../utils/makkahTime';
 import { hasSupervisorRole, isSystemAdmin } from '../utils/permissions';
-import { getSupervisorPendingReviewSummary } from '../utils/supervisorReview';
+import {
+  countReportsAwaitingManagerApproval,
+  getSupervisorPendingReviewSummary,
+  isDirectSupervisorApprovedRoutineReport,
+} from '../utils/supervisorReview';
 import {
   getTaskConfirmationProgress,
   isTaskOpenForUser,
@@ -170,13 +174,7 @@ export function DashboardView({
     const mySupervisorOpenTasks = tasks.filter((tk) =>
       isTaskOpenForUser(tk, user, users)
     );
-    const escalatedReports = reports.filter(
-      (r) =>
-        !r.cancelledAt &&
-        (r.status === 'approved_by_supervisor' ||
-          r.status === 'pending_manager' ||
-          r.status === 'approved')
-    ).length;
+    const escalatedReports = countReportsAwaitingManagerApproval(reports);
 
     return {
       supervisorPending,
@@ -554,7 +552,15 @@ export function DashboardView({
                       <span aria-hidden="true">·</span>
                       <span>{localizeAreaLabel(lang, r.area)}</span>
                       <span aria-hidden="true">·</span>
-                      <StatusIndicator status={r.status} lang={lang} />
+                      <StatusIndicator
+                        status={r.status}
+                        lang={lang}
+                        isSupervisorDirect={
+                          !r.managerApprovedAt &&
+                          (isDirectSupervisorApprovedRoutineReport(r) ||
+                            r.status === 'approved')
+                        }
+                      />
                     </div>
                     <h4 className="font-bold text-[#3B443B] text-sm sm:text-base truncate">
                       {r.title}

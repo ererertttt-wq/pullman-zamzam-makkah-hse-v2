@@ -43,6 +43,19 @@ export const WHATSAPP_UNIFIED_HEADER =
   '*فندق بولمان زمزم مكة | إدارة السلامة (HSE)*';
 
 const LRM = '\u200E';
+const LRI = '\u2066';
+const PDI = '\u2069';
+
+function isolateLtrRange(from: string, to: string): string {
+  return `${LRI}${LRM}${from}${LRM} - ${LRM}${to}${LRM}${PDI}`;
+}
+
+function isolateLtrDate(dateStr?: string): string {
+  const clean = (dateStr || '').trim();
+  if (!clean) return '—';
+  const protectedDate = clean.replace(/-/g, `${LRM}-${LRM}`);
+  return `${LRI}${LRM}${protectedDate}${LRM}${PDI}`;
+}
 
 export interface ConciseWhatsAppCaptionInput {
   shortDocType: string;
@@ -108,6 +121,8 @@ function formatCleanFloorLabel(floor?: string): string {
     clean.startsWith('الطابق') ||
     clean.startsWith('الدور') ||
     clean.startsWith('الطوابق') ||
+    clean.startsWith('الأدوار') ||
+    clean.startsWith('خارج') ||
     clean === 'المصاعد' ||
     clean === 'الكل' ||
     clean === 'جميع الطوابق'
@@ -194,7 +209,7 @@ export function formatShiftLabelLtr(shift?: ShiftType): string {
       : shift === 'night'
         ? 'الوردية الليلية'
         : 'الوردية الصباحية';
-  return `${name} (${LRM}${hours.from} - ${hours.to}${LRM})`;
+  return `${name} (${isolateLtrRange(hours.from, hours.to)})`;
 }
 
 const KEY_LABELS_AR: Record<string, string> = {
@@ -222,9 +237,9 @@ const KEY_LABELS_AR: Record<string, string> = {
   low: 'اعتيادية',
   normal: 'اعتيادية',
   // Shifts (standard operational shifts — Asia/Riyadh 07:00 cutoff, clean LTR hours)
-  morning: `الوردية الصباحية (${LRM}07:00 - 15:00${LRM})`,
-  evening: `الوردية المسائية (${LRM}15:00 - 23:00${LRM})`,
-  night: `الوردية الليلية (${LRM}23:00 - 07:00${LRM})`,
+  morning: `الوردية الصباحية (${isolateLtrRange('07:00', '15:00')})`,
+  evening: `الوردية المسائية (${isolateLtrRange('15:00', '23:00')})`,
+  night: `الوردية الليلية (${isolateLtrRange('23:00', '07:00')})`,
   // Attendance statuses
   auto_present: 'حاضر آلي',
   manual_present: 'حاضر يدوي',
@@ -722,12 +737,12 @@ export function normalizeWholeHour(
 }
 
 /**
- * Automatically calculates Check-out Time by adding exactly +9 hours to a whole-hour Check-in Time.
+ * Automatically calculates Check-out Time by adding exactly +8 hours to a whole-hour Check-in Time.
  */
 export function computeWholeHourCheckout(checkInHour: string): string {
   const clean = normalizeWholeHour(checkInHour, '07:00');
   const startHour = Number(clean.slice(0, 2));
-  const endHour = (startHour + 9) % 24;
+  const endHour = (startHour + 8) % 24;
   return `${String(endHour).padStart(2, '0')}:00`;
 }
 
@@ -735,9 +750,9 @@ export function getDefaultShiftHours(shift?: ShiftType): {
   from: string;
   to: string;
 } {
-  if (shift === 'evening') return { from: '15:00', to: '00:00' };
-  if (shift === 'night') return { from: '23:00', to: '08:00' };
-  return { from: '08:00', to: '17:00' };
+  if (shift === 'evening') return { from: '15:00', to: '23:00' };
+  if (shift === 'night') return { from: '23:00', to: '07:00' };
+  return { from: '07:00', to: '15:00' };
 }
 
 export interface ShiftSummaryCountsInput {
@@ -747,12 +762,43 @@ export interface ShiftSummaryCountsInput {
   sickLeave?: number;
   absent?: number;
   unmarked?: number;
+  activeWorksCount?: number;
+}
+
+const AUTO_SHIFT_BULLET_PREFIXES = [
+  '• تم استلام الوردية وتوزيع الكادر المباشر',
+  'تم استلام الوردية وتوزيع الكادر المباشر',
+  '• جرى التشييك على مداخل ومخارج الطوارئ',
+  'جرى التشييك على مداخل ومخارج الطوارئ',
+  '• الأعمال الجارية القائمة:',
+  'الأعمال الجارية القائمة:',
+  '• الوضع العام مستقر وتحت المتابعة المستمرة',
+  'الوضع العام مستقر وتحت المتابعة المستمرة',
+];
+
+function extractCustomShiftSummaryNote(text?: string): string {
+  const clean = (text || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')) {
+    return '';
+  }
+  const lines = clean
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const customLines = lines
+    .filter(
+      (line) =>
+        !AUTO_SHIFT_BULLET_PREFIXES.some((prefix) => line.startsWith(prefix))
+    )
+    .map((line) => line.replace(/^ملاحظة المشرف\s*:\s*/, '').trim())
+    .filter(Boolean);
+  return customLines.join('\n');
 }
 
 /**
- * Automatic Arabic-Only Operational Shift Summary dynamically inserting real-time counts
- * directly from the displayed shift cards (`حاضر`، `بديل`، `إجازة / راحة`، `إجازة مرضية`، `غائب`،
- * مع إظهار `بانتظار التحضير` تلقائياً عند وجود موظفين لم يتم تحضيرهم بعد).
+ * Clean 4-bullet Arabic Operational Shift Summary for all 3 shifts (Morning/Evening/Night),
+ * showing live total on-duty count and already-loaded active works count (zero extra Firestore reads).
  */
 export function buildAutoArabicShiftSummary(
   input: number | ShiftSummaryCountsInput
@@ -765,65 +811,51 @@ export function buildAutoArabicShiftSummary(
     typeof input === 'number'
       ? 0
       : Math.max(0, Math.floor(Number(input.substitute) || 0));
-  const offLeave =
+  const activeWorksCount =
     typeof input === 'number'
       ? 0
-      : Math.max(0, Math.floor(Number(input.offLeave) || 0));
-  const sickLeave =
-    typeof input === 'number'
-      ? 0
-      : Math.max(0, Math.floor(Number(input.sickLeave) || 0));
-  const absent =
-    typeof input === 'number'
-      ? 0
-      : Math.max(0, Math.floor(Number(input.absent) || 0));
-  const unmarked =
-    typeof input === 'number'
-      ? 0
-      : Math.max(0, Math.floor(Number(input.unmarked) || 0));
+      : Math.max(0, Math.floor(Number(input.activeWorksCount) || 0));
 
   const onDutyTotal = present + substitute;
-  const breakdownParts: string[] = [
-    `حاضر: ${present}`,
-    `بديل: ${substitute}`,
-    `إجازة / راحة: ${offLeave}`,
-    `إجازة مرضية: ${sickLeave}`,
-    `غائب: ${absent}`,
-  ];
-  if (unmarked > 0) {
-    breakdownParts.push(`بانتظار التحضير: ${unmarked}`);
-  }
+  const activeWorksBullet =
+    activeWorksCount > 0
+      ? `• الأعمال الجارية القائمة: يوجد (${activeWorksCount}) عمل قائم تحت المتابعة.`
+      : '• الأعمال الجارية القائمة: لا يوجد أعمال قائمة.';
 
-  return `تم استلام الوردية وتوزيع الكادر المتواجد على رأس العمل (إجمالي المباشرين: ${onDutyTotal} — ${breakdownParts.join(' · ')}) على النقاط والمواقع التشغيلية. جرى التشييك الميداني على مداخل ومخارج الطوارئ، أنظمة الإنذار ومكافحة الحريق، ومسارات الإخلاء، مع متابعة سير العمل والالتزام باشتراطات السلامة والصحة المهنية في جميع مرافق الفندق، والوضع العام مستقر وتحت المتابعة المستمرة.`;
+  return [
+    `• تم استلام الوردية وتوزيع الكادر المباشر (العدد: ${onDutyTotal}) على المواقع التشغيلية.`,
+    '• جرى التشييك على مداخل ومخارج الطوارئ، أنظمة الإنذار ومكافحة الحريق، ومسارات الإخلاء.',
+    activeWorksBullet,
+    '• الوضع العام مستقر وتحت المتابعة المستمرة.',
+  ].join('\n');
 }
 
 /**
- * Dynamically resolves the operational summary text for a shift attendance record:
- * - Preserves custom supervisor-typed notes untouched.
- * - Recomputes the automatic Arabic operational summary from live entries so saved cards
- *   never display frozen/stale counts (e.g., `إجمالي المباشرين: 0` after transfers or updates).
+ * Dynamically resolves the 4-bullet operational summary text for a shift attendance record:
+ * - Always renders the 4 clean Arabic bullets with live on-duty and active-works counts.
+ * - If the supervisor entered a custom summary note, preserves it cleanly below the bullets.
  */
 export function resolveDynamicShiftSummaryNotes(
   rec: Pick<ShiftAttendanceRecord, 'entries' | 'notes'>,
-  entriesOverride?: ShiftAttendanceEntry[]
+  entriesOverride?: ShiftAttendanceEntry[],
+  activeWorksCount = 0
 ): string {
-  const existing = (rec.notes || '').trim();
-  if (existing && !isAutoGeneratedShiftSummaryText(existing)) {
-    return existing;
-  }
   const activeEntries = entriesOverride ?? rec.entries ?? [];
   const summary = computeAttendanceSummary(activeEntries);
   const unmarked = activeEntries.filter(
     (e) => resolveCanonicalAttendanceStatus(e) === 'unmarked'
   ).length;
-  return buildAutoArabicShiftSummary({
+  const bullets = buildAutoArabicShiftSummary({
     present: summary.present,
     substitute: summary.substitute || 0,
     offLeave: (summary.dayOff || 0) + (summary.officialLeave || 0),
     sickLeave: summary.sickLeave || 0,
     absent: summary.absent || 0,
     unmarked,
+    activeWorksCount,
   });
+  const customNote = extractCustomShiftSummaryNote(rec.notes);
+  return customNote ? `${bullets}\nملاحظة المشرف: ${customNote}` : bullets;
 }
 
 export function cleanMessageBody(raw: string | undefined): string {
@@ -898,23 +930,36 @@ export function buildUnifiedReportWhatsAppText(
     const scopeFullAr = extractField('نطاق موقع الإنذار');
     const sourceFieldAr = extractField('مصدر الإنذار');
     const locationCode = extractField('رمز الموقع');
+    const zoneNumber = extractField('رقم المنطقة');
     const isInsideHotel =
       sourceFieldAr === 'داخل الفندق' ||
       scopeFullAr.includes('داخل نطاق الفندق');
     const isOutsideSmoke = scopeFullAr.includes('والريحة/الدخان');
+    const isExternalTowerOnly = !isInsideHotel && !isOutsideSmoke;
     const sourceTagAr = isInsideHotel ? 'داخل الفندق' : 'خارج الفندق';
     const scopeSummaryAr = isInsideHotel
       ? 'داخل الفندق'
       : isOutsideSmoke
         ? 'خارج الفندق — دخول دخان أو رائحة للداخل'
-        : 'خارج الفندق';
+        : 'خارج نطاق الفندق (يخص البرج)';
 
-    const floorDisplay = formatCleanFloorLabel(report.floor);
+    const floorDisplay = isExternalTowerOnly
+      ? ''
+      : formatCleanFloorLabel(report.floor);
     const line2Parts = [
       floorDisplay,
       scopeSummaryAr,
       locationCode ? `رمز الموقع ${locationCode}` : '',
+      zoneNumber ? `رقم المنطقة ${zoneNumber}` : '',
     ].filter(Boolean);
+
+    const sharedStatusAr = report.managerApprovedAt
+      ? 'معتمد نهائياً'
+      : report.actionStatus === 'resolved'
+        ? 'مغلق'
+        : report.actionStatus === 'in_progress'
+          ? 'قيد المتابعة'
+          : statusAr;
 
     return formatConciseWhatsAppCaption({
       shortDocType: `${alarmTypeAr} (${sourceTagAr})`,
@@ -923,7 +968,7 @@ export function buildUnifiedReportWhatsAppText(
         line2Parts.join(' — ') || report.createdAt?.slice(0, 10) || '—',
       shortPersonLabel: 'بواسطة',
       arabicNameOnly: report.createdByName || 'فريق السلامة',
-      shortStatus: statusAr,
+      shortStatus: sharedStatusAr,
     });
   }
 
@@ -1062,7 +1107,10 @@ export function buildTaskWhatsAppText(
 export function isAutoGeneratedShiftSummaryText(text?: string): boolean {
   const clean = (text || '').trim();
   if (!clean) return true;
-  return clean.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد');
+  if (clean.startsWith('تم استلام الوردية وتوزيع الكادر المتواجد')) {
+    return true;
+  }
+  return extractCustomShiftSummaryNote(clean) === '';
 }
 
 /**
@@ -1082,7 +1130,7 @@ export function buildShiftAttendanceWhatsAppText(
   return formatConciseWhatsAppCaption({
     shortDocType: 'تحضير الوردية',
     refId: rec.id,
-    shortLocationOrShiftOrDate: `${shiftAr} — ${rec.date}`,
+    shortLocationOrShiftOrDate: `${shiftAr} — ${isolateLtrDate(rec.date)}`,
     shortPersonLabel: 'بواسطة',
     arabicNameOnly: rec.editedByName || rec.supervisorName || 'فريق السلامة',
     shortStatus: statusAr,

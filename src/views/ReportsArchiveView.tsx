@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import { DeliveryChannelBadge } from '../components/DeliveryChannelField';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   PullmanLogTablePrintPortal,
   type PrintLogRow,
@@ -35,6 +36,11 @@ import {
 } from '../types';
 import { downloadReportsCsv } from '../utils/csvExport';
 import {
+  getCurrentRiyadhMonthKey,
+  matchesReportMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
+import {
   canUnlockApprovedRecord,
   hasSupervisorRole,
   isRecordLockedAfterApproval,
@@ -42,6 +48,7 @@ import {
   isTechSupport,
 } from '../utils/permissions';
 import { downloadReportCardPng } from '../utils/reportExport';
+import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
 import {
   getActionStatusLabel,
   getExecutingPartyLabel,
@@ -78,6 +85,7 @@ export type ArchiveStatusFilter =
   | 'pending_supervisor'
   | 'in_progress'
   | 'pending_manager'
+  | 'supervisor_approved'
   | 'final_approved'
   | 'closed'
   | 'cancelled';
@@ -118,9 +126,12 @@ function isReportCancelled(r: HseReport): boolean {
 
 function isReportFinalApproved(r: HseReport): boolean {
   if (isReportCancelled(r)) return false;
-  return Boolean(
-    r.managerApprovedAt || r.status === 'approved' || isRecordLockedAfterApproval(r)
-  );
+  return Boolean(r.managerApprovedAt);
+}
+
+function isReportSupervisorApproved(r: HseReport): boolean {
+  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
+  return isDirectSupervisorApprovedRoutineReport(r) || r.status === 'approved';
 }
 
 function isReportClosed(r: HseReport): boolean {
@@ -128,23 +139,57 @@ function isReportClosed(r: HseReport): boolean {
   return r.actionStatus === 'resolved';
 }
 
-function isReportPendingSupervisor(r: HseReport): boolean {
-  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
-  return r.status === 'pending_supervisor';
-}
-
 function isReportPendingManager(r: HseReport): boolean {
-  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
+  if (
+    isReportCancelled(r) ||
+    isReportFinalApproved(r) ||
+    isReportSupervisorApproved(r)
+  ) {
+    return false;
+  }
   return (
     r.status === 'pending_manager' ||
     (r.status === 'approved_by_supervisor' && !r.managerApprovedAt)
   );
 }
 
+function isReportPendingSupervisor(r: HseReport): boolean {
+  if (
+    isReportCancelled(r) ||
+    isReportFinalApproved(r) ||
+    isReportSupervisorApproved(r) ||
+    isReportPendingManager(r)
+  ) {
+    return false;
+  }
+  return r.status === 'pending_supervisor';
+}
+
+function isReportReturned(r: HseReport): boolean {
+  if (
+    isReportCancelled(r) ||
+    isReportFinalApproved(r) ||
+    isReportSupervisorApproved(r) ||
+    isReportPendingManager(r) ||
+    isReportPendingSupervisor(r)
+  ) {
+    return false;
+  }
+  return r.status === 'returned' || r.status === 'open';
+}
+
 function isReportInProgress(r: HseReport): boolean {
-  if (isReportCancelled(r) || isReportFinalApproved(r)) return false;
-  if (r.status === 'pending_supervisor') return true;
-  if (isReportClosed(r)) return false;
+  if (
+    isReportCancelled(r) ||
+    isReportFinalApproved(r) ||
+    isReportSupervisorApproved(r) ||
+    isReportPendingManager(r) ||
+    isReportPendingSupervisor(r) ||
+    isReportReturned(r) ||
+    isReportClosed(r)
+  ) {
+    return false;
+  }
   return (
     r.actionStatus === 'in_progress' ||
     r.actionStatus === 'follow_up' ||
@@ -153,10 +198,22 @@ function isReportInProgress(r: HseReport): boolean {
 }
 
 function isReportOpen(r: HseReport): boolean {
-  if (isReportCancelled(r) || isReportClosed(r) || isReportFinalApproved(r)) {
+  if (
+    isReportCancelled(r) ||
+    isReportFinalApproved(r) ||
+    isReportSupervisorApproved(r) ||
+    isReportPendingManager(r) ||
+    isReportPendingSupervisor(r) ||
+    isReportInProgress(r) ||
+    isReportClosed(r)
+  ) {
     return false;
   }
-  return r.actionStatus === 'open' || r.status === 'open';
+  return (
+    r.status === 'returned' ||
+    r.status === 'open' ||
+    r.actionStatus === 'open'
+  );
 }
 
 function getArchiveLifecycleBadge(r: HseReport): {
@@ -180,6 +237,12 @@ function getArchiveLifecycleBadge(r: HseReport): {
       locked: true,
     };
   }
+  if (isReportSupervisorApproved(r)) {
+    return {
+      label: 'معتمد من المشرف',
+      className: 'bg-[#EEFBF2] text-[#166534] border-[#BBF7D0]',
+    };
+  }
   if (isReportPendingManager(r)) {
     return {
       label: 'بانتظار اعتماد المدير',
@@ -192,16 +255,16 @@ function getArchiveLifecycleBadge(r: HseReport): {
       className: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
+  if (r.status === 'returned' || r.status === 'open') {
+    return {
+      label: 'مفتوح (مُعاد للتعديل)',
+      className: 'bg-rose-50 text-rose-700 border-rose-200',
+    };
+  }
   if (isReportClosed(r)) {
     return {
       label: 'مغلق',
       className: 'bg-[#EEFBF2] text-[#166534] border-[#BBF7D0]',
-    };
-  }
-  if (r.status === 'open') {
-    return {
-      label: 'مفتوح (مُعاد للتعديل)',
-      className: 'bg-rose-50 text-rose-700 border-rose-200',
     };
   }
   if (isReportInProgress(r)) {
@@ -274,9 +337,12 @@ export function ReportsArchiveView({
   const [editNotes, setEditNotes] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
   // Exclude pure floor inspection checklists so this archive focuses purely on field reports & maintenance follow-up.
   // Always sort newest-to-oldest by submission timestamp so newly submitted reports appear at the top immediately.
-  const visibleBase = useMemo(() => {
+  const allAccessibleFieldReports = useMemo(() => {
     const fieldOnly = reports.filter(
       (r) => r.category !== 'inspection' || Boolean(r.workflowTrack)
     );
@@ -290,11 +356,28 @@ export function ReportsArchiveView({
     });
   }, [reports, canSeeAllReports, user.id]);
 
+  const currentMonthFieldReportsCount = useMemo(
+    () =>
+      allAccessibleFieldReports.filter((r) =>
+        matchesReportMonthScope(r, 'current_month', currentRiyadhMonth)
+      ).length,
+    [allAccessibleFieldReports, currentRiyadhMonth]
+  );
+
+  const visibleBase = useMemo(
+    () =>
+      allAccessibleFieldReports.filter((r) =>
+        matchesReportMonthScope(r, monthScope, currentRiyadhMonth)
+      ),
+    [allAccessibleFieldReports, monthScope, currentRiyadhMonth]
+  );
+
   const statusCounts = useMemo(() => {
     let open = 0;
     let pendingSupervisor = 0;
     let inProgress = 0;
     let pendingManager = 0;
+    let supervisorApproved = 0;
     let finalApproved = 0;
     let closed = 0;
     let cancelled = 0;
@@ -303,12 +386,21 @@ export function ReportsArchiveView({
         cancelled += 1;
         continue;
       }
-      if (isReportOpen(r)) open += 1;
-      if (isReportPendingSupervisor(r)) pendingSupervisor += 1;
-      if (isReportInProgress(r)) inProgress += 1;
-      if (isReportPendingManager(r)) pendingManager += 1;
-      if (isReportFinalApproved(r)) finalApproved += 1;
       if (isReportClosed(r)) closed += 1;
+      // Mutually exclusive lifecycle stage buckets
+      if (isReportFinalApproved(r)) {
+        finalApproved += 1;
+      } else if (isReportSupervisorApproved(r)) {
+        supervisorApproved += 1;
+      } else if (isReportPendingManager(r)) {
+        pendingManager += 1;
+      } else if (isReportPendingSupervisor(r)) {
+        pendingSupervisor += 1;
+      } else if (isReportReturned(r) || isReportOpen(r)) {
+        open += 1;
+      } else if (isReportInProgress(r)) {
+        inProgress += 1;
+      }
     }
     return {
       all: visibleBase.length,
@@ -316,6 +408,7 @@ export function ReportsArchiveView({
       pending_supervisor: pendingSupervisor,
       in_progress: inProgress,
       pending_manager: pendingManager,
+      supervisor_approved: supervisorApproved,
       final_approved: finalApproved,
       closed,
       cancelled,
@@ -328,6 +421,7 @@ export function ReportsArchiveView({
         if (
           isReportCancelled(r) ||
           isReportFinalApproved(r) ||
+          isReportSupervisorApproved(r) ||
           (r.severity !== 'high' && r.severity !== 'critical')
         ) {
           return false;
@@ -343,6 +437,12 @@ export function ReportsArchiveView({
       }
       if (statusFilter === 'in_progress' && !isReportInProgress(r)) return false;
       if (statusFilter === 'pending_manager' && !isReportPendingManager(r)) {
+        return false;
+      }
+      if (
+        statusFilter === 'supervisor_approved' &&
+        !isReportSupervisorApproved(r)
+      ) {
         return false;
       }
       if (statusFilter === 'final_approved' && !isReportFinalApproved(r)) {
@@ -407,6 +507,11 @@ export function ReportsArchiveView({
       key: 'pending_manager',
       label: 'بانتظار اعتماد المدير',
       count: statusCounts.pending_manager,
+    },
+    {
+      key: 'supervisor_approved',
+      label: 'معتمد من المشرف',
+      count: statusCounts.supervisor_approved,
     },
     {
       key: 'final_approved',
@@ -501,6 +606,12 @@ export function ReportsArchiveView({
           </h3>
 
           <div className="flex flex-wrap items-center gap-2">
+            <MonthScopeToggle
+              value={monthScope}
+              onChange={setMonthScope}
+              currentMonthCount={currentMonthFieldReportsCount}
+              allCount={allAccessibleFieldReports.length}
+            />
             <div className="relative flex-1 sm:flex-initial">
               <Search className="w-4 h-4 text-[#5A655A] absolute top-1/2 -translate-y-1/2 start-3" />
               <input
@@ -702,7 +813,8 @@ export function ReportsArchiveView({
                             >
                               {lifecycleBadge.locked ? (
                                 <Lock className="w-3 h-3 shrink-0" />
-                              ) : isReportClosed(r) ? (
+                              ) : isReportSupervisorApproved(r) ||
+                                isReportClosed(r) ? (
                                 <Check className="w-3 h-3 shrink-0" />
                               ) : null}
                               <span>{lifecycleBadge.label}</span>
@@ -811,7 +923,8 @@ export function ReportsArchiveView({
                                 )}
 
                               {!isReportCancelled(r) &&
-                                isReportFinalApproved(r) &&
+                                (isReportFinalApproved(r) ||
+                                  isReportSupervisorApproved(r)) &&
                                 canVoidApprovedReports &&
                                 onRequestVoidReport && (
                                   <button
@@ -828,6 +941,7 @@ export function ReportsArchiveView({
 
                               {!isReportCancelled(r) &&
                                 !isReportFinalApproved(r) &&
+                                !isReportSupervisorApproved(r) &&
                                 isSupportUser &&
                                 onAdminDeleteReport && (
                                   <button
@@ -910,7 +1024,8 @@ export function ReportsArchiveView({
                       >
                         {lifecycleBadge.locked ? (
                           <Lock className="w-3 h-3 shrink-0" />
-                        ) : isReportClosed(r) ? (
+                        ) : isReportSupervisorApproved(r) ||
+                          isReportClosed(r) ? (
                           <Check className="w-3 h-3 shrink-0" />
                         ) : null}
                         <span>{lifecycleBadge.label}</span>
@@ -1023,7 +1138,8 @@ export function ReportsArchiveView({
                           </button>
                         )}
                       {!isReportCancelled(r) &&
-                        isReportFinalApproved(r) &&
+                        (isReportFinalApproved(r) ||
+                          isReportSupervisorApproved(r)) &&
                         canVoidApprovedReports &&
                         onRequestVoidReport && (
                           <button
@@ -1037,6 +1153,7 @@ export function ReportsArchiveView({
                         )}
                       {!isReportCancelled(r) &&
                         !isReportFinalApproved(r) &&
+                        !isReportSupervisorApproved(r) &&
                         isSupportUser &&
                         onAdminDeleteReport && (
                           <button
@@ -1065,9 +1182,21 @@ export function ReportsArchiveView({
           preparedByName={user.name}
           stats={[
             { label: 'إجمالي السجلات', value: statusCounts.all },
-            { label: 'مفتوح / متابعة', value: statusCounts.open + statusCounts.in_progress, tone: 'amber' },
-            { label: 'بانتظار الاعتماد', value: statusCounts.pending_manager },
-            { label: 'معتمد / مغلق', value: statusCounts.final_approved + statusCounts.closed, tone: 'green' },
+            {
+              label: 'بانتظار المراجعة والاعتماد',
+              value:
+                statusCounts.pending_supervisor + statusCounts.pending_manager,
+              tone: 'amber',
+            },
+            {
+              label: 'معتمد من المشرف',
+              value: statusCounts.supervisor_approved,
+            },
+            {
+              label: 'معتمد نهائياً',
+              value: statusCounts.final_approved,
+              tone: 'green',
+            },
           ]}
           columns={[
             { key: 'ref', label: 'المرجع والتاريخ', mono: true },

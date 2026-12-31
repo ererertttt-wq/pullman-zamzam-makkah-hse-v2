@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Building2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Download,
   Eye,
@@ -52,13 +54,25 @@ import {
   StatusIndicator,
 } from '../components/StatusIndicator';
 import { getRecordRiyadhDateStr } from '../utils/monthlyArchiveExport';
-import { countReportsAwaitingManagerApproval } from '../utils/supervisorReview';
+import {
+  countReportsAwaitingManagerApproval,
+  getSupervisorPendingReviewSummary,
+  isDirectSupervisorApprovedRoutineReport,
+  isReportAwaitingManagerFinalSeal,
+  isReportPendingSupervisorReview,
+} from '../utils/supervisorReview';
 import type { FinalReportApprovalFilter } from './FinalReportsView';
 import type { TaskStatusFilter } from './TasksView';
 
 type PeriodKey = 'today' | 'week' | 'month';
 type StaffFilterRole = 'all' | 'employees' | 'supervisors';
-type IncidentLogTab = 'all' | 'critical_open' | 'pending_approval' | 'approved' | 'admin_minutes';
+type IncidentLogTab =
+  | 'all'
+  | 'critical_open'
+  | 'pending_approval'
+  | 'supervisor_approved'
+  | 'approved'
+  | 'admin_minutes';
 
 export interface ManagerSupervisionDashboardProps {
   lang: Language;
@@ -82,22 +96,47 @@ export interface ManagerSupervisionDashboardProps {
   onPrintReport: (reportId: string) => void;
 }
 
-function getDateRangeStartStr(period: PeriodKey, todayStr: string): string {
-  if (period === 'today') return todayStr;
+function shiftMonthKey(monthKey: string, deltaMonths: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec((monthKey || '').trim());
+  if (!match) return monthKey;
+  const year = Number.parseInt(match[1], 10);
+  const monthIdx = Number.parseInt(match[2], 10) - 1;
+  const dt = new Date(Date.UTC(year, monthIdx + deltaMonths, 1));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function getPeriodDateRange(
+  period: PeriodKey,
+  todayStr: string,
+  selectedMonth: string
+): { startStr: string; endStr: string } {
+  if (period === 'today') return { startStr: todayStr, endStr: todayStr };
+  if (period === 'month') {
+    const fallbackMonth = todayStr.slice(0, 7);
+    const cleanMonth = /^\d{4}-\d{2}$/.test(selectedMonth)
+      ? selectedMonth
+      : fallbackMonth;
+    const [yStr, mStr] = cleanMonth.split('-');
+    const year = Number.parseInt(yStr, 10);
+    const monthNum = Number.parseInt(mStr, 10);
+    const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+    return {
+      startStr: `${yStr}-${mStr}-01`,
+      endStr: `${yStr}-${mStr}-${String(lastDay).padStart(2, '0')}`,
+    };
+  }
   const parts = todayStr.split('-').map((n) => Number.parseInt(n, 10));
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
-    return todayStr;
+    return { startStr: todayStr, endStr: todayStr };
   }
   const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
-  if (period === 'week') {
-    dt.setUTCDate(dt.getUTCDate() - 6);
-  } else {
-    dt.setUTCDate(1);
-  }
+  dt.setUTCDate(dt.getUTCDate() - 6);
   const y = dt.getUTCFullYear();
   const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
   const d = String(dt.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return { startStr: `${y}-${m}-${d}`, endStr: todayStr };
 }
 
 function getRecordDateStr(isoOrDate?: string): string {
@@ -179,16 +218,18 @@ export function ManagerSupervisionDashboard({
 }: ManagerSupervisionDashboardProps) {
   const isAr = lang === 'ar';
   const todayStr = getMakkahTodayDateStr();
+  const currentMonthKey = todayStr.slice(0, 7);
   const [period, setPeriod] = useState<PeriodKey>('month');
+  const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey);
   const [staffSearch, setStaffSearch] = useState('');
   const [staffRoleFilter, setStaffRoleFilter] =
     useState<StaffFilterRole>('all');
   const [logTab, setLogTab] = useState<IncidentLogTab>('all');
   const [selectedStaffId, setSelectedStaffId] = useState<string | null>(null);
 
-  const rangeStartStr = useMemo(
-    () => getDateRangeStartStr(period, todayStr),
-    [period, todayStr]
+  const { startStr: rangeStartStr, endStr: rangeEndStr } = useMemo(
+    () => getPeriodDateRange(period, todayStr, selectedMonth),
+    [period, todayStr, selectedMonth]
   );
 
   const activeReports = useMemo(
@@ -214,13 +255,13 @@ export function ManagerSupervisionDashboard({
 
   const inPeriod = (isoOrDate?: string) => {
     const d = getRecordDateStr(isoOrDate);
-    return Boolean(d) && d >= rangeStartStr && d <= todayStr;
+    return Boolean(d) && d >= rangeStartStr && d <= rangeEndStr;
   };
 
   const periodReports = useMemo(
     () => activeReports.filter((r) => inPeriod(r.createdAt)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeReports, rangeStartStr, todayStr]
+    [activeReports, rangeStartStr, rangeEndStr]
   );
 
   const periodTasks = useMemo(
@@ -232,7 +273,50 @@ export function ManagerSupervisionDashboard({
           inPeriod(tk.updatedAt)
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [activeTasks, rangeStartStr, todayStr]
+    [activeTasks, rangeStartStr, rangeEndStr]
+  );
+
+  const scopedReports = useMemo(
+    () => (period === 'month' ? periodReports : activeReports),
+    [period, periodReports, activeReports]
+  );
+
+  const scopedTasks = useMemo(
+    () => (period === 'month' ? periodTasks : activeTasks),
+    [period, periodTasks, activeTasks]
+  );
+
+  const scopedAdminMinutes = useMemo(
+    () =>
+      period === 'month'
+        ? activeAdminMinutes.filter((m) =>
+            inPeriod(m.violationDate || m.createdAt)
+          )
+        : activeAdminMinutes,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [period, activeAdminMinutes, rangeStartStr, rangeEndStr]
+  );
+
+  const scopedDailyReports = useMemo(
+    () =>
+      period === 'month'
+        ? dailyReports.filter((dr) => inPeriod(dr.date || dr.submittedAt))
+        : dailyReports,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [period, dailyReports, rangeStartStr, rangeEndStr]
+  );
+
+  const scopedPerformanceAlerts = useMemo(
+    () =>
+      period === 'month'
+        ? performanceAlerts.filter((a) =>
+            a.evaluationMonth
+              ? a.evaluationMonth === selectedMonth
+              : inPeriod(a.incidentDate || a.issuedAt)
+          )
+        : performanceAlerts,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [period, performanceAlerts, selectedMonth, rangeStartStr, rangeEndStr]
   );
 
   // ---------------------------------------------------------------------------
@@ -261,7 +345,7 @@ export function ManagerSupervisionDashboard({
                 .filter(Boolean);
         return taskFloors.some((tf) => tf.trim().toUpperCase() === flUpper);
       });
-      const openHighRisk = activeReports.filter(
+      const openHighRisk = scopedReports.filter(
         (r) =>
           String(r.floor || '').trim().toUpperCase() === flUpper &&
           (r.severity === 'high' || r.severity === 'critical') &&
@@ -278,7 +362,7 @@ export function ManagerSupervisionDashboard({
         covered,
       };
     });
-  }, [activeReports, floors, periodReports, periodTasks]);
+  }, [scopedReports, floors, periodReports, periodTasks]);
 
   const hotelCoveragePct = useMemo(() => {
     if (floorStatusList.length === 0) return 0;
@@ -306,7 +390,7 @@ export function ManagerSupervisionDashboard({
       sampleFloor: string
     ): HotelZoneMetric => {
       const matched = periodReports.filter((r) => matchArea(r, keywords));
-      const openHazards = activeReports.filter(
+      const openHazards = scopedReports.filter(
         (r) =>
           matchArea(r, keywords) &&
           (r.severity === 'high' || r.severity === 'critical') &&
@@ -411,7 +495,7 @@ export function ManagerSupervisionDashboard({
         '01'
       ),
     ];
-  }, [activeReports, floorStatusList, isAr, period, periodReports]);
+  }, [scopedReports, floorStatusList, isAr, period, periodReports]);
 
   // ---------------------------------------------------------------------------
   // 2. ALL STAFF & SUPERVISORS PERFORMANCE TABLE
@@ -431,7 +515,7 @@ export function ManagerSupervisionDashboard({
           (tk) =>
             tk.status === 'approved_by_supervisor' || tk.status === 'approved'
         ).length;
-        const openTasksList = activeTasks.filter((tk) =>
+        const openTasksList = scopedTasks.filter((tk) =>
           isTaskOpenForUser(tk, member, users)
         );
         const remainingTasks = Math.max(0, memberTasks.length - completedTasks);
@@ -499,7 +583,7 @@ export function ManagerSupervisionDashboard({
               responseDurationsMin.length
             : null;
 
-        const memberMinutes = activeAdminMinutes.filter((m) =>
+        const memberMinutes = scopedAdminMinutes.filter((m) =>
           matchesEmployeeIdentifier([m.employeeId, m.employeeLoginId], member)
         );
         const totalDeductions = memberMinutes.reduce(
@@ -514,14 +598,14 @@ export function ManagerSupervisionDashboard({
         ).length;
         const disciplineIndex = Math.max(0, 100 - totalDeductions);
 
-        const memberAlerts = performanceAlerts.filter((a) =>
+        const memberAlerts = scopedPerformanceAlerts.filter((a) =>
           matchesEmployeeIdentifier([a.targetUserId, a.targetLoginId], member)
         );
 
-        const returnedTasksCount = activeTasks.filter(
+        const returnedTasksCount = scopedTasks.filter(
           (tk) => isTaskAssignedToUser(tk, member) && tk.status === 'returned'
         ).length;
-        const returnedReportsCount = activeReports.filter(
+        const returnedReportsCount = scopedReports.filter(
           (r) =>
             matchesEmployeeIdentifier([r.createdById], member) &&
             (r.status === 'open' || r.status === 'returned')
@@ -591,11 +675,11 @@ export function ManagerSupervisionDashboard({
         return (b.completionPct ?? -1) - (a.completionPct ?? -1);
       });
   }, [
-    activeAdminMinutes,
-    activeReports,
-    activeTasks,
+    scopedAdminMinutes,
+    scopedReports,
+    scopedTasks,
     isAr,
-    performanceAlerts,
+    scopedPerformanceAlerts,
     periodReports,
     periodTasks,
     users,
@@ -633,28 +717,42 @@ export function ManagerSupervisionDashboard({
 
   const openCriticalReportsCount = useMemo(
     () =>
-      activeReports.filter(
+      scopedReports.filter(
         (r) =>
           (r.severity === 'high' || r.severity === 'critical') &&
           r.status !== 'approved' &&
           !r.managerApprovedAt
       ).length,
-    [activeReports]
+    [scopedReports]
   );
 
+  const supervisorPendingSummary = useMemo(
+    () =>
+      getSupervisorPendingReviewSummary({
+        reports: scopedReports,
+        tasks: scopedTasks,
+        dailyReports: scopedDailyReports,
+        users,
+      }),
+    [scopedReports, scopedTasks, scopedDailyReports, users]
+  );
+
+  const pendingSupervisorReportsCount =
+    supervisorPendingSummary.pendingReportsCount;
+
   const pendingManagerApprovalsCount = useMemo(
-    () => countReportsAwaitingManagerApproval(activeReports),
-    [activeReports]
+    () => countReportsAwaitingManagerApproval(scopedReports),
+    [scopedReports]
   );
 
   const pendingAdminMinutesCount = useMemo(
     () =>
-      activeAdminMinutes.filter((m) => m.approvalStage === 'pending_manager')
+      scopedAdminMinutes.filter((m) => m.approvalStage === 'pending_manager')
         .length,
-    [activeAdminMinutes]
+    [scopedAdminMinutes]
   );
 
-  // Sync Medical & First-Aid Cases with the active Asia/Riyadh period window (Today / Week / Month)
+  // Sync Medical & First-Aid Cases with the active Asia/Riyadh period window (Today / Week / Selected Month)
   // and exclude hidden system/test accounts so "الشهر" matches Monthly Archive ("الأرشفة الشهرية") exactly.
   const activeMedicalCases = useMemo(() => {
     return (medicalCases || []).filter((mc) => {
@@ -682,9 +780,13 @@ export function ManagerSupervisionDashboard({
         }
       }
       const caseDate = getRecordRiyadhDateStr(mc.date, mc.createdAt);
-      return Boolean(caseDate) && caseDate >= rangeStartStr && caseDate <= todayStr;
+      return (
+        Boolean(caseDate) &&
+        caseDate >= rangeStartStr &&
+        caseDate <= rangeEndStr
+      );
     });
-  }, [medicalCases, users, rangeStartStr, todayStr]);
+  }, [medicalCases, users, rangeStartStr, rangeEndStr]);
 
   const unsignedMedicalCasesCount = useMemo(
     () => activeMedicalCases.filter((mc) => !mc.dutyManagerSignature).length,
@@ -696,7 +798,7 @@ export function ManagerSupervisionDashboard({
   // ---------------------------------------------------------------------------
   const filteredLogReports = useMemo(() => {
     if (logTab === 'admin_minutes') return [];
-    return activeReports
+    return scopedReports
       .filter((r) => {
         if (logTab === 'critical_open') {
           return (
@@ -707,18 +809,24 @@ export function ManagerSupervisionDashboard({
         }
         if (logTab === 'pending_approval') {
           return (
-            r.status === 'pending_supervisor' ||
-            r.status === 'pending_manager' ||
-            (r.status === 'approved_by_supervisor' && !r.managerApprovedAt)
+            isReportPendingSupervisorReview(r) ||
+            isReportAwaitingManagerFinalSeal(r)
+          );
+        }
+        if (logTab === 'supervisor_approved') {
+          return (
+            !r.managerApprovedAt &&
+            (isDirectSupervisorApprovedRoutineReport(r) ||
+              r.status === 'approved')
           );
         }
         if (logTab === 'approved') {
-          return r.status === 'approved' || Boolean(r.managerApprovedAt);
+          return Boolean(r.managerApprovedAt);
         }
         return true;
       })
       .slice(0, 12);
-  }, [activeReports, logTab]);
+  }, [scopedReports, logTab]);
 
   // Quick CSV Export for Monthly Supervision & Performance Report
   const handleExportPerformanceCsv = () => {
@@ -784,7 +892,10 @@ export function ManagerSupervisionDashboard({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `pullman-hse-supervision-${period}-${todayStr}.csv`;
+    a.download =
+      period === 'month'
+        ? `pullman-hse-supervision-month-${selectedMonth}.csv`
+        : `pullman-hse-supervision-${period}-${todayStr}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -860,30 +971,99 @@ export function ManagerSupervisionDashboard({
       {/* Period Filter + Top 4 Executive KPI Cards */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="text-xs font-bold text-[#5E6A5E]">
-          {isAr
-            ? `نطاق المؤشرات المباشرة: ${periodLabels[period].ar} (بتوقيت مكة المكرمة)`
-            : `Live metrics window: ${periodLabels[period].en} (Makkah Time)`}
+          {period === 'month' ? (
+            isAr ? (
+              <>
+                نطاق المؤشرات المباشرة: شهر{' '}
+                <span
+                  dir="ltr"
+                  className="inline-block [unicode-bidi:isolate] font-mono-tabular font-extrabold text-[#47524A]"
+                >
+                  {selectedMonth}
+                </span>{' '}
+                (بتوقيت مكة المكرمة)
+              </>
+            ) : (
+              <>
+                Live metrics window:{' '}
+                <span
+                  dir="ltr"
+                  className="inline-block [unicode-bidi:isolate] font-mono-tabular font-extrabold text-[#47524A]"
+                >
+                  {selectedMonth}
+                </span>{' '}
+                (Makkah Time)
+              </>
+            )
+          ) : isAr ? (
+            `نطاق المؤشرات المباشرة: ${periodLabels[period].ar} (بتوقيت مكة المكرمة)`
+          ) : (
+            `Live metrics window: ${periodLabels[period].en} (Makkah Time)`
+          )}
         </p>
-        <div
-          role="tablist"
-          className="inline-flex items-center bg-[#EEF2EE] p-1 rounded-xl border border-[#D8DFD8] self-start sm:self-auto"
-        >
-          {(['today', 'week', 'month'] as PeriodKey[]).map((key) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={period === key}
-              onClick={() => setPeriod(key)}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
-                period === key
-                  ? 'bg-[#3B443B] text-white'
-                  : 'text-[#4B554B] hover:text-[#1E251E]'
-              }`}
-            >
-              {isAr ? periodLabels[key].ar : periodLabels[key].en}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div
+            role="tablist"
+            className="inline-flex items-center bg-[#EEF2EE] p-1 rounded-xl border border-[#D8DFD8]"
+          >
+            {(['today', 'week', 'month'] as PeriodKey[]).map((key) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={period === key}
+                onClick={() => setPeriod(key)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition cursor-pointer ${
+                  period === key
+                    ? 'bg-[#3B443B] text-white'
+                    : 'text-[#4B554B] hover:text-[#1E251E]'
+                }`}
+              >
+                {isAr ? periodLabels[key].ar : periodLabels[key].en}
+              </button>
+            ))}
+          </div>
+
+          {period === 'month' && (
+            <div className="inline-flex items-center gap-1 bg-[#FFFFFF] p-1 rounded-xl border border-[#D8DFD8]">
+              <button
+                type="button"
+                onClick={() => setSelectedMonth((m) => shiftMonthKey(m, -1))}
+                className="p-1.5 rounded-lg text-[#47524A] hover:bg-[#F4F6F4] transition cursor-pointer"
+                title={isAr ? 'الشهر السابق' : 'Previous Month'}
+                aria-label={isAr ? 'الشهر السابق' : 'Previous Month'}
+              >
+                {isAr ? (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <input
+                type="month"
+                dir="ltr"
+                value={selectedMonth}
+                onChange={(e) => {
+                  if (e.target.value) setSelectedMonth(e.target.value);
+                }}
+                aria-label={isAr ? 'اختيار الشهر' : 'Select Month'}
+                className="px-1.5 py-1 rounded-lg bg-transparent text-xs font-extrabold font-mono-tabular text-[#47524A] focus:outline-none focus:ring-2 focus:ring-[#15803D]/30 cursor-pointer [unicode-bidi:isolate]"
+              />
+              <button
+                type="button"
+                onClick={() => setSelectedMonth((m) => shiftMonthKey(m, 1))}
+                className="p-1.5 rounded-lg text-[#47524A] hover:bg-[#F4F6F4] transition cursor-pointer"
+                title={isAr ? 'الشهر التالي' : 'Next Month'}
+                aria-label={isAr ? 'الشهر التالي' : 'Next Month'}
+              >
+                {isAr ? (
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -958,8 +1138,8 @@ export function ManagerSupervisionDashboard({
           </p>
           <p className="text-[11px] text-[#6B766B] mt-1 pointer-events-none">
             {isAr
-              ? `${pendingManagerApprovalsCount} بانتظار اعتماد المدير`
-              : `${pendingManagerApprovalsCount} awaiting manager sign-off`}
+              ? `${pendingSupervisorReportsCount} بانتظار المشرف · ${pendingManagerApprovalsCount} بانتظار اعتماد المدير`
+              : `${pendingSupervisorReportsCount} pending supervisor · ${pendingManagerApprovalsCount} awaiting manager`}
           </p>
         </button>
 
@@ -981,7 +1161,7 @@ export function ManagerSupervisionDashboard({
             <FileWarning className="w-4 h-4 text-amber-600" />
           </div>
           <p className="text-2xl sm:text-3xl font-black text-[#1E251E] font-mono-tabular mt-2 pointer-events-none">
-            {activeAdminMinutes.length}
+            {scopedAdminMinutes.length}
           </p>
           <p
             className={`text-[11px] mt-1 pointer-events-none ${
@@ -1417,14 +1597,19 @@ export function ManagerSupervisionDashboard({
                 },
                 {
                   id: 'pending_approval',
-                  ar: 'بانتظار الاعتماد',
-                  en: 'Pending Approval',
+                  ar: `بانتظار الاعتماد (${pendingSupervisorReportsCount + pendingManagerApprovalsCount})`,
+                  en: `Pending Approval (${pendingSupervisorReportsCount + pendingManagerApprovalsCount})`,
                 },
-                { id: 'approved', ar: 'معتمد نهائياً', en: 'Approved' },
+                {
+                  id: 'supervisor_approved',
+                  ar: 'معتمد من المشرف',
+                  en: 'Supervisor Approved',
+                },
+                { id: 'approved', ar: 'معتمد نهائياً', en: 'Final Approved' },
                 {
                   id: 'admin_minutes',
-                  ar: `محاضر إدارية (${activeAdminMinutes.length})`,
-                  en: `Admin Minutes (${activeAdminMinutes.length})`,
+                  ar: `محاضر إدارية (${scopedAdminMinutes.length})`,
+                  en: `Admin Minutes (${scopedAdminMinutes.length})`,
                 },
               ] as const
             ).map((tab) => (
@@ -1445,7 +1630,7 @@ export function ManagerSupervisionDashboard({
         </div>
 
         {logTab === 'admin_minutes' ? (
-          activeAdminMinutes.length === 0 ? (
+          scopedAdminMinutes.length === 0 ? (
             <div className="p-8 text-center text-xs text-[#6B766B]">
               {isAr
                 ? 'لا توجد محاضر إدارية مسجّلة حالياً.'
@@ -1474,7 +1659,7 @@ export function ManagerSupervisionDashboard({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EDF1ED]">
-                  {activeAdminMinutes.slice(0, 12).map((m) => {
+                  {scopedAdminMinutes.slice(0, 12).map((m) => {
                     const stageLabel =
                       m.approvalStage === 'pending_employee'
                         ? isAr
@@ -1593,7 +1778,15 @@ export function ManagerSupervisionDashboard({
                       <SeverityIndicator lang={lang} level={r.severity} />
                     </td>
                     <td className="px-4 py-3">
-                      <StatusIndicator lang={lang} status={r.status} />
+                      <StatusIndicator
+                        lang={lang}
+                        status={r.status}
+                        isSupervisorDirect={
+                          !r.managerApprovedAt &&
+                          (isDirectSupervisorApprovedRoutineReport(r) ||
+                            r.status === 'approved')
+                        }
+                      />
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1.5">

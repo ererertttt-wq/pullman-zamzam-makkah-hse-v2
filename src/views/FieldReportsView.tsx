@@ -82,6 +82,7 @@ import {
   RESOLVED_FIX_ACTION_LABEL,
   SHARED_PODIUM_ALARM_SCOPE_OPTIONS,
   SHARED_PODIUM_ALARM_TYPE_OPTIONS,
+  SHARED_PODIUM_FIRE_ALARM_ACTION_CHIPS,
   SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL,
   SHARED_PODIUM_QUICK_FLOORS,
   SHARED_PODIUM_SYSTEM_ACTIVATED_OPTIONS,
@@ -90,6 +91,7 @@ import {
   type SharedPodiumSystemActivated,
   getDefaultReportBuilderConfig,
   getFireComponentFaultStorageKey,
+  isFireAlarmPanelComponent,
   isFirstAidCategory,
   isRemovedCivilDefenseLabel,
   isSafetyFollowupReportType,
@@ -588,13 +590,31 @@ export function FieldReportsView({
   const [sharedAlarmTime, setSharedAlarmTime] = useState('');
   const [sharedResetTime, setSharedResetTime] = useState('');
   const [sharedAlarmReason, setSharedAlarmReason] = useState('');
+  const [showAllFloorsForOutsideSmoke, setShowAllFloorsForOutsideSmoke] =
+    useState(false);
 
   const isSharedPodiumFireAlarmMode = useMemo(
     () =>
       reportType === 'fire_fault' &&
-      activeFireCompMeta?.key === 'fire_alarm_panel' &&
+      isFireAlarmPanelComponent(activeFireCompMeta) &&
       selectedFireFault === SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL,
-    [reportType, activeFireCompMeta?.key, selectedFireFault]
+    [reportType, activeFireCompMeta, selectedFireFault]
+  );
+
+  const isSharedExternalTowerOnly =
+    isSharedPodiumFireAlarmMode &&
+    sharedAlarmScope === 'خارج نطاق الفندق (يخص البرج)';
+  const isSharedOutsideSmokeEntered =
+    isSharedPodiumFireAlarmMode &&
+    sharedAlarmScope ===
+      'خارج الفندق — والريحة/الدخان دخلت للداخل وكشفها الإنذار';
+
+  const displayedImmediateActionChips = useMemo(
+    () =>
+      isSharedPodiumFireAlarmMode
+        ? SHARED_PODIUM_FIRE_ALARM_ACTION_CHIPS
+        : immediateActionChips,
+    [isSharedPodiumFireAlarmMode, immediateActionChips]
   );
 
   const displayedResponsibleDeptChips = useMemo(() => {
@@ -617,13 +637,29 @@ export function FieldReportsView({
     return list;
   }, [isSharedPodiumFireAlarmMode, responsibleDeptChips]);
 
-  // Auto-select responsible party based on inside-hotel vs tower/external alarm scope
+  // Auto-select responsible party & smart floor default based on alarm scope
   useEffect(() => {
-    if (!isSharedPodiumFireAlarmMode) return;
+    if (!isSharedPodiumFireAlarmMode) {
+      setShowAllFloorsForOutsideSmoke(false);
+      return;
+    }
     if (sharedAlarmScope === 'داخل نطاق الفندق (بولمان زمزم)') {
       setSelectedRespDept('قسم الحريق');
+      setShowAllFloorsForOutsideSmoke(false);
     } else {
       setSelectedRespDept('شركة البرج');
+      setShowAllFloorsForOutsideSmoke(false);
+      if (
+        sharedAlarmScope ===
+        'خارج الفندق — والريحة/الدخان دخلت للداخل وكشفها الإنذار'
+      ) {
+        setSelectedFloors((prev) =>
+          prev.length === 1 &&
+          (SHARED_PODIUM_QUICK_FLOORS as readonly string[]).includes(prev[0])
+            ? prev
+            : ['P13']
+        );
+      }
     }
   }, [isSharedPodiumFireAlarmMode, sharedAlarmScope]);
 
@@ -692,12 +728,12 @@ export function FieldReportsView({
 
   useEffect(() => {
     if (
-      immediateActionChips.length > 0 &&
-      !immediateActionChips.some((a) => a.labelAr === selectedAction)
+      displayedImmediateActionChips.length > 0 &&
+      !displayedImmediateActionChips.some((a) => a.labelAr === selectedAction)
     ) {
-      setSelectedAction(immediateActionChips[0].labelAr);
+      setSelectedAction(displayedImmediateActionChips[0].labelAr);
     }
-  }, [immediateActionChips, selectedAction]);
+  }, [displayedImmediateActionChips, selectedAction]);
 
   useEffect(() => {
     if (
@@ -1549,6 +1585,31 @@ export function FieldReportsView({
     if (isFirstAidComprehensiveLocationMode) {
       return selectedFirstAidLocationsLabel || 'لم يتم تحديد موقع بعد';
     }
+    if (isSharedExternalTowerOnly) {
+      const locParts = [
+        'خارج نطاق الفندق (يخص البرج)',
+        sharedLocationCode.trim()
+          ? `رمز الموقع ${sharedLocationCode.trim()}`
+          : '',
+        sharedZoneNumber.trim()
+          ? `رقم المنطقة ${sharedZoneNumber.trim()}`
+          : '',
+      ].filter(Boolean);
+      return locParts.join(' — ');
+    }
+    if (isSharedOutsideSmokeEntered && !showAllFloorsForOutsideSmoke) {
+      const locParts = [
+        floorPhraseAr,
+        'خارج الفندق — دخول دخان أو رائحة للداخل',
+        sharedLocationCode.trim()
+          ? `رمز الموقع ${sharedLocationCode.trim()}`
+          : '',
+        sharedZoneNumber.trim()
+          ? `رقم المنطقة ${sharedZoneNumber.trim()}`
+          : '',
+      ].filter(Boolean);
+      return locParts.join(' — ');
+    }
     const rm = roomNumber.trim();
     const optionalRoomSuffix = rm ? ` — غرفة رقم ${rm}` : '';
     if (locationType === 'floor_corridor') {
@@ -1567,6 +1628,11 @@ export function FieldReportsView({
     return `${fac} — ${floorPhraseAr}${optionalRoomSuffix}`;
   }, [
     isFirstAidComprehensiveLocationMode,
+    isSharedExternalTowerOnly,
+    isSharedOutsideSmokeEntered,
+    showAllFloorsForOutsideSmoke,
+    sharedLocationCode,
+    sharedZoneNumber,
     selectedFirstAidLocationsLabel,
     locationType,
     floorPhraseAr,
@@ -1580,13 +1646,18 @@ export function FieldReportsView({
     ? selectedFirstAidFloors.length > 0
       ? selectedFirstAidFloors.join('، ')
       : 'عام'
-    : selectedFloorsLabel;
+    : isSharedExternalTowerOnly
+      ? 'خارج نطاق الفندق (يخص البرج)'
+      : selectedFloorsLabel;
 
-  const resolvedZoneValue = isFirstAidComprehensiveLocationMode
-    ? ''
-    : locationType === 'floor_corridor'
-      ? locationZone
-      : '';
+  const resolvedZoneValue =
+    isFirstAidComprehensiveLocationMode ||
+    isSharedExternalTowerOnly ||
+    (isSharedOutsideSmokeEntered && !showAllFloorsForOutsideSmoke)
+      ? ''
+      : locationType === 'floor_corridor'
+        ? locationZone
+        : '';
 
   const resolvedAreaValue = useMemo(() => {
     if (isFirstAidComprehensiveLocationMode) {
@@ -1595,6 +1666,16 @@ export function FieldReportsView({
         firstAidLocations[0] ||
         'المكاتب الإدارية'
       );
+    }
+    if (isSharedExternalTowerOnly) {
+      return sharedZoneNumber.trim()
+        ? `رقم المنطقة ${sharedZoneNumber.trim()}`
+        : 'خارج نطاق الفندق';
+    }
+    if (isSharedOutsideSmokeEntered && !showAllFloorsForOutsideSmoke) {
+      return sharedZoneNumber.trim()
+        ? `الأدوار المشتركة — رقم المنطقة ${sharedZoneNumber.trim()}`
+        : 'الأدوار المشتركة';
     }
     const rm = roomNumber.trim();
     if (locationType === 'floor_corridor') {
@@ -1611,6 +1692,10 @@ export function FieldReportsView({
     return rm ? `${fac} — غرفة رقم ${rm}` : fac;
   }, [
     isFirstAidComprehensiveLocationMode,
+    isSharedExternalTowerOnly,
+    isSharedOutsideSmokeEntered,
+    showAllFloorsForOutsideSmoke,
+    sharedZoneNumber,
     selectedFirstAidLocationsLabel,
     firstAidLocations,
     locationType,
@@ -1620,8 +1705,8 @@ export function FieldReportsView({
   ]);
 
   const activeActionMeta =
-    immediateActionChips.find((a) => a.labelAr === selectedAction) ||
-    immediateActionChips[0];
+    displayedImmediateActionChips.find((a) => a.labelAr === selectedAction) ||
+    displayedImmediateActionChips[0];
   const activeDeptMeta =
     displayedResponsibleDeptChips.find((d) => d.labelAr === selectedRespDept) ||
     displayedResponsibleDeptChips[0];
@@ -1764,7 +1849,9 @@ export function FieldReportsView({
 
   const activeObservationText =
     reportType === 'fire_fault'
-      ? `${selectedFireComponentLabel} — ${selectedFireFault}`
+      ? isSharedPodiumFireAlarmMode
+        ? `لوحة إنذار الحريق — ${selectedFireFault}`
+        : `${selectedFireComponentLabel} — ${selectedFireFault}`
       : `${activeObservationCategoryLabel} — ${selectedObsDetail}`;
 
   const buildStructuredNotesForIso = (timestampIso: string): string => {
@@ -1777,10 +1864,13 @@ export function FieldReportsView({
     const lines = [
       `نوع البلاغ: ${activeTypeMeta.labelAr}`,
       `التاريخ والوقت: ${makkahDateTimeShift}`,
-      isFirstAidComprehensiveLocationMode
+      isFirstAidComprehensiveLocationMode ||
+      isSharedExternalTowerOnly ||
+      (isSharedOutsideSmokeEntered && !showAllFloorsForOutsideSmoke)
         ? `الموقع: ${formattedLocation}`
         : `الموقع: ${formattedLocation} · المنطقة: ${resolvedAreaValue}`,
       ...(!isFirstAidComprehensiveLocationMode &&
+      !isSharedExternalTowerOnly &&
       normalizedSelectedFloors.length > 1
         ? [
             `الأدوار المشمولة (${normalizedSelectedFloors.length}): ${selectedFloorsLabel}`,
@@ -1867,9 +1957,15 @@ export function FieldReportsView({
         : [
             `الإجراء الفوري المتخذ: ${selectedAction}`,
             `درجة الخطورة: ${getSeverityLabel('ar', selectedSeverity)}`,
-            ...(isResolvedFixAction
-              ? ['حالة البلاغ: مغلق (تم إصلاح الملاحظة)']
-              : []),
+            ...(isSharedPodiumFireAlarmMode
+              ? [
+                  `حالة البلاغ: ${
+                    isResolvedFixAction ? 'مغلق' : 'قيد المتابعة'
+                  }`,
+                ]
+              : isResolvedFixAction
+                ? ['حالة البلاغ: مغلق (تم إصلاح الملاحظة)']
+                : []),
             'جهة التلقي / الرصد: رصد ميداني — إدارة السلامة',
             `الجهة المسؤولة: ${selectedRespDept}`,
           ]),
@@ -1914,10 +2010,25 @@ export function FieldReportsView({
         ? 'خارج الفندق — دخول دخان أو رائحة للداخل'
         : 'خارج الفندق';
     const cleanSharedLocCode = sharedLocationCode.trim();
+    const cleanSharedZoneNum = sharedZoneNumber.trim();
+    const sharedTitleLocationPart = isSharedExternalTowerOnly
+      ? [
+          'خارج نطاق الفندق (يخص البرج)',
+          cleanSharedLocCode ? `رمز الموقع ${cleanSharedLocCode}` : '',
+          cleanSharedZoneNum ? `رقم المنطقة ${cleanSharedZoneNum}` : '',
+        ]
+          .filter(Boolean)
+          .join(' — ')
+      : [
+          floorPhraseAr,
+          cleanSharedLocCode ? `رمز الموقع ${cleanSharedLocCode}` : '',
+        ]
+          .filter(Boolean)
+          .join(' — ');
     const rawTitle =
       reportType === 'fire_fault'
         ? isSharedPodiumFireAlarmMode
-          ? `${sharedAlarmType} (${sharedScopeSummaryAr}) — ${floorPhraseAr}${cleanSharedLocCode ? ` — رمز الموقع ${cleanSharedLocCode}` : ''}`
+          ? `${sharedAlarmType} (${sharedScopeSummaryAr}) — ${sharedTitleLocationPart}`
           : `عطل نظام حريق: ${selectedFireComponentLabel} (${selectedFireFault}) — ${formattedLocation}`
         : `${activeTypeMeta.labelAr}: ${activeObservationCategoryLabel} — ${selectedObsDetail} (${formattedLocation})`;
     const title =
@@ -1931,6 +2042,9 @@ export function FieldReportsView({
   }, [
     reportType,
     isSharedPodiumFireAlarmMode,
+    isSharedExternalTowerOnly,
+    isSharedOutsideSmokeEntered,
+    showAllFloorsForOutsideSmoke,
     sharedAlarmScope,
     sharedAlarmType,
     sharedSystemActivated,
@@ -1991,16 +2105,26 @@ export function FieldReportsView({
         );
         return;
       }
-    } else {
+    } else if (!isSharedExternalTowerOnly) {
       if (normalizedSelectedFloors.length === 0) {
         setFormError('يرجى اختيار دور واحد على الأقل لتحديد الموقع.');
         return;
       }
-      if (locationType === 'admin_department' && !resolvedDepartment) {
+      const needsFullLocationValidation =
+        !isSharedOutsideSmokeEntered || showAllFloorsForOutsideSmoke;
+      if (
+        needsFullLocationValidation &&
+        locationType === 'admin_department' &&
+        !resolvedDepartment
+      ) {
         setFormError('يرجى تحديد أو إدخال اسم القسم / الإدارة.');
         return;
       }
-      if (locationType === 'warehouse_mep' && !resolvedFacility) {
+      if (
+        needsFullLocationValidation &&
+        locationType === 'warehouse_mep' &&
+        !resolvedFacility
+      ) {
         setFormError('يرجى تحديد أو إدخال اسم المستودع أو الغرفة الفنية.');
         return;
       }
@@ -2275,7 +2399,9 @@ export function FieldReportsView({
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-extrabold text-[#166534]">
                 {lastSubmittedSnapshot?.actionStatus === 'resolved'
-                  ? 'تم تسجيل البلاغ وإغلاقه تلقائياً بنجاح (الحالة: مغلق — تم إصلاح الملاحظة)'
+                  ? lastSubmittedSnapshot.notes?.includes('نطاق موقع الإنذار:')
+                    ? 'تم تسجيل البلاغ وإغلاقه تلقائياً بنجاح (الحالة: مغلق)'
+                    : 'تم تسجيل البلاغ وإغلاقه تلقائياً بنجاح (الحالة: مغلق — تم إصلاح الملاحظة)'
                   : 'تم تسجيل وإرسال البلاغ الميداني بنجاح وحفظه في سجل المتابعة'}
               </p>
               <p className="text-xs font-semibold text-[#3B443B] truncate mt-0.5">
@@ -2909,10 +3035,14 @@ export function FieldReportsView({
                       );
                     }
 
+                    const isSharedPodiumFaultOption =
+                      fault === SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL;
                     return (
                       <div
                         key={`${fault}-${idx}`}
                         className={`flex items-center justify-between rounded-xl border transition overflow-hidden ${
+                          isSharedPodiumFaultOption ? 'sm:col-span-2' : ''
+                        } ${
                           picked
                             ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
                             : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
@@ -2921,7 +3051,7 @@ export function FieldReportsView({
                         <button
                           type="button"
                           onClick={() => setSelectedFireFault(fault)}
-                          className="flex-1 text-start px-3.5 py-2.5 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 cursor-pointer"
+                          className="flex-1 text-start px-3.5 py-2.5 text-xs sm:text-sm font-bold flex items-center justify-between gap-2 cursor-pointer select-none touch-manipulation"
                         >
                           <span className="leading-snug">{fault}</span>
                           {picked && (
@@ -2997,16 +3127,9 @@ export function FieldReportsView({
                   <div className="mt-3 pt-3 border-t border-[#DCE3DC] space-y-3.5 rounded-xl bg-white p-3.5 border border-[#DCE3DC]">
                     {/* 1. نطاق موقع الإنذار */}
                     <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-[#3B443B]">
-                          نطاق موقع الإنذار *
-                        </span>
-                        <span className="text-[11px] font-extrabold text-[#15803D]">
-                          {sharedAlarmScope === 'داخل نطاق الفندق (بولمان زمزم)'
-                            ? 'الجهة المسؤولة الافتراضية: قسم الحريق'
-                            : 'الجهة المسؤولة الافتراضية: شركة البرج'}
-                        </span>
-                      </div>
+                      <span className="block text-xs font-extrabold text-[#3B443B]">
+                        نطاق موقع الإنذار *
+                      </span>
                       <div className="grid grid-cols-1 gap-2">
                         {SHARED_PODIUM_ALARM_SCOPE_OPTIONS.map((scopeOpt) => {
                           const pickedScope = sharedAlarmScope === scopeOpt;
@@ -3034,13 +3157,13 @@ export function FieldReportsView({
                       </div>
                     </div>
 
-                    {/* 2. نوع الإنذار & تفعيل نظام الحريق */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* 2. نوع الإنذار & تفعيل نظام الحريق (صف متوازن من عمودين) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
                       <div className="space-y-2">
                         <span className="block text-xs font-extrabold text-[#3B443B]">
                           نوع الإنذار *
                         </span>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="grid grid-cols-3 gap-2">
                           {SHARED_PODIUM_ALARM_TYPE_OPTIONS.map((typeOpt) => {
                             const pickedType = sharedAlarmType === typeOpt;
                             return (
@@ -3051,13 +3174,13 @@ export function FieldReportsView({
                                   setSharedAlarmType(typeOpt);
                                   setFormError(null);
                                 }}
-                                className={`px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer select-none touch-manipulation transition ${
+                                className={`h-10 px-2.5 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1 cursor-pointer select-none touch-manipulation transition ${
                                   pickedType
                                     ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
                                     : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
                                 }`}
                               >
-                                <span>{typeOpt}</span>
+                                <span className="truncate">{typeOpt}</span>
                                 {pickedType && (
                                   <Check className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
                                 )}
@@ -3071,7 +3194,7 @@ export function FieldReportsView({
                         <span className="block text-xs font-extrabold text-[#3B443B]">
                           تفعيل نظام الحريق *
                         </span>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="grid grid-cols-2 gap-2">
                           {SHARED_PODIUM_SYSTEM_ACTIVATED_OPTIONS.map(
                             (actOpt) => {
                               const pickedAct =
@@ -3084,7 +3207,7 @@ export function FieldReportsView({
                                     setSharedSystemActivated(actOpt);
                                     setFormError(null);
                                   }}
-                                  className={`min-w-[76px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer select-none touch-manipulation transition ${
+                                  className={`h-10 px-3 rounded-xl border text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer select-none touch-manipulation transition ${
                                     pickedAct
                                       ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
                                       : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
@@ -3102,45 +3225,7 @@ export function FieldReportsView({
                       </div>
                     </div>
 
-                    {/* 3. الموقع (الأدوار المشتركة) */}
-                    <div className="space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-[#3B443B]">
-                          الموقع (الأدوار المشتركة)
-                        </span>
-                        <span className="text-[11px] font-bold text-[#5A655A]">
-                          لأي دور آخر اختره من قائمة الأدوار أدناه
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {SHARED_PODIUM_QUICK_FLOORS.map((podiumFloor) => {
-                          const pickedFloor =
-                            normalizedSelectedFloors.includes(podiumFloor);
-                          return (
-                            <button
-                              key={podiumFloor}
-                              type="button"
-                              onClick={() => {
-                                setFormError(null);
-                                setSelectedFloors([podiumFloor]);
-                              }}
-                              className={`min-w-[76px] px-4 py-2 rounded-xl border text-xs sm:text-sm font-extrabold font-mono-tabular inline-flex items-center justify-center gap-1.5 cursor-pointer select-none touch-manipulation transition ${
-                                pickedFloor
-                                  ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
-                                  : 'bg-[#F8FAF8] text-[#3B443B] border-[#DCE3DC] hover:border-[#3B443B]'
-                              }`}
-                            >
-                              <span dir="ltr">{podiumFloor}</span>
-                              {pickedFloor && (
-                                <Check className="w-3.5 h-3.5 text-[#4ADE80] shrink-0" />
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* 4. حقول اختيارية مختصرة بالعربية */}
+                    {/* 3. حقول اختيارية مختصرة بالعربية */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-2 border-t border-[#EEF2EE]">
                       <div>
                         <label className="block text-[11px] font-extrabold text-[#3B443B] mb-1">
@@ -3695,6 +3780,22 @@ export function FieldReportsView({
                   يمكنك اختيار موقع أو دور واحد أو أكثر
                 </span>
               )
+            ) : isSharedExternalTowerOnly ? (
+              <span className="text-[11px] font-bold text-[#5A655A]">
+                الإنذار خارج نطاق الفندق — لا يلزم اختيار دور من الفندق
+              </span>
+            ) : isSharedOutsideSmokeEntered ? (
+              <button
+                type="button"
+                onClick={() =>
+                  setShowAllFloorsForOutsideSmoke((prev) => !prev)
+                }
+                className="text-[11px] font-extrabold text-[#15803D] hover:text-[#166534] underline cursor-pointer select-none touch-manipulation"
+              >
+                {showAllFloorsForOutsideSmoke
+                  ? 'الاكتفاء بالأدوار المشتركة فقط'
+                  : 'عرض باقي الأدوار'}
+              </button>
             ) : (
               <span className="text-[11px] font-bold text-[#5A655A]">
                 يمكنك اختيار دور واحد أو عدة أدوار معاً
@@ -4101,6 +4202,87 @@ export function FieldReportsView({
                   <MapPin className="w-4 h-4 text-[#16A34A] shrink-0" />
                   <span className="leading-snug">{formattedLocation}</span>
                 </div>
+              </div>
+            </div>
+          ) : isSharedExternalTowerOnly ? (
+            <div className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 space-y-2">
+              <div className="min-h-11 px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-sm font-extrabold text-[#3B443B] flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-[#15803D] shrink-0" />
+                <span className="leading-snug">{formattedLocation}</span>
+              </div>
+              <p className="text-[11px] font-bold text-[#5A655A]">
+                يُعتمد الموقع تلقائياً كـ «خارج نطاق الفندق (يخص البرج)» مع إرفاق رمز الموقع ورقم المنطقة اختيارياً من الخطوة السابقة.
+              </p>
+            </div>
+          ) : isSharedOutsideSmokeEntered && !showAllFloorsForOutsideSmoke ? (
+            <div className="rounded-xl border border-[#DCE3DC] bg-[#F8FAF8] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-[#3B443B]">
+                  الأدوار المشتركة التي كشف فيها الإنذار *
+                </span>
+                <span className="text-[11px] font-bold text-[#5A655A]">
+                  الدور المحدد:{' '}
+                  <span
+                    dir="ltr"
+                    className="inline-block font-mono-tabular font-extrabold text-[#15803D]"
+                  >
+                    {selectedFloorsLabel}
+                  </span>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {SHARED_PODIUM_QUICK_FLOORS.map((podiumFloor) => {
+                  const pickedFloor =
+                    normalizedSelectedFloors.includes(podiumFloor);
+                  return (
+                    <button
+                      key={`step3-podium-${podiumFloor}`}
+                      type="button"
+                      title={formatOfficialFieldFloorOption(podiumFloor)}
+                      onClick={() => {
+                        setFormError(null);
+                        setSelectedFloors([podiumFloor]);
+                      }}
+                      className={`h-11 px-3 rounded-xl border font-mono-tabular text-sm font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer select-none touch-manipulation transition ${
+                        pickedFloor
+                          ? 'bg-[#3B443B] text-[#4ADE80] border-[#3B443B] shadow-xs'
+                          : 'bg-white text-[#3B443B] border-[#CBD5CC] hover:border-[#3B443B]'
+                      }`}
+                    >
+                      <span dir="ltr">{podiumFloor}</span>
+                      {pickedFloor && (
+                        <Check className="w-4 h-4 text-[#4ADE80] shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#DCE3DC]/70">
+                {normalizedSelectedFloors.map((fl) => {
+                  const label = getOfficialFieldFloorLabel(fl);
+                  if (!label) return null;
+                  return (
+                    <span
+                      key={`podium-desc-${fl}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#DCE3DC] text-[11px] font-bold text-[#3B443B]"
+                    >
+                      <span
+                        dir="ltr"
+                        className="font-mono-tabular font-extrabold text-[#15803D]"
+                      >
+                        {fl}
+                      </span>
+                      <span>— {label}</span>
+                    </span>
+                  );
+                })}
+              </div>
+
+              <div className="min-h-11 px-3.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-sm font-extrabold text-[#3B443B] flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-[#15803D] shrink-0" />
+                <span className="leading-snug">{formattedLocation}</span>
               </div>
             </div>
           ) : (
@@ -4537,14 +4719,18 @@ export function FieldReportsView({
                 <label className="block text-xs sm:text-sm font-extrabold text-[#3B443B]">
                   الإجراء الفوري المتخذ *
                 </label>
-                {isResolvedFixAction && (
+                {isResolvedFixAction ? (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#EEFBF2] border border-[#86EFAC] text-[#166534] text-[11px] font-extrabold">
                     <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A]" />
                     <span>حالة الحفظ التلقائية: مغلق</span>
                   </span>
-                )}
+                ) : isSharedPodiumFireAlarmMode ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-[#F4F6F4] border border-[#CBD5CC] text-[#3B443B] text-[11px] font-extrabold">
+                    <span>حالة الحفظ التلقائية: قيد المتابعة</span>
+                  </span>
+                ) : null}
               </div>
-              {isSupportUser && (
+              {isSupportUser && !isSharedPodiumFireAlarmMode && (
                 <button
                   type="button"
                   disabled={supportConfigBusy}
@@ -4557,7 +4743,9 @@ export function FieldReportsView({
               )}
             </div>
 
-            {isSupportUser && addingSection === 'immediate_action' && (
+            {isSupportUser &&
+              !isSharedPodiumFireAlarmMode &&
+              addingSection === 'immediate_action' && (
               <div className="p-2.5 rounded-xl bg-[#EEFBF2] border border-[#4ADE80]/80 flex flex-wrap items-center gap-2">
                 <input
                   type="text"
@@ -4606,14 +4794,16 @@ export function FieldReportsView({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {immediateActionChips.map((act, idx) => {
+              {displayedImmediateActionChips.map((act, idx) => {
                 const picked = selectedAction === act.labelAr;
                 const isEditingThis =
                   isSupportUser &&
+                  !isSharedPodiumFireAlarmMode &&
                   editingTarget?.section === 'immediate_action' &&
                   editingTarget.idOrIndex === idx;
                 const isDeletingThis =
                   isSupportUser &&
+                  !isSharedPodiumFireAlarmMode &&
                   deletingTarget?.section === 'immediate_action' &&
                   deletingTarget.idOrIndex === idx;
 

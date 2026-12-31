@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { MedicalCaseWhatsAppModal } from '../components/MedicalCaseWhatsAppModal';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   OfficialPullmanReportCard,
   buildMedicalCaseOfficialCard,
@@ -56,6 +57,11 @@ import type {
   UserAccount,
 } from '../types';
 import { getMakkahCurrentHHMM, getOperationalShiftDate } from '../utils/makkahTime';
+import {
+  getCurrentRiyadhMonthKey,
+  matchesMedicalCaseMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
 import {
   buildAutoArabicMedicalDetails,
   getDutyManagerConfirmationLabel,
@@ -432,20 +438,39 @@ export function MedicalCasesView({
     }
   }, [highlightedCaseId, medicalCases, onConsumeHighlightedCase]);
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
+  const currentMonthCasesCount = useMemo(
+    () =>
+      medicalCases.filter((c) =>
+        matchesMedicalCaseMonthScope(c, 'current_month', currentRiyadhMonth)
+      ).length,
+    [medicalCases, currentRiyadhMonth]
+  );
+
+  const monthScopedCases = useMemo(
+    () =>
+      medicalCases.filter((c) =>
+        matchesMedicalCaseMonthScope(c, monthScope, currentRiyadhMonth)
+      ),
+    [medicalCases, monthScope, currentRiyadhMonth]
+  );
+
   const stats = useMemo(() => {
-    const total = medicalCases.length;
-    const transfers = medicalCases.filter((c) => c.actionTaken === 'transfer').length;
-    const firstAid = medicalCases.filter((c) => c.actionTaken === 'first_aid').length;
-    const medicalService = medicalCases.filter(
+    const total = monthScopedCases.length;
+    const transfers = monthScopedCases.filter((c) => c.actionTaken === 'transfer').length;
+    const firstAid = monthScopedCases.filter((c) => c.actionTaken === 'first_aid').length;
+    const medicalService = monthScopedCases.filter(
       (c) => c.actionTaken === 'medical_service'
     ).length;
     return { total, transfers, firstAid, medicalService };
-  }, [medicalCases]);
+  }, [monthScopedCases]);
 
   const filteredCases = useMemo(() => {
-    if (filterAction === 'all') return medicalCases;
-    return medicalCases.filter((c) => c.actionTaken === filterAction);
-  }, [medicalCases, filterAction]);
+    if (filterAction === 'all') return monthScopedCases;
+    return monthScopedCases.filter((c) => c.actionTaken === filterAction);
+  }, [monthScopedCases, filterAction]);
 
   const activeSubOptions =
     actionTaken === 'first_aid'
@@ -2235,6 +2260,12 @@ export function MedicalCasesView({
             </span>
           </h3>
           <div className="flex flex-wrap items-center gap-2">
+            <MonthScopeToggle
+              value={monthScope}
+              onChange={setMonthScope}
+              currentMonthCount={currentMonthCasesCount}
+              allCount={medicalCases.length}
+            />
             {filterAction !== 'all' && (
               <button
                 type="button"

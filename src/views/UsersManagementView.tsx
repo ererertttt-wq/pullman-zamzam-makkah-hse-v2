@@ -965,9 +965,9 @@ export function UsersManagementView({
                   }}
                   className="w-full px-3 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B]"
                 >
-                  <option value="morning">الوردية الصباحية (08:00 - 17:00)</option>
-                  <option value="evening">الوردية المسائية (15:00 - 00:00)</option>
-                  <option value="night">الوردية الليلية (23:00 - 08:00)</option>
+                  <option value="morning">الوردية الصباحية (07:00 - 15:00)</option>
+                  <option value="evening">الوردية المسائية (15:00 - 23:00)</option>
+                  <option value="night">الوردية الليلية (23:00 - 07:00)</option>
                 </select>
               </div>
               <div>
@@ -1729,9 +1729,9 @@ export function UsersManagementView({
                       }}
                       className="w-full px-2.5 py-2 rounded-xl border border-[#D8DFD8] bg-white text-xs font-bold text-[#3B443B]"
                     >
-                      <option value="morning">الصباحية (08:00 - 17:00)</option>
-                      <option value="evening">المسائية (15:00 - 00:00)</option>
-                      <option value="night">الليلية (23:00 - 08:00)</option>
+                      <option value="morning">الصباحية (07:00 - 15:00)</option>
+                      <option value="evening">المسائية (15:00 - 23:00)</option>
+                      <option value="night">الليلية (23:00 - 07:00)</option>
                     </select>
                   </div>
                   <div>

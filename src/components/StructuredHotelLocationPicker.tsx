@@ -77,16 +77,16 @@ export function StructuredHotelLocationPicker({
 
   return (
     <div className="w-full max-w-full min-w-0 overflow-x-hidden space-y-3">
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 w-full max-w-full min-w-0">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end w-full max-w-full min-w-0">
         {/* Step 1: Floor */}
         <div className="w-full max-w-full min-w-0">
-          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5 leading-snug truncate">
             الدور *
           </label>
           <select
             value={value.floor}
             onChange={(e) => handleFloorChange(e.target.value)}
-            className={`w-full max-w-full min-w-0 ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
+            className={`w-full max-w-full min-w-0 box-border ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
           >
             {HOTEL_LOCATION_FLOORS.map((fl) => (
               <option key={fl} value={fl}>
@@ -98,13 +98,13 @@ export function StructuredHotelLocationPicker({
 
         {/* Step 2: Area / Location Type (filtered by selected floor) */}
         <div className="w-full max-w-full min-w-0">
-          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5 leading-snug truncate">
             المنطقة / نوع الموقع *
           </label>
           <select
             value={value.areaType}
             onChange={(e) => handleAreaTypeChange(e.target.value)}
-            className={`w-full max-w-full min-w-0 ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
+            className={`w-full max-w-full min-w-0 box-border ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
           >
             {floorAreas.map((ar) => (
               <option key={ar} value={ar}>
@@ -119,7 +119,7 @@ export function StructuredHotelLocationPicker({
 
         {/* Zone (Zone 1 / Zone 2) */}
         <div className="w-full max-w-full min-w-0">
-          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+          <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5 leading-snug truncate">
             {isTechRoom ? 'Zone (إلزامي للغرف الفنية) *' : 'Zone (اختياري)'}
           </label>
           <select
@@ -130,7 +130,7 @@ export function StructuredHotelLocationPicker({
                 zone: e.target.value as '' | 'Zone 1' | 'Zone 2',
               })
             }
-            className={`w-full max-w-full min-w-0 ${fieldHeight} px-3 rounded-xl border bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] ${
+            className={`w-full max-w-full min-w-0 box-border ${fieldHeight} px-3 rounded-xl border bg-white text-sm font-bold text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B] ${
               isTechRoom && !value.zone
                 ? 'border-amber-400 bg-amber-50/40'
                 : 'border-[#CBD5CC]'
@@ -151,7 +151,7 @@ export function StructuredHotelLocationPicker({
         {/* Optional Room Number / Technical Room Note */}
         {showRoomNumber && (
           <div className="w-full max-w-full min-w-0">
-            <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5">
+            <label className="block text-xs font-extrabold text-[#3B443B] mb-1.5 leading-snug truncate">
               {isTechRoom ? 'ملاحظة / تفاصيل الغرفة (اختياري)' : roomNumberLabel}
             </label>
             <input
@@ -165,7 +165,7 @@ export function StructuredHotelLocationPicker({
                   ? 'مثال: رقم اللوحة أو موقع الغرفة...'
                   : getRoomNumberPlaceholder(value.floor)
               }
-              className={`w-full max-w-full min-w-0 ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
+              className={`w-full max-w-full min-w-0 box-border ${fieldHeight} px-3 rounded-xl border border-[#CBD5CC] bg-white text-sm font-bold font-mono-tabular text-[#1E251E] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]`}
             />
           </div>
         )}

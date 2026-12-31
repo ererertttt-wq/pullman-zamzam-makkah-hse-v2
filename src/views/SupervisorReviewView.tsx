@@ -685,7 +685,13 @@ export function SupervisorReviewView({
                         <span>{getShiftLabel(lang, tk.shift)}</span>
                       </span>
                       <span aria-hidden="true">·</span>
-                      <StatusIndicator status={tk.status} lang={lang} />
+                      <StatusIndicator
+                        status={tk.status}
+                        lang={lang}
+                        isSupervisorDirect={
+                          tk.status === 'approved' && !tk.managerApprovedAt
+                        }
+                      />
                     </div>
                     <span>
                       {lang === 'ar' ? 'الموظفون: ' : 'Officers: '}

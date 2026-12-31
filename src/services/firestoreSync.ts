@@ -3540,6 +3540,9 @@ export async function confirmTaskAssigneeInFirestore(params: {
 
         const candidate: HseTask = {
           ...serverTask,
+          ...(prepared.linkedAssessmentId
+            ? { linkedAssessmentId: prepared.linkedAssessmentId }
+            : {}),
           ...(mergedRoomMapCheckTask
             ? { roomMapCheckTask: mergedRoomMapCheckTask }
             : {}),
@@ -10451,13 +10454,23 @@ export async function loadRiskAssessmentsFromFirestore(options?: {
         const snap = await getDocs(
           query(collection(firestoreDb, RISK_ASSESSMENTS_COLLECTION), limit(100))
         );
+        if (snap.metadata?.fromCache && snap.empty && localFallback.length > 0) {
+          return {
+            records: localFallback,
+            permissionDenied: false,
+            error: 'offline-cache',
+          };
+        }
         const remoteMap = new Map<string, RiskAssessmentRecord>();
         for (const d of snap.docs) {
           const clean = sanitizeRiskAssessmentRecord(d.id, d.data());
           if (clean) remoteMap.set(clean.id, clean);
         }
         const sorted = sortRiskAssessmentsDesc(Array.from(remoteMap.values()));
-        saveLocalRiskAssessmentsCache(sorted);
+        // Update local cache ONLY after a confirmed live Firestore fetch
+        if (!snap.metadata?.fromCache) {
+          saveLocalRiskAssessmentsCache(sorted);
+        }
         return { records: sorted, permissionDenied: false };
       } catch (err) {
         if (isQuotaExceededError(err)) {
@@ -10492,7 +10505,7 @@ export async function loadRiskAssessmentsFromFirestore(options?: {
 
 /**
  * Saves or updates a single HSE risk assessment document in `risk_assessments/{id}`.
- * Also updates the local cache and invalidates the 60s read cache immediately.
+ * Awaits Firestore write FIRST; updates local cache and invalidates the 60s read cache ONLY on confirmed success.
  */
 export async function saveRiskAssessmentToFirestore(
   record: RiskAssessmentRecord
@@ -10502,29 +10515,40 @@ export async function saveRiskAssessmentToFirestore(
     return { ok: false, mode: activeStorageMode, error: 'invalid-record' };
   }
 
-  const localExisting = loadLocalRiskAssessmentsCache().filter(
-    (item) => item.id !== cleanRecord.id
-  );
-  saveLocalRiskAssessmentsCache([cleanRecord, ...localExisting]);
-  invalidateCollectionReadCache(RISK_ASSESSMENTS_COLLECTION);
+  if (writeQuotaExhausted) {
+    return quotaBlockedResult();
+  }
 
   try {
-    await setDoc(
-      doc(firestoreDb, RISK_ASSESSMENTS_COLLECTION, cleanRecord.id),
-      stripUndefinedDeep(cleanRecord)
+    await withWriteTimeout(
+      setDoc(
+        doc(firestoreDb, RISK_ASSESSMENTS_COLLECTION, cleanRecord.id),
+        stripUndefinedDeep(cleanRecord)
+      )
     );
+    const localExisting = loadLocalRiskAssessmentsCache().filter(
+      (item) => item.id !== cleanRecord.id
+    );
+    saveLocalRiskAssessmentsCache([cleanRecord, ...localExisting]);
+    invalidateCollectionReadCache(RISK_ASSESSMENTS_COLLECTION);
     activeStorageMode = 'collections';
     return { ok: true, mode: 'collections' };
   } catch (err) {
     if (isQuotaExceededError(err)) {
       setWriteQuotaExhausted(true);
-    }
-    if (isPermissionDeniedError(err)) {
       logFirestoreError(
         err,
         OperationType.WRITE,
         `${RISK_ASSESSMENTS_COLLECTION}/${cleanRecord.id}`
       );
+      return quotaBlockedResult();
+    }
+    logFirestoreError(
+      err,
+      OperationType.WRITE,
+      `${RISK_ASSESSMENTS_COLLECTION}/${cleanRecord.id}`
+    );
+    if (isPermissionDeniedError(err)) {
       return {
         ok: false,
         mode: activeStorageMode,
@@ -10532,7 +10556,11 @@ export async function saveRiskAssessmentToFirestore(
         error: 'permission-denied',
       };
     }
-    return handleWriteError(err);
+    return {
+      ok: false,
+      mode: activeStorageMode,
+      error: toErrorMessage(err),
+    };
   }
 }
 

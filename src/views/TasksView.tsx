@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   QuickVacantRoomCheckModal,
   type QuickVacantRoomCheckPayload,
@@ -47,6 +48,11 @@ import {
   resolveTaskAssigneeUserIds,
 } from '../storage';
 import { subscribeFloorRoomMapCheck } from '../services/firestoreSync';
+import {
+  getCurrentRiyadhMonthKey,
+  matchesTaskMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
 import {
   type EscapeMapStatus,
   type FloorRoomMapDoc,
@@ -315,6 +321,181 @@ const TASK_REQUEST_TEMPLATES: TaskRequestTemplate[] = [
       'يرجى مراجعة وتدقيق العهدة والسجلات في الموقع المحدد والتأكد من اكتمال الجاهزية التشغيلية.',
     instructionEn:
       'Please review and audit equipment custody and logs at the specified location and verify full operational readiness.',
+  },
+];
+
+type SupervisorPresetFrequency = 'daily' | 'weekly' | 'monthly';
+type TaskPresetAudience = 'staff' | 'supervisor';
+
+interface ReadyTaskPreset {
+  id: string;
+  audience: TaskPresetAudience;
+  frequency: SupervisorPresetFrequency;
+  title: string;
+  target: string;
+  instructions: string;
+}
+
+const PRESET_AUDIENCE_OPTIONS: ReadonlyArray<{
+  key: TaskPresetAudience;
+  label: string;
+}> = [
+  { key: 'staff', label: 'مهام الموظفين' },
+  { key: 'supervisor', label: 'مهام المشرفين' },
+];
+
+const SUPERVISOR_PRESET_FILTERS: ReadonlyArray<{
+  key: SupervisorPresetFrequency;
+  label: string;
+}> = [
+  { key: 'daily', label: 'يومي' },
+  { key: 'weekly', label: 'أسبوعي' },
+  { key: 'monthly', label: 'شهري' },
+];
+
+const READY_TASK_PRESETS: ReadonlyArray<ReadyTaskPreset> = [
+  // ======================== مهام الموظفين ========================
+  // يومي
+  {
+    id: 'staff-daily-panels-exits',
+    audience: 'staff',
+    frequency: 'daily',
+    title: 'فحص يومي: اللوحات والمخارج والطفايات والإسعافات',
+    target: 'تغطية 100% من النطاق المحدد',
+    instructions:
+      'يرجى فحص لوحات الإنذار ومخارج الطوارئ والطفايات وصناديق الإسعافات الأولية في النطاق المحدد.\nالهدف: تغطية 100% من النطاق المحدد.\nاكتب أرقام الطوابق وأي ملاحظة قبل إغلاق المهمة.',
+  },
+  {
+    id: 'staff-daily-floor-tour',
+    audience: 'staff',
+    frequency: 'daily',
+    title: 'جولة ميدانية في الطوابق المحددة',
+    target: 'جولتان أو 3 طوابق',
+    instructions:
+      'يرجى تنفيذ جولة ميدانية شاملة في الطوابق المحددة والتأكد من خلو الممرات ومخارج الطوارئ من العوائق.\nالهدف: جولتان أو 3 طوابق.\nاكتب أسماء الطوابق والملاحظات قبل إغلاق المهمة.',
+  },
+  // أسبوعي
+  {
+    id: 'staff-weekly-service-rooms',
+    audience: 'staff',
+    frequency: 'weekly',
+    title: 'فحص أسبوعي: غرف الخدمات والمحابس وأبواب الحريق والمستودعات',
+    target: '100% من غرف النطاق المحدد',
+    instructions:
+      'يرجى فحص غرف الخدمات والمحابس وأبواب الحريق والمستودعات والتأكد من سلامتها وخلوها من العوائق أو التخزين غير المسموح.\nالهدف: 100% من غرف النطاق المحدد.\nاكتب عدد الغرف المفحوصة والملاحظات قبل الإغلاق.',
+  },
+  {
+    id: 'staff-weekly-shared-podium',
+    audience: 'staff',
+    frequency: 'weekly',
+    title: 'جولة الطوابق المشتركة (P11–P13)',
+    target: '3 طوابق كاملة',
+    instructions:
+      'يرجى المرور على الطوابق المشتركة (P11 وP12 مطعم العنبر وP13) للتأكد من سلامة المخارج والطفايات وعدم وجود روائح أو دخان قادم من الجهة الخارجية.\nالهدف: 3 طوابق كاملة.\nاكتب حالة كل طابق قبل الإغلاق.',
+  },
+  {
+    id: 'staff-weekly-main-kitchen',
+    audience: 'staff',
+    frequency: 'weekly',
+    title: 'جولة المطبخ الرئيسي (M1)',
+    target: 'جولة واحدة كاملة',
+    instructions:
+      'يرجى التشييك الميداني على المطبخ الرئيسي (M1) للتأكد من خلو الممرات ومخارج الطوارئ من العوائق وصلاحية الطفايات وعدم وجود مخاطر انزلاق أو كهرباء مكشوفة.\nالهدف: جولة واحدة كاملة.\nاكتب عدد الملاحظات المسجّلة قبل الإغلاق.',
+  },
+  // شهري
+  {
+    id: 'staff-monthly-extinguishers-hoses',
+    audience: 'staff',
+    frequency: 'monthly',
+    title: 'فحص شهري: وزن الطفايات وإضاءة المخارج وخراطيم الإطفاء',
+    target: '100% من نقاط النطاق المحدد',
+    instructions:
+      'يرجى فحص وزن وضغط الطفايات وإضاءة المخارج (EXIT) وخراطيم الإطفاء في النطاق المحدد والتأكد من جاهزيتها.\nالهدف: 100% من نقاط النطاق المحدد.\nاكتب عدد النقاط المفحوصة وأي ملاحظة صيانة قبل الإغلاق.',
+  },
+  {
+    id: 'staff-monthly-escape-maps',
+    audience: 'staff',
+    frequency: 'monthly',
+    title: 'فحص خرائط الإخلاء في الغرف (01–33)',
+    target: 'طابقان أو 30 غرفة',
+    instructions:
+      'يرجى فحص خرائط الإخلاء داخل الغرف في الطوابق المحددة (01–33 فقط، بدون P12) والتأكد من ثباتها ووضوحها ومطابقتها لاتجاه الغرفة ومخارج الطوارئ.\nالهدف: طابقان أو 30 غرفة.\nاكتب عدد الغرف المفحوصة وأرقام المحتاجة استبدالاً قبل الإغلاق.',
+  },
+  {
+    id: 'staff-monthly-electrical-fm200',
+    audience: 'staff',
+    frequency: 'monthly',
+    title: 'فحص غرف الكهرباء (FM-200)',
+    target: '100% من غرف النطاق المحدد',
+    instructions:
+      'يرجى المرور على غرف الكهرباء في النطاق المحدد والتأكد من سلامة لوحة نظام (FM-200) ومؤشرات الضغط وخلو الغرف من أي تخزين أو عوائق.\nالهدف: 100% من غرف النطاق المحدد.\nاكتب أرقام الطوابق والغرف المفحوصة قبل الإغلاق.',
+  },
+  // ======================== مهام المشرفين ========================
+  // يومي
+  {
+    id: 'sup-daily-distribute-motivate',
+    audience: 'supervisor',
+    frequency: 'daily',
+    title: 'توزيع العمل وتحفيز فريق الوردية',
+    target: 'توزيع 100% من فريق الوردية',
+    instructions:
+      'يرجى مراجعة تسليم الوردية السابقة، وتوزيع المهام والعمل بوضوح على كل موظف حسب الطوابق، وتحفيز الفريق لبدء الجولات في وقتها.\nالهدف: توزيع 100% من فريق الوردية.\nاكتب عدد الموزّعين والمهام المرسلة لهم قبل الإغلاق.',
+  },
+  {
+    id: 'sup-daily-followup-pending',
+    audience: 'supervisor',
+    frequency: 'daily',
+    title: 'متابعة إنجاز الموظفين والبلاغات المعلّقة',
+    target: 'إغلاق أو تصعيد 100% من المعلّق',
+    instructions:
+      'يرجى متابعة تقدم الموظفين خلال الوردية، وتشجيعهم على إغلاق الجولات والبلاغات المعلّقة أولاً بأول، وتصعيد الحالات الحرجة لمدير السلامة.\nالهدف: إغلاق أو تصعيد 100% من المعلّق.\nاكتب عدد المهام والبلاغات التي أُنجزت قبل الإغلاق.',
+  },
+  {
+    id: 'sup-daily-active-works',
+    audience: 'supervisor',
+    frequency: 'daily',
+    title: 'متابعة الأعمال الجارية والمقاولين',
+    target: '100% من المواقع النشطة',
+    instructions:
+      'يرجى المرور على مواقع الأعمال الجارية خلال ورديتك وتوجيه الموظفين لمتابعة التزام المقاولين باشتراطات السلامة وتحديث الحالة في التطبيق.\nالهدف: 100% من المواقع النشطة.\nاكتب عدد المواقع المتابَعة قبل الإغلاق.',
+  },
+  // أسبوعي
+  {
+    id: 'sup-weekly-motivate-performance',
+    audience: 'supervisor',
+    frequency: 'weekly',
+    title: 'تحفيز ومتابعة الأداء الأسبوعي للفريق',
+    target: 'مراجعة 100% من أفراد الفريق',
+    instructions:
+      'يرجى مراجعة إنجاز كل موظف خلال الأسبوع، وشكر المتميزين وتحفيز الفريق على تحسين سرعة وجودة التقارير، ومساعدة من لديه مهام متأخرة.\nالهدف: مراجعة 100% من أفراد الفريق.\nاكتب أبرز نقاط التحسن والملاحظات قبل الإغلاق.',
+  },
+  {
+    id: 'sup-weekly-recurring-faults',
+    audience: 'supervisor',
+    frequency: 'weekly',
+    title: 'متابعة الأعطال والبلاغات المتكررة',
+    target: 'حصر كل عطل تكرر مرتين فأكثر',
+    instructions:
+      'يرجى حصر أي عطل أو إنذار متكرر خلال الأسبوع والتنسيق مع الجهة المعنية (الصيانة / قسم الحريق) وتوجيه الفريق للمتابعة.\nالهدف: حصر كل عطل تكرر مرتين فأكثر.\nاكتب عدد الأعطال وآخر تحديث قبل الإغلاق.',
+  },
+  // شهري
+  {
+    id: 'sup-monthly-risk-assessment',
+    audience: 'supervisor',
+    frequency: 'monthly',
+    title: 'تنفيذ تقييم المخاطر (HSE) وإشراك الفريق',
+    target: 'تقييم واحد على الأقل',
+    instructions:
+      'يرجى فتح شاشة «تقييم المخاطر (HSE)» وتنفيذ تقييم مخاطر فعلي للموقع المحدد باستخدام مصفوفة 5×5 وتحديث إجراءات السيطرة وحفظه في السحابة.\nالهدف: تقييم واحد على الأقل.\nاكتب رقم السجل المحفوظ قبل الإغلاق.',
+  },
+  {
+    id: 'sup-monthly-escape-maps-coverage',
+    audience: 'supervisor',
+    frequency: 'monthly',
+    title: 'متابعة تغطية خرائط الإخلاء في الغرف (01–33)',
+    target: 'إكمال الطوابق الموزعة للشهر',
+    instructions:
+      'يرجى توزيع طوابق الغرف (01–33 فقط، بدون P12) على موظفي الوردية ومتابعة فحصهم لخرائط الإخلاء وحصر أي خرائط تالفة أو مفقودة لرفعها للمدير.\nالهدف: إكمال الطوابق الموزعة للشهر.\nاكتب عدد الطوابق المغطاة وأرقام الغرف التي تحتاج استبدالاً قبل الإغلاق.',
   },
 ];
 
@@ -828,14 +1009,52 @@ export function TasksView({
   );
   const [dueDate, setDueDate] = useState(() => getOperationalShiftDate());
   const [instructions, setInstructions] = useState('');
+  const [presetAudience, setPresetAudience] =
+    useState<TaskPresetAudience>('staff');
+  const [supervisorPresetFreq, setSupervisorPresetFreq] =
+    useState<SupervisorPresetFrequency>('daily');
+  const [selectedSupervisorPresetId, setSelectedSupervisorPresetId] = useState<
+    string | null
+  >(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmittingTask, setIsSubmittingTask] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(Boolean(prefilledDirective));
+
+  const filteredSupervisorPresets = useMemo(
+    () =>
+      READY_TASK_PRESETS.filter(
+        (preset) =>
+          preset.audience === presetAudience &&
+          preset.frequency === supervisorPresetFreq
+      ),
+    [presetAudience, supervisorPresetFreq]
+  );
+
+  const handleApplySupervisorPreset = (preset: ReadyTaskPreset) => {
+    setTitle(preset.title);
+    setInstructions(preset.instructions);
+    setSelectedSupervisorPresetId(preset.id);
+    if (preset.audience === 'staff') {
+      setTaskRequestType('inspection');
+      setInspectionFrequency(preset.frequency);
+    } else {
+      setTaskRequestType(
+        preset.id === 'sup-monthly-risk-assessment'
+          ? 'risk_assessment'
+          : preset.id === 'sup-daily-distribute-motivate'
+            ? 'handover_audit'
+            : 'observation_followup'
+      );
+      setInspectionFrequency('');
+    }
+    setFormError(null);
+  };
 
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>(
     initialStatusFilter || 'all'
   );
   const [shiftFilter, setShiftFilter] = useState<'all' | ShiftType>('all');
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Complete task modal state
@@ -1059,19 +1278,18 @@ export function TasksView({
     setSelectedAssigneeIds((prev) => prev.filter((id) => allowedIds.has(id)));
   }, [assignees]);
 
-  // Role-segmented assignee lists & today's shift attendance lookup
-  const staffAssignees = useMemo(
-    () =>
-      assignees.filter(
-        (u) => u.role === 'officer' || u.role === 'safety_monitor'
-      ),
+  // Role-segmented assignee lists & today's shift attendance lookup (strictly mutually exclusive)
+  const supervisorAssignees = useMemo(
+    () => assignees.filter((u) => hasSupervisorRole(u)),
     [assignees]
   );
 
-  const supervisorAssignees = useMemo(
+  const staffAssignees = useMemo(
     () =>
       assignees.filter(
-        (u) => u.role === 'supervisor' || u.role === 'lead_supervisor'
+        (u) =>
+          !hasSupervisorRole(u) &&
+          (u.role === 'officer' || u.role === 'safety_monitor')
       ),
     [assignees]
   );
@@ -1174,10 +1392,10 @@ export function TasksView({
 
   const displayedAssignees = useMemo(() => {
     if (assigneeFilterMode === 'staff') {
-      return staffAssignees.length > 0 ? staffAssignees : assignees;
+      return staffAssignees;
     }
     if (assigneeFilterMode === 'supervisor') {
-      return supervisorAssignees.length > 0 ? supervisorAssignees : assignees;
+      return supervisorAssignees;
     }
     if (assigneeFilterMode === 'shift' && presentShiftUserIds.length > 0) {
       const presentSet = new Set(presentShiftUserIds);
@@ -1192,13 +1410,41 @@ export function TasksView({
     assignees,
   ]);
 
+  const handleSelectPresetAudience = (audience: TaskPresetAudience) => {
+    setPresetAudience(audience);
+    setSelectedSupervisorPresetId(null);
+    if (audience === 'staff') {
+      const staffIdSet = new Set(staffAssignees.map((u) => u.id));
+      setAssigneeFilterMode('staff');
+      setSelectedAssigneeIds((prev) => prev.filter((id) => staffIdSet.has(id)));
+      setAssignQuickNotice({
+        tone: 'info',
+        text: `تم تصفية المكلفين تلقائياً إلى «إسناد موظف» (${staffAssignees.length}) وتفريغ أي مشرف محدد.`,
+      });
+    } else {
+      if (taskRequestType === 'inspection') {
+        setTaskRequestType('');
+        setInspectionFrequency('');
+      }
+      const supIdSet = new Set(supervisorAssignees.map((u) => u.id));
+      setAssigneeFilterMode('supervisor');
+      setSelectedAssigneeIds((prev) => prev.filter((id) => supIdSet.has(id)));
+      setAssignQuickNotice({
+        tone: 'info',
+        text: `تم تصفية المكلفين تلقائياً إلى «إسناد مشرف» (${supervisorAssignees.length}) وتفريغ أي موظف محدد.`,
+      });
+    }
+  };
+
   const handleQuickAssignStaff = () => {
     setAssignQuickNotice(null);
     if (assigneeFilterMode === 'staff') {
       setAssigneeFilterMode('all');
       return;
     }
+    const staffIdSet = new Set(staffAssignees.map((u) => u.id));
     setAssigneeFilterMode('staff');
+    setSelectedAssigneeIds((prev) => prev.filter((id) => staffIdSet.has(id)));
     setAssignQuickNotice({
       tone: 'info',
       text:
@@ -1238,13 +1484,15 @@ export function TasksView({
       setAssignQuickNotice(null);
       return;
     }
+    const supIdSet = new Set(supervisorAssignees.map((u) => u.id));
     setAssigneeFilterMode('supervisor');
     if (activeShiftSupervisor) {
-      setSelectedAssigneeIds((prev) =>
-        prev.includes(activeShiftSupervisor.id)
-          ? prev
-          : [activeShiftSupervisor.id]
-      );
+      setSelectedAssigneeIds((prev) => {
+        const keptSups = prev.filter((id) => supIdSet.has(id));
+        return keptSups.includes(activeShiftSupervisor.id)
+          ? keptSups
+          : [activeShiftSupervisor.id];
+      });
       setAssignQuickNotice({
         tone: 'success',
         text:
@@ -1253,6 +1501,7 @@ export function TasksView({
             : `Filtered to supervisors (${supervisorAssignees.length}) and selected active supervisor: ${activeShiftSupervisor.name}.`,
       });
     } else {
+      setSelectedAssigneeIds([]);
       setAssignQuickNotice({
         tone: 'warning',
         text:
@@ -1264,6 +1513,7 @@ export function TasksView({
   };
 
   const handleSelectInspectionFrequency = (nextFreq: InspectionFrequencyKey) => {
+    setSelectedSupervisorPresetId(null);
     setTaskRequestType('inspection');
     setInspectionFrequency(nextFreq);
     setFormError(null);
@@ -1298,6 +1548,7 @@ export function TasksView({
   };
 
   const handleSelectTaskRequestType = (nextKey: TaskRequestTypeKey) => {
+    setSelectedSupervisorPresetId(null);
     setTaskRequestType(nextKey);
     setFormError(null);
     if (!nextKey) {
@@ -1443,6 +1694,7 @@ export function TasksView({
       setRiskActivityDesc('');
       setInspectionFrequency('');
       setInstructions('');
+      setSelectedSupervisorPresetId(null);
       setAssigneeFilterMode('all');
       setAssignQuickNotice(null);
       setShowCreateForm(false);
@@ -1708,17 +1960,27 @@ export function TasksView({
     executeCompleteSubmit();
   };
 
-  // Filter based on activeTab (My Tasks vs All Tasks)
+  // Filter based on activeTab (My Tasks vs All Tasks) + non-destructive current-month scoping
+  // (ALWAYS preserves open, in-progress, returned, and pending-approval tasks regardless of month)
   const isAssigned = (tk: HseTask) => isTaskAssignedToUser(tk, user);
-
-  const myTasksCount = tasks.filter(isAssigned).length;
-  const roleScopedTasks = [...(activeTab === 'my' ? tasks.filter(isAssigned) : tasks)].sort(
-    (a, b) => {
-      const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
-      const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
-      return tb - ta;
-    }
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+  const currentMonthTasksCount = tasks.filter((tk) =>
+    matchesTaskMonthScope(tk, 'current_month', currentRiyadhMonth)
+  ).length;
+  const monthScopedTasks = tasks.filter((tk) =>
+    matchesTaskMonthScope(tk, monthScope, currentRiyadhMonth)
   );
+
+  const myTasksCount = monthScopedTasks.filter(isAssigned).length;
+  const roleScopedTasks = [
+    ...(activeTab === 'my'
+      ? monthScopedTasks.filter(isAssigned)
+      : monthScopedTasks),
+  ].sort((a, b) => {
+    const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
+    const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
+    return tb - ta;
+  });
 
   const filtered = roleScopedTasks.filter((tk) => {
     if (statusFilter === 'open_pending') {
@@ -2689,8 +2951,100 @@ export function TasksView({
             </p>
           )}
 
+          {isManager && (
+            <section
+              dir="rtl"
+              className="w-full max-w-full min-w-0 overflow-hidden p-3.5 sm:p-4 rounded-2xl border border-[#47524A]/20 bg-[#F4F6F4] space-y-3"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <ClipboardCheck className="w-4 h-4 text-[#15803D] shrink-0" />
+                <h4 className="text-xs sm:text-sm font-extrabold text-[#47524A] break-words">
+                  قوالب المهام الجاهزة (مع أهداف رقمية)
+                </h4>
+              </div>
+
+              {/* 2-Option Segmented Toggle: Employee Tasks vs Supervisor Tasks */}
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#FFFFFF] border border-[#47524A]/20 w-full">
+                {PRESET_AUDIENCE_OPTIONS.map((opt) => {
+                  const isActive = presetAudience === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => handleSelectPresetAudience(opt.key)}
+                      className={`w-full py-2 px-3 rounded-lg text-xs sm:text-sm font-extrabold text-center transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#47524A] text-[#FFFFFF]'
+                          : 'bg-transparent text-[#47524A] hover:bg-[#F4F6F4]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 3 Frequency Chips right below the segmented toggle */}
+              <div className="grid grid-cols-3 gap-2 w-full">
+                {SUPERVISOR_PRESET_FILTERS.map((filterOpt) => {
+                  const isActive = supervisorPresetFreq === filterOpt.key;
+                  return (
+                    <button
+                      key={filterOpt.key}
+                      type="button"
+                      onClick={() => setSupervisorPresetFreq(filterOpt.key)}
+                      className={`w-full py-1.5 px-2.5 rounded-lg border text-xs font-extrabold text-center transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#15803D] text-[#FFFFFF] border-[#15803D]'
+                          : 'bg-[#FFFFFF] text-[#47524A] border-[#47524A]/20 hover:border-[#15803D] hover:text-[#15803D]'
+                      }`}
+                    >
+                      {filterOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Uniform Equal-Height Preset Cards Grid */}
+              <div
+                className={`grid grid-cols-1 ${
+                  filteredSupervisorPresets.length === 3
+                    ? 'md:grid-cols-3'
+                    : 'md:grid-cols-2'
+                } gap-2.5 items-stretch w-full min-w-0`}
+              >
+                {filteredSupervisorPresets.map((preset) => {
+                  const isSelected = selectedSupervisorPresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => handleApplySupervisorPreset(preset)}
+                      className={`w-full h-full min-w-0 text-right rounded-xl border p-3 transition cursor-pointer flex flex-col justify-between gap-1.5 whitespace-normal break-words ${
+                        isSelected
+                          ? 'bg-[#15803D] text-[#FFFFFF] border-[#15803D]'
+                          : 'bg-[#FFFFFF] text-[#47524A] border-[#47524A]/20 hover:border-[#15803D]'
+                      }`}
+                    >
+                      <span className="block w-full text-xs sm:text-[13px] font-extrabold leading-snug break-words">
+                        {preset.title}
+                      </span>
+                      <span
+                        className={`block w-full text-[11px] font-bold leading-snug break-words ${
+                          isSelected ? 'text-[#FFFFFF]/90' : 'text-[#15803D]'
+                        }`}
+                      >
+                        الهدف: {preset.target}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* Section 1: 1 - دورية وبنود الفحص */}
-          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-[#F8FAF8] space-y-4">
+          <section className="p-4 rounded-2xl border border-[#DCE3DC] bg-[#F8FAF8] space-y-4 overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E4EAE4] pb-2.5">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-lg bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-xs font-extrabold inline-flex items-center justify-center shrink-0">
@@ -2705,8 +3059,8 @@ export function TasksView({
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-              <div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5 flex items-center gap-1">
                   <ClipboardCheck className="w-3.5 h-3.5 text-[#2D6A42]" />
                   <span>نوع المهمة / الطلب</span>
@@ -2718,7 +3072,7 @@ export function TasksView({
                       e.target.value as TaskRequestTypeKey
                     )
                   }
-                  className="w-full px-3 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  className="w-full min-w-0 px-3 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
                 >
                   <option value="">اختر نوع الطلب...</option>
                   {TASK_REQUEST_TEMPLATES.map((tpl) => (
@@ -2729,7 +3083,7 @@ export function TasksView({
                 </select>
               </div>
 
-              <div className="lg:col-span-2">
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   عنوان المهمة / التوجيه *
                 </label>
@@ -2737,19 +3091,19 @@ export function TasksView({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
+                  className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#3B443B]"
                   placeholder="مثال: فحص يومي — لوحات إنذار الحريق ومخارج الطوارئ"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   الأولوية
                 </label>
                 <select
                   value={priority}
                   onChange={(e) => setPriority(e.target.value as SeverityLevel)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold"
+                  className="w-full min-w-0 px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-bold"
                 >
                   <option value="low">منخفض</option>
                   <option value="medium">متوسط</option>
@@ -2757,16 +3111,18 @@ export function TasksView({
                 </select>
               </div>
 
-              <div>
+              <div className="min-w-0 max-w-full overflow-hidden">
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   تاريخ التنفيذ
                 </label>
-                <input
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D8DFD8] bg-white text-sm font-mono-tabular"
-                />
+                <div className="w-full max-w-full min-w-0 overflow-hidden rounded-xl border border-[#D8DFD8] bg-white">
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="block w-full min-w-0 max-w-full box-border overflow-hidden px-3 py-2.5 bg-transparent text-sm font-mono-tabular appearance-none focus:outline-none focus:ring-2 focus:ring-[#4ADE80]"
+                  />
+                </div>
               </div>
             </div>
 
@@ -2785,8 +3141,9 @@ export function TasksView({
               </div>
             )}
 
-            {/* Inspection Frequency Selector & Auto Checklist (shown when نوع المهمة = فحص or not yet picked) */}
-            {(taskRequestType === 'inspection' || taskRequestType === '') && (
+            {/* Inspection Frequency Selector & Auto Checklist (hidden when Manager selects supervisor presets) */}
+            {!(isManager && presetAudience === 'supervisor') &&
+              (taskRequestType === 'inspection' || taskRequestType === '') && (
               <div className="space-y-3 pt-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
@@ -2838,36 +3195,38 @@ export function TasksView({
 
                 {taskRequestType === 'inspection' &&
                   (inspectionFrequency ? (
-                    <div className="p-3 rounded-xl bg-white border border-[#DCE3DC] space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
-                          <ClipboardCheck className="w-3.5 h-3.5 text-[#16A34A]" />
-                          <span>
-                            بنود الفحص المطلوبة ({getInspectionFrequencyLabel(inspectionFrequency)}):
-                          </span>
-                        </span>
-                        <span className="text-[11px] font-bold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2 py-0.5 rounded-md">
-                          أُدرجت تلقائياً في التعليمات
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {(
-                          TASK_INSPECTION_FREQUENCIES.find(
-                            (f) => f.key === inspectionFrequency
-                          )?.items || []
-                        ).map((item, idx) => (
-                          <div
-                            key={item}
-                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAF8] border border-[#E6ECE7] text-xs font-bold text-[#1E251E]"
-                          >
-                            <span className="w-5 h-5 rounded-md bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
-                              {idx + 1}
+                    !selectedSupervisorPresetId && (
+                      <div className="p-3 rounded-xl bg-white border border-[#DCE3DC] space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-[#3B443B] flex items-center gap-1.5">
+                            <ClipboardCheck className="w-3.5 h-3.5 text-[#16A34A]" />
+                            <span>
+                              بنود الفحص المطلوبة ({getInspectionFrequencyLabel(inspectionFrequency)}):
                             </span>
-                            <span className="leading-snug">{item}</span>
-                          </div>
-                        ))}
+                          </span>
+                          <span className="text-[11px] font-bold text-[#166534] bg-[#EEFBF2] border border-[#BBF7D0] px-2 py-0.5 rounded-md">
+                            أُدرجت تلقائياً في التعليمات
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {(
+                            TASK_INSPECTION_FREQUENCIES.find(
+                              (f) => f.key === inspectionFrequency
+                            )?.items || []
+                          ).map((item, idx) => (
+                            <div
+                              key={item}
+                              className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-[#F8FAF8] border border-[#E6ECE7] text-xs font-bold text-[#1E251E]"
+                            >
+                              <span className="w-5 h-5 rounded-md bg-[#3B443B] text-[#4ADE80] font-mono-tabular text-[10px] font-extrabold inline-flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <span className="leading-snug">{item}</span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    </div>
+                    )
                   ) : (
                     <p className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
                       يرجى اختيار دورية الفحص (فحص يومي / فحص أسبوعي / فحص شهري) لإظهار بنود الفحص المعتمدة.
@@ -3220,7 +3579,14 @@ export function TasksView({
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-48 overflow-y-auto">
-              {displayedAssignees.map((u) => {
+              {displayedAssignees.length === 0 ? (
+                <p className="col-span-full text-xs font-bold text-[#47524A] bg-[#FFFFFF] border border-[#47524A]/15 rounded-xl p-3 text-center">
+                  {assigneeFilterMode === 'supervisor'
+                    ? 'لا توجد حسابات مشرفي سلامة مطابقة حالياً.'
+                    : 'لا توجد حسابات موظفي سلامة مطابقة حالياً.'}
+                </p>
+              ) : (
+                displayedAssignees.map((u) => {
                 const checked = selectedAssigneeIds.includes(u.id);
                 const isPresentOnShift = presentShiftUserIds.includes(u.id);
                 return (
@@ -3261,7 +3627,8 @@ export function TasksView({
                     </div>
                   </label>
                 );
-              })}
+              })
+              )}
             </div>
 
             {/* Static Pre-Formatted Checklist Instructions (Editable) & Submit */}
@@ -3346,14 +3713,24 @@ export function TasksView({
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
-                {tasks.length}
+                {monthScopedTasks.length}
               </span>
             </button>
           </div>
 
-          <p className="text-xs text-slate-500 font-semibold">
-            {lang === 'ar' ? `المعروض حالياً: ${filtered.length} مهمة` : `Showing: ${filtered.length} tasks`}
-          </p>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <MonthScopeToggle
+              value={monthScope}
+              onChange={setMonthScope}
+              currentMonthCount={currentMonthTasksCount}
+              allCount={tasks.length}
+            />
+            <p className="text-xs text-slate-500 font-semibold">
+              {lang === 'ar'
+                ? `المعروض حالياً: ${filtered.length} مهمة`
+                : `Showing: ${filtered.length} tasks`}
+            </p>
+          </div>
         </div>
 
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -3484,8 +3861,11 @@ export function TasksView({
                 (!isAssignedToUser || isQaSupervisorView) &&
                 (isManager || isSupervisor) &&
                 !confirmationProgress.allConfirmed;
+              const isSupervisorSelfAssigned =
+                !isManager && isSupervisor && isAssignedToUser;
               const canReviewerApproveAnytime =
                 !isTaskLocked &&
+                !isSupervisorSelfAssigned &&
                 (isAwaitingManagerStage
                   ? isExclusiveManager
                   : isExclusiveManager || isSupervisor);
@@ -3533,7 +3913,7 @@ export function TasksView({
                           <span>توزيع تلقائي</span>
                         </span>
                       )}
-                      {isTaskLocked && (
+                      {isTaskLocked && Boolean(tk.managerApprovedAt) && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEE2E2] text-[#991B1B] border border-[#FECACA] text-[11px] font-extrabold">
                           <Lock className="w-3 h-3 shrink-0" />
                           <span>
@@ -3606,7 +3986,13 @@ export function TasksView({
                       <span aria-hidden="true">·</span>
                       <SeverityIndicator level={tk.priority} lang={lang} />
                       <span aria-hidden="true">·</span>
-                      <StatusIndicator status={tk.status} lang={lang} />
+                      <StatusIndicator
+                        status={tk.status}
+                        lang={lang}
+                        isSupervisorDirect={
+                          tk.status === 'approved' && !tk.managerApprovedAt
+                        }
+                      />
                     </div>
                     <span className="font-mono-tabular">
                       {lang === 'ar' ? 'الاستحقاق: ' : 'Due: '}
@@ -5051,7 +5437,14 @@ export function TasksView({
 
               <div className="flex flex-wrap items-center gap-2">
                 <SeverityIndicator level={viewingTask.priority} lang={lang} />
-                <StatusIndicator status={viewingTask.status} lang={lang} />
+                <StatusIndicator
+                  status={viewingTask.status}
+                  lang={lang}
+                  isSupervisorDirect={
+                    viewingTask.status === 'approved' &&
+                    !viewingTask.managerApprovedAt
+                  }
+                />
                 {viewingTask.linkedAssessmentId && (
                   <button
                     type="button"

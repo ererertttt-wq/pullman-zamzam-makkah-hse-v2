@@ -33,6 +33,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   OfficialPullmanReportCard,
   buildShiftHandoverOfficialCard,
@@ -59,6 +60,11 @@ import {
   toActiveWorkHandoverSnapshot,
 } from '../utils/activeWorksConfig';
 import { loadAllRoomMapChecksFromFirestore } from '../services/firestoreSync';
+import {
+  getCurrentRiyadhMonthKey,
+  matchesShiftHandoverMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
 import {
   buildShiftTeamKey,
   canAccessHandoverRecord,
@@ -272,8 +278,11 @@ export function ShiftHandoverView({
     );
   }, [users, currentUser]);
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
   // Shift/Team-linked visibility for staff (sender, receiver, and outgoing/receiving shift roster); System Admins manage all records
-  const myVisibleHandovers = useMemo(() => {
+  const allAccessibleHandovers = useMemo(() => {
     return handovers
       .filter(
         (h) =>
@@ -283,6 +292,22 @@ export function ShiftHandoverView({
       )
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   }, [handovers, currentUser, canManageRecords, shiftAttendances]);
+
+  const currentMonthHandoversCount = useMemo(
+    () =>
+      allAccessibleHandovers.filter((h) =>
+        matchesShiftHandoverMonthScope(h, 'current_month', currentRiyadhMonth)
+      ).length,
+    [allAccessibleHandovers, currentRiyadhMonth]
+  );
+
+  const myVisibleHandovers = useMemo(
+    () =>
+      allAccessibleHandovers.filter((h) =>
+        matchesShiftHandoverMonthScope(h, monthScope, currentRiyadhMonth)
+      ),
+    [allAccessibleHandovers, monthScope, currentRiyadhMonth]
+  );
 
   const pendingIncoming = useMemo(
     () =>
@@ -835,13 +860,13 @@ export function ShiftHandoverView({
                       className="w-full bg-white border border-gray-200 rounded-xl h-12 ps-4 pe-10 text-sm font-bold text-[#3B443B] focus:outline-none focus:ring-2 focus:ring-[#4ADE80] focus:border-[#4ADE80] hover:border-[#3B443B]/35 transition appearance-none cursor-pointer"
                     >
                       <option value="morning">
-                        الوردية الصباحية (08:00 - 17:00)
+                        الوردية الصباحية (07:00 - 15:00)
                       </option>
                       <option value="evening">
-                        الوردية المسائية (15:00 - 00:00)
+                        الوردية المسائية (15:00 - 23:00)
                       </option>
                       <option value="night">
-                        الوردية الليلية (23:00 - 08:00)
+                        الوردية الليلية (23:00 - 07:00)
                       </option>
                     </select>
                     <ChevronDown className="w-4 h-4 text-[#3B443B]/70 pointer-events-none absolute top-1/2 -translate-y-1/2 end-3.5" />
@@ -1449,7 +1474,21 @@ export function ShiftHandoverView({
         </form>
       )}
 
-      {/* Handovers List (Strictly Two-Party Filtered) */}
+      {/* Handovers List (Strictly Two-Party Filtered + Monthly Scope Toggle) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <h3 className="text-sm sm:text-base font-extrabold text-[#47524A]">
+          {isAr
+            ? `سجل تسليم العهدة والورديات (${displayedHandovers.length})`
+            : `Shift Handover Records (${displayedHandovers.length})`}
+        </h3>
+        <MonthScopeToggle
+          value={monthScope}
+          onChange={setMonthScope}
+          currentMonthCount={currentMonthHandoversCount}
+          allCount={allAccessibleHandovers.length}
+        />
+      </div>
+
       {displayedHandovers.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#D5DDD6] p-10 text-center space-y-2.5">
           <div className="w-12 h-12 rounded-2xl bg-[#EEFBF2] border border-[#4ADE80]/60 text-[#2D6A42] flex items-center justify-center mx-auto">

@@ -24,6 +24,7 @@ import {
   formatMakkahDateAndTimeWithShift,
   formatMakkahDateTimeWithShift,
   formatMakkahTimestamp,
+  resolveUnifiedDisplayShiftHours,
 } from '../utils/makkahTime';
 import { sanitizeImageDataUrl } from '../utils/security';
 import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
@@ -48,6 +49,32 @@ import {
   translateSystemKey,
 } from '../utils/whatsappTemplates';
 import { PullmanBrandMark } from './PullmanBrand';
+
+const CARD_BIDI_CONTROL_RE = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const CARD_LTR_TOKEN_RE =
+  /(\(\s*\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\s*\)|\d{4}-\d{2}-\d{2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?|\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}|\d{1,2}:\d{2})/g;
+
+function renderBidiSafeText(raw?: string) {
+  const clean = (raw || '').replace(CARD_BIDI_CONTROL_RE, '');
+  if (!clean) return '—';
+  const parts = clean.split(CARD_LTR_TOKEN_RE);
+  if (parts.length === 1) return clean;
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (idx % 2 === 1) {
+      return (
+        <span
+          key={idx}
+          dir="ltr"
+          className="inline-block [unicode-bidi:isolate] font-mono-tabular"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <span key={idx}>{part}</span>;
+  });
+}
 
 export type OfficialCardTone = 'ok' | 'warn' | 'danger' | 'info' | 'neutral';
 
@@ -369,14 +396,22 @@ export function buildFieldReportOfficialCard(
   const sevEn = getSeverityLabel('en', report.severity);
   const statusAr = getStatusLabel('ar', report.status);
   const statusEn = getStatusLabel('en', report.status);
-  const actionAr = report.actionStatus
-    ? getActionStatusLabel(report.actionStatus, 'ar')
-    : statusAr;
-  const executorAr = resolved.responsibleDeptAr;
-  const receiverAr = resolved.receivedViaAr;
   const isSharedPodiumFireAlarmCard =
     (report.notes || '').includes('نطاق موقع الإنذار:') ||
     (report.notes || '').includes('مناطق مشتركة أو خارج نطاق الفندق');
+  const actionAr = isSharedPodiumFireAlarmCard
+    ? report.actionStatus === 'resolved'
+      ? 'مغلق'
+      : report.actionStatus === 'in_progress'
+        ? 'قيد المتابعة'
+        : report.actionStatus
+          ? getActionStatusLabel(report.actionStatus, 'ar')
+          : statusAr
+    : report.actionStatus
+      ? getActionStatusLabel(report.actionStatus, 'ar')
+      : statusAr;
+  const executorAr = resolved.responsibleDeptAr;
+  const receiverAr = resolved.receivedViaAr;
   const trackAr = isSharedPodiumFireAlarmCard
     ? resolved.reportTrackDisplayAr.replace(/\s*\(FACP\)\s*/gi, '').trim()
     : resolved.reportTrackDisplayAr;
@@ -425,10 +460,20 @@ export function buildFieldReportOfficialCard(
     const sourceBadgeAr = sharedScopeAr.includes('داخل نطاق الفندق')
       ? 'داخل الفندق'
       : 'خارج الفندق';
+    const rawFloor = (report.floor || '').trim();
+    const isExternalFloor = rawFloor.startsWith('خارج');
+    const floorDisplayAr =
+      !rawFloor || isExternalFloor
+        ? ''
+        : /^(الدور|الطابق|الأدوار|الطوابق)/.test(rawFloor)
+          ? rawFloor
+          : `الدور ${rawFloor}`;
     summaryRows.push({
       labelAr: 'نطاق ومصدر الإنذار',
       labelEn: 'Alarm Scope & Source',
-      value: `الدور ${report.floor} — ${sourceBadgeAr} (${sharedScopeAr})`,
+      value: [floorDisplayAr, `${sourceBadgeAr} (${sharedScopeAr})`]
+        .filter(Boolean)
+        .join(' — '),
     });
   }
 
@@ -509,7 +554,16 @@ export function buildFieldReportOfficialCard(
       {
         labelAr: 'الطابق والموقع',
         labelEn: 'Floor & Zone',
-        value: `الطابق ${report.floor}${report.locationZone ? ` — ${localizeZoneLabel('ar', report.locationZone)}` : ''}`,
+        value: (() => {
+          const rf = (report.floor || '').trim();
+          const base =
+            !rf
+              ? '—'
+              : /^(الطابق|الدور|الطوابق|الأدوار|خارج)/.test(rf)
+                ? rf
+                : `الطابق ${rf}`;
+          return `${base}${report.locationZone ? ` — ${localizeZoneLabel('ar', report.locationZone)}` : ''}`;
+        })(),
       },
       {
         labelAr: 'المنطقة / المرفق',
@@ -949,7 +1003,10 @@ export function OfficialPullmanReportCard({
 
         {/* Left side: Reference Number */}
         <span className="text-xs sm:text-sm font-extrabold text-[#1F3A31] font-mono-tabular">
-          الرقم المرجعي: {data.refId}
+          الرقم المرجعي:{' '}
+          <span dir="ltr" className="inline-block">
+            {data.refId}
+          </span>
         </span>
       </div>
 
@@ -983,7 +1040,7 @@ export function OfficialPullmanReportCard({
                   {cell.labelAr}
                 </p>
                 <p className="text-xs sm:text-[13px] font-extrabold text-[#18241F] mt-1 leading-snug break-words">
-                  {cell.value || '—'}
+                  {renderBidiSafeText(cell.value)}
                 </p>
                 <p
                   dir="ltr"
@@ -1064,6 +1121,7 @@ export function OfficialPullmanReportCard({
             {data.summaryRows.map((row, idx) => {
               const hasMultiLineKeyValue =
                 row.value.includes('\n') &&
+                !row.value.trim().startsWith('•') &&
                 row.value
                   .split('\n')
                   .map((l) => l.trim())
@@ -1095,7 +1153,7 @@ export function OfficialPullmanReportCard({
                     />
                   ) : (
                     <p className="text-xs sm:text-[13px] font-semibold text-[#18241F] leading-relaxed whitespace-pre-line">
-                      {row.value}
+                      {renderBidiSafeText(row.value)}
                     </p>
                   )}
                 </div>
@@ -1227,11 +1285,8 @@ export function OfficialPullmanReportCard({
                 </div>
 
                 <div className="w-full pt-1.5 border-t border-[#E6ECE7]">
-                  <p
-                    dir="ltr"
-                    className="text-[11px] font-semibold text-[#4F5B50] font-mono-tabular"
-                  >
-                    {sig.timestamp || '—'}
+                  <p className="text-[11px] font-semibold text-[#4F5B50] font-mono-tabular">
+                    {renderBidiSafeText(sig.timestamp || '—')}
                   </p>
                 </div>
               </div>
@@ -1244,7 +1299,7 @@ export function OfficialPullmanReportCard({
       <footer className="bg-[#1F3A31] text-white border-t-[3px] border-[#5E8474] px-4 py-3 text-center space-y-1 [print-color-adjust:exact] [-webkit-print-color-adjust:exact]">
         <p className="text-[11px] sm:text-xs font-bold tracking-wide text-white">
           فندق زمزم بولمان مكة — إدارة السلامة والصحة المهنية | توقيت مكة المكرمة (Asia/Riyadh):{' '}
-          <span className="font-mono-tabular">
+          <span dir="ltr" className="inline-block font-mono-tabular">
             {formatMakkahTimestamp(new Date().toISOString(), true)}
           </span>
         </p>
@@ -1260,7 +1315,8 @@ export function OfficialPullmanReportCard({
 }
 
 export function buildShiftAttendanceOfficialCard(
-  rec: ShiftAttendanceRecord
+  rec: ShiftAttendanceRecord,
+  activeWorksCount = 0
 ): OfficialPullmanCardData {
   const shiftAr = translateSystemKey(rec.shift, 'ar');
   const shiftEn = translateSystemKey(rec.shift, 'en');
@@ -1276,12 +1332,31 @@ export function buildShiftAttendanceOfficialCard(
     const stAr = getCanonicalStatusLabel(ent.status, 'ar', ent.verificationMethod);
     const stEn = getCanonicalStatusLabel(ent.status, 'en', ent.verificationMethod);
     const onDutyFlag = isOnDutyAttendanceEntry(ent);
-    const fromT = ent.shiftFrom || defaultHours.from;
-    const toT = ent.shiftTo || defaultHours.to;
-    const checkInClock = ent.checkInTimeLabel ? ` · دخول ${ent.checkInTimeLabel}` : '';
-    const hoursText = onDutyFlag ? ` — الدوام: ${fromT} - ${toT}${checkInClock}` : '';
+    const { from: fromT, to: toT } = resolveUnifiedDisplayShiftHours(
+      rec.shift,
+      ent.shiftFrom || defaultHours.from,
+      ent.shiftTo || defaultHours.to
+    );
+    const checkInClock = ent.checkInTimeLabel
+      ? ` · دخول \u2066${ent.checkInTimeLabel}\u2069`
+      : '';
+    const hoursText = onDutyFlag
+      ? ` — الدوام: \u2066${fromT} - ${toT}\u2069${checkInClock}`
+      : '';
     const reasonText = getEntryReasonText(ent, 'ar');
-    const reasonPart = reasonText ? ` — السبب: ${cleanMessageBody(reasonText)}` : '';
+    const normalizedStatus = stAr.replace(/\s+/g, ' ').trim();
+    const cleanedReason = cleanMessageBody(reasonText).replace(/\s+/g, ' ').trim();
+    const isDuplicateLeaveReason =
+      !cleanedReason ||
+      cleanedReason === normalizedStatus ||
+      (normalizedStatus === 'إجازة / راحة' &&
+        (cleanedReason === 'إجازة / راحة' ||
+          cleanedReason === 'إجازة/راحة' ||
+          cleanedReason === 'راحة' ||
+          cleanedReason === 'إجازة رسمية' ||
+          cleanedReason === 'إجازة')) ||
+      (normalizedStatus === 'إجازة مرضية' && cleanedReason === 'إجازة مرضية');
+    const reasonPart = isDuplicateLeaveReason ? '' : ` — السبب: ${cleanedReason}`;
     return {
       labelAr: `${idx + 1}. ${ent.userName}${ent.loginId ? ` (#${ent.loginId})` : ''}`,
       labelEn: stEn,
@@ -1289,7 +1364,11 @@ export function buildShiftAttendanceOfficialCard(
     };
   });
 
-  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(rec);
+  const resolvedSummaryNotes = resolveDynamicShiftSummaryNotes(
+    rec,
+    undefined,
+    activeWorksCount
+  );
   if (resolvedSummaryNotes.trim()) {
     summaryRows.push({
       labelAr: 'الملخص التشغيلي للوردية',
@@ -1389,7 +1468,7 @@ export function buildShiftAttendanceOfficialCard(
         signerName: rec.managerApprovedBy || 'محمد العصيمي',
         timestamp: rec.managerApprovedAt
           ? formatMakkahTimestamp(rec.managerApprovedAt, true)
-          : `مكة المكرمة · ${rec.date}`,
+          : `مكة المكرمة · \u2066${rec.date}\u2069`,
       },
     ],
   };

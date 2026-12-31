@@ -992,33 +992,35 @@ export function RiskAssessmentView({
       };
 
       const res = await saveRiskAssessmentToFirestore(record);
+      if (!res.ok) {
+        if (res.permissionDenied) {
+          setPermissionDenied(true);
+        }
+        const reasonDetail = res.permissionDenied
+          ? 'صلاحيات قاعدة البيانات مرفوضة (permission-denied)'
+          : res.error || '';
+        const errMessage = reasonDetail
+          ? `تعذر الحفظ في السحابة، يرجى التحقق من الاتصال والمحاولة مرة أخرى (${reasonDetail}).`
+          : 'تعذر الحفظ في السحابة، يرجى التحقق من الاتصال والمحاولة مرة أخرى.';
+        setFormError(errMessage);
+        onToast?.(errMessage, 'warning');
+        return;
+      }
+
       setRecords((prev) => {
         const filtered = prev.filter((item) => item.id !== record.id);
         return [record, ...filtered];
       });
-      if (res.permissionDenied) {
-        setPermissionDenied(true);
-        onToast?.(
-          `تم حفظ التقييم ${record.id} محلياً. لتفعيل المزامنة السحابية يلزم إضافة قاعدة risk_assessments في firestore.rules.`,
-          'warning'
-        );
-      } else if (res.ok) {
-        setPermissionDenied(false);
-        if (record.linkedTaskId && onAssessmentSaved) {
-          await onAssessmentSaved(record);
-        }
-        onToast?.(
-          record.linkedTaskId
-            ? `تم حفظ تقييم المخاطر (${record.id}) وربطه بالمهمة (${record.linkedTaskId}) ورفعه للمراجعة بنجاح.`
-            : `تم حفظ تقييم المخاطر (${record.id}) بنجاح.`,
-          'success'
-        );
-      } else {
-        onToast?.(
-          `تم حفظ التقييم (${record.id}) محلياً وسيُزامن عند استقرار الاتصال.`,
-          'info'
-        );
+      setPermissionDenied(false);
+      if (record.linkedTaskId && onAssessmentSaved) {
+        await onAssessmentSaved(record);
       }
+      onToast?.(
+        record.linkedTaskId
+          ? `تم حفظ تقييم المخاطر (${record.id}) وربطه بالمهمة (${record.linkedTaskId}) ورفعه للمراجعة بنجاح.`
+          : `تم حفظ تقييم المخاطر (${record.id}) بنجاح.`,
+        'success'
+      );
 
       setLinkedTaskId('');
       setMode('list');
@@ -1068,16 +1070,26 @@ export function RiskAssessmentView({
       }
 
       const res = await saveRiskAssessmentToFirestore(updated);
+      if (!res.ok) {
+        if (res.permissionDenied) {
+          setPermissionDenied(true);
+        }
+        const reasonDetail = res.permissionDenied
+          ? 'صلاحيات قاعدة البيانات مرفوضة (permission-denied)'
+          : res.error || '';
+        const errMessage = reasonDetail
+          ? `تعذر حفظ الاعتماد في السحابة، يرجى التحقق من الاتصال والمحاولة مرة أخرى (${reasonDetail}).`
+          : 'تعذر حفظ الاعتماد في السحابة، يرجى التحقق من الاتصال والمحاولة مرة أخرى.';
+        onToast?.(errMessage, 'warning');
+        return;
+      }
+
       setRecords((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item))
       );
       setSelectedRecord(updated);
       setApprovalNote('');
-      if (res.permissionDenied) {
-        setPermissionDenied(true);
-      } else if (res.ok) {
-        setPermissionDenied(false);
-      }
+      setPermissionDenied(false);
       onToast?.(
         action === 'manager_stamp'
           ? `تم اعتماد وختم تقييم المخاطر (${updated.id}) من مدير السلامة.`
@@ -1227,7 +1239,7 @@ export function RiskAssessmentView({
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-sm border border-[#4ADE80]/40 transition cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>+ تقييم مخاطر جديد</span>
+                  <span>تقييم مخاطر جديد</span>
                 </button>
                 {canDispatchAsTask && (
                   <button
@@ -1419,7 +1431,7 @@ export function RiskAssessmentView({
                   className="min-h-[42px] px-4 py-2 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 transition cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>+ تقييم مخاطر جديد</span>
+                  <span>تقييم مخاطر جديد</span>
                 </button>
               </div>
             </div>

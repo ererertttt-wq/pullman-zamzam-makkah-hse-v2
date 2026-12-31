@@ -50,6 +50,7 @@ export const TRANSLATIONS = {
     statusPendingManager: 'بانتظار اعتماد مدير السلامة',
     statusReturned: 'معاد للتعديل',
     statusApproved: 'معتمد نهائياً من مدير السلامة',
+    statusApprovedBySupervisorDirect: 'معتمد من المشرف',
     statusApprovedSupervisor: 'معتمد من المشرف — بانتظار اعتماد المدير',
     statusCancelled: 'سجل ملغى',
     severityLow: 'منخفضة',
@@ -59,9 +60,9 @@ export const TRANSLATIONS = {
     categoryReport: 'تقرير سلامة',
     categoryIncident: 'بلاغ / ملاحظة سلامة',
     categoryInspection: 'جولة تفتيش طابق',
-    shiftMorning: 'الوردية الصباحية (\u200E07:00 - 15:00\u200E)',
-    shiftEvening: 'الوردية المسائية (\u200E15:00 - 23:00\u200E)',
-    shiftNight: 'الوردية الليلية (\u200E23:00 - 07:00\u200E)',
+    shiftMorning: 'الوردية الصباحية (\u2066\u200E07:00\u200E - \u200E15:00\u200E\u2069)',
+    shiftEvening: 'الوردية المسائية (\u2066\u200E15:00\u200E - \u200E23:00\u200E\u2069)',
+    shiftNight: 'الوردية الليلية (\u2066\u200E23:00\u200E - \u200E07:00\u200E\u2069)',
   },
   en: {
     hotelName: 'Pullman Zamzam Makkah',
@@ -111,6 +112,7 @@ export const TRANSLATIONS = {
     statusPendingManager: 'Pending Safety Manager Approval',
     statusReturned: 'Returned for Edits',
     statusApproved: 'Approved by Safety Manager',
+    statusApprovedBySupervisorDirect: 'Approved by Supervisor',
     statusApprovedSupervisor: 'Confirmed by Supervisor (Manager Notified)',
     statusCancelled: 'Voided Record',
     severityLow: 'Low',
@@ -161,9 +163,17 @@ export function getUserRoleLabel(
   return getRoleLabel(lang, user.role);
 }
 
-export function getStatusLabel(lang: Language, status: WorkflowStatus): string {
+export function getStatusLabel(
+  lang: Language,
+  status: WorkflowStatus,
+  options?: { isSupervisorDirect?: boolean }
+): string {
   if (status === 'cancelled') return t(lang, 'statusCancelled');
-  if (status === 'approved') return t(lang, 'statusApproved');
+  if (status === 'approved') {
+    return options?.isSupervisorDirect
+      ? t(lang, 'statusApprovedBySupervisorDirect')
+      : t(lang, 'statusApproved');
+  }
   if (status === 'approved_by_supervisor') return t(lang, 'statusApprovedSupervisor');
   if (status === 'pending_manager') return t(lang, 'statusPendingManager');
   if (status === 'returned') return t(lang, 'statusReturned');

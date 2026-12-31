@@ -1067,7 +1067,13 @@ export function FloorsDirectoryView({
                           {tk.title}
                         </p>
                         <div className="flex items-center justify-between text-xs">
-                          <StatusIndicator status={tk.status} lang={lang} />
+                          <StatusIndicator
+                            status={tk.status}
+                            lang={lang}
+                            isSupervisorDirect={
+                              tk.status === 'approved' && !tk.managerApprovedAt
+                            }
+                          />
                           <span className="text-[11px] text-slate-500 font-semibold">
                             {tk.assignedToName.split('|')[0].trim()}
                           </span>

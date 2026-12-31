@@ -203,17 +203,36 @@ export function NotificationsModal({
     (rec) => rec.date === operationalShiftDate
   );
   const activeShiftRecord =
-    todayShiftRecords.find((rec) => rec.shift === activeMakkahShift) ||
-    todayShiftRecords[0] ||
-    null;
+    todayShiftRecords.find((rec) => rec.shift === activeMakkahShift) || null;
 
-  const liveShiftRows = todayShiftRecords
-    .flatMap((rec) =>
-      (rec.entries || [])
+  const isHiddenAttendanceToken = (entry: {
+    userId?: string;
+    loginId?: string;
+  }): boolean => {
+    const idToken = String(entry.userId || '').trim().toLowerCase();
+    const loginToken = String(entry.loginId || '').trim().toLowerCase();
+    return (
+      idToken === '0000' ||
+      idToken === 'core-sup-0000' ||
+      idToken === 'support' ||
+      loginToken === '0000' ||
+      idToken === '9999' ||
+      idToken === 'core-qa-9999' ||
+      idToken === 'qa.tester' ||
+      loginToken === '9999'
+    );
+  };
+
+  const activeShiftEntries = (activeShiftRecord?.entries || []).filter(
+    (entry) => !isHiddenAttendanceToken(entry)
+  );
+
+  const liveShiftRows = activeShiftRecord
+    ? activeShiftEntries
         .filter((e) => e.status !== 'unmarked')
         .map((entry) => ({
-          key: `${rec.id}-${entry.userId || entry.loginId || entry.userName}`,
-          shift: rec.shift,
+          key: `${activeShiftRecord.id}-${entry.userId || entry.loginId || entry.userName}`,
+          shift: activeShiftRecord.shift,
           entry,
           canonicalStatus: resolveCanonicalAttendanceStatus(entry),
           timeLabel:
@@ -221,12 +240,10 @@ export function NotificationsModal({
             (entry.checkInAt ? formatMakkahTimestamp(entry.checkInAt, false) : '—'),
           sortMs: entry.checkInAt ? Date.parse(entry.checkInAt) || 0 : 0,
         }))
-    )
-    .sort((a, b) => b.sortMs - a.sortMs);
+        .sort((a, b) => b.sortMs - a.sortMs)
+    : [];
 
-  const liveShiftSummary = computeAttendanceSummary(
-    todayShiftRecords.flatMap((rec) => rec.entries || [])
-  );
+  const liveShiftSummary = computeAttendanceSummary(activeShiftEntries);
 
   const hasAnyNotificationsToClear =
     visibleNotifications.length > 0 || totalNotificationsCount > 0;

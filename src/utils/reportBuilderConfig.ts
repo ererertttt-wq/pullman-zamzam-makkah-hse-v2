@@ -431,23 +431,34 @@ export const DEFAULT_FIRE_FAULT_CHIPS: string[] = [
   'مفقود أو محجوب',
 ];
 
+export function isFireAlarmPanelComponent(
+  comp?: CustomFireComponentOption | null
+): boolean {
+  if (!comp) return false;
+  if (comp.key === 'fire_alarm_panel') return true;
+  const label = (comp.labelAr || '').trim();
+  return (
+    label.includes('لوحة إنذار الحريق') ||
+    label.includes('لوحة التحكم بالحريق') ||
+    label.toUpperCase().includes('FACP')
+  );
+}
+
 export function getFireComponentFaultStorageKey(
   comp?: CustomFireComponentOption | null
 ): string {
   if (!comp) return 'smoke_detector';
+  if (isFireAlarmPanelComponent(comp)) return 'fire_alarm_panel';
   return comp.key && comp.key !== 'other_component'
     ? comp.key
     : comp.labelAr.trim() || 'other_component';
 }
 
 function ensureFireAlarmPanelSharedOption(
-  storageKey: string,
+  isPanel: boolean,
   list: string[]
 ): string[] {
-  if (
-    storageKey === 'fire_alarm_panel' &&
-    !list.includes(SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL)
-  ) {
+  if (isPanel && !list.includes(SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL)) {
     return [...list, SHARED_PODIUM_FIRE_ALARM_FAULT_LABEL];
   }
   return list;
@@ -459,21 +470,23 @@ export function resolveFireFaultsForComponent(
 ): string[] {
   const map = config.fireFaultsByComponent || {};
   if (comp) {
+    const isPanel = isFireAlarmPanelComponent(comp);
     const storageKey = getFireComponentFaultStorageKey(comp);
     if (Array.isArray(map[storageKey]) && map[storageKey].length > 0) {
-      return ensureFireAlarmPanelSharedOption(storageKey, map[storageKey]);
+      return ensureFireAlarmPanelSharedOption(isPanel, map[storageKey]);
     }
     if (Array.isArray(map[comp.labelAr]) && map[comp.labelAr].length > 0) {
-      return ensureFireAlarmPanelSharedOption(storageKey, map[comp.labelAr]);
+      return ensureFireAlarmPanelSharedOption(isPanel, map[comp.labelAr]);
     }
+    const defaultKey = isPanel ? 'fire_alarm_panel' : comp.key;
     if (
-      comp.key &&
-      Array.isArray(DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key]) &&
-      DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key].length > 0
+      defaultKey &&
+      Array.isArray(DEFAULT_FIRE_FAULTS_BY_COMPONENT[defaultKey]) &&
+      DEFAULT_FIRE_FAULTS_BY_COMPONENT[defaultKey].length > 0
     ) {
       return ensureFireAlarmPanelSharedOption(
-        storageKey,
-        DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key]
+        isPanel,
+        DEFAULT_FIRE_FAULTS_BY_COMPONENT[defaultKey]
       );
     }
   }
@@ -488,6 +501,26 @@ export const DEFAULT_IMMEDIATE_ACTION_CHIPS: CustomImmediateActionOption[] = [
   { labelAr: 'تم وضع لوحات تحذيرية وتطويق الموقع', actionStatus: 'in_progress' },
   { labelAr: 'تم الإبلاغ والمتابعة لحين الإصلاح', actionStatus: 'open' },
 ];
+
+export const SHARED_PODIUM_FIRE_ALARM_ACTION_CHIPS: CustomImmediateActionOption[] =
+  [
+    {
+      labelAr: 'تم التحقق ومراجعة الكاميرات — الموقع آمن وخارج نطاق الفندق',
+      actionStatus: 'resolved',
+    },
+    {
+      labelAr: 'تم التحقق الميداني وإعادة ضبط الإنذار — الموقع آمن',
+      actionStatus: 'resolved',
+    },
+    {
+      labelAr: 'تم إبلاغ شركة البرج ومتابعة الحالة',
+      actionStatus: 'in_progress',
+    },
+    {
+      labelAr: 'تمت مباشرة الموقع وتأمينه — جاري متابعة التهوية والرائحة',
+      actionStatus: 'in_progress',
+    },
+  ];
 
 export const DEFAULT_RESPONSIBLE_DEPT_CHIPS: CustomResponsibleDeptOption[] = [
   {
@@ -897,16 +930,29 @@ export function sanitizeReportBuilderConfig(
         const labelAr = cleanLabel(entry);
         if (!labelAr || seen.has(labelAr)) continue;
         seen.add(labelAr);
-        parsed.push({ labelAr, key: 'other_component' });
+        const isPanel = isFireAlarmPanelComponent({
+          labelAr,
+          key: 'other_component',
+        });
+        parsed.push({
+          labelAr,
+          key: isPanel ? 'fire_alarm_panel' : 'other_component',
+        });
       } else if (entry && typeof entry === 'object') {
         const rec = entry as Record<string, unknown>;
         const labelAr = cleanLabel(rec.labelAr ?? rec.ar);
         if (!labelAr) continue;
-        const key = VALID_FIRE_COMPONENT_KEYS.has(
+        const parsedKey = VALID_FIRE_COMPONENT_KEYS.has(
           rec.key as FireSystemComponentKey
         )
           ? (rec.key as FireSystemComponentKey)
           : 'other_component';
+        const key: FireSystemComponentKey = isFireAlarmPanelComponent({
+          labelAr,
+          key: parsedKey,
+        })
+          ? 'fire_alarm_panel'
+          : parsedKey;
         if (seen.has(labelAr)) continue;
         seen.add(labelAr);
         parsed.push({ labelAr, key });
@@ -948,18 +994,21 @@ export function sanitizeReportBuilderConfig(
     }
   }
   for (const comp of fireComponentChips) {
+    const isPanel = isFireAlarmPanelComponent(comp);
     const storageKey = getFireComponentFaultStorageKey(comp);
     if (
       !Array.isArray(fireFaultsByComponent[storageKey]) ||
       fireFaultsByComponent[storageKey].length === 0
     ) {
       fireFaultsByComponent[storageKey] = [
-        ...(DEFAULT_FIRE_FAULTS_BY_COMPONENT[comp.key] || fireFaultChips),
+        ...(DEFAULT_FIRE_FAULTS_BY_COMPONENT[
+          isPanel ? 'fire_alarm_panel' : comp.key
+        ] || fireFaultChips),
       ];
     }
-    if (storageKey === 'fire_alarm_panel') {
+    if (isPanel) {
       fireFaultsByComponent[storageKey] = ensureFireAlarmPanelSharedOption(
-        storageKey,
+        true,
         fireFaultsByComponent[storageKey]
       );
     }

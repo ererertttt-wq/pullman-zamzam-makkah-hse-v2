@@ -27,10 +27,13 @@ export function classifyReportApprovalTrack(
   ) {
     return 'emergency_entrapment';
   }
-  const isCriticalSeverity =
-    report.severity === 'critical' || report.riskLevel === 'critical';
-  // Critical / Emergency field reports ALWAYS escalate to Safety Manager for final approval & stamp
-  if (isCriticalSeverity) {
+  const isHighOrCriticalSeverity =
+    report.severity === 'high' ||
+    report.severity === 'critical' ||
+    report.riskLevel === 'high' ||
+    report.riskLevel === 'critical';
+  // High-risk / Critical / Emergency field reports ALWAYS escalate to Safety Manager for final approval & stamp
+  if (isHighOrCriticalSeverity) {
     return 'emergency_entrapment';
   }
   // Pure routine floor inspections (no emergency workflow track) NEVER escalate to Safety Manager
@@ -50,7 +53,7 @@ export function classifyReportApprovalTrack(
   if (EMERGENCY_ENTRAPMENT_PATTERN.test(combinedText)) {
     return 'emergency_entrapment';
   }
-  // Routine / Non-Critical field reports (low, medium, high — non-emergency) finalize directly at Supervisor level
+  // Routine / Low-Medium field reports finalize directly at Supervisor level
   return 'routine';
 }
 
@@ -64,11 +67,13 @@ export function isDirectSupervisorApprovedRoutineReport(
   report?: HseReport | null
 ): boolean {
   if (!report) return false;
+  if (report.status === 'cancelled' || Boolean(report.cancelledAt)) return false;
   return (
     report.status === 'approved' &&
     !report.managerApprovedAt &&
     !report.managerStamp &&
-    classifyReportApprovalTrack(report) === 'routine'
+    (report.approvalTrack === 'routine' ||
+      classifyReportApprovalTrack(report) === 'routine')
   );
 }
 
@@ -139,6 +144,11 @@ export function isReportAwaitingManagerFinalSeal(
     return false;
   }
   if (report.status === 'returned' || report.status === 'open') {
+    return false;
+  }
+  // Officer submissions must pass Supervisor review before entering the Safety Manager queue
+  // (Supervisor/Manager direct submissions already start at `pending_manager` or `approved`).
+  if (report.status === 'pending_supervisor' && !report.supervisorApprovedAt) {
     return false;
   }
   if (

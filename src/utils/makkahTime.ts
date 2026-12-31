@@ -24,10 +24,10 @@ export interface ShiftScheduleDefinition {
 }
 
 /**
- * Exact 9-hour Pullman Zamzam Makkah shift schedule (Asia/Riyadh):
- * - MORNING: 08:00 – 17:00 (8:00 ص إلى 5:00 م)
- * - EVENING: 15:00 – 00:00 (3:00 م إلى 12:00 ص)
- * - NIGHT:   23:00 – 08:00 (11:00 م إلى 8:00 ص اليوم التالي)
+ * Official unified 8-hour Pullman Zamzam Makkah shift schedule (Asia/Riyadh):
+ * - MORNING: 07:00 – 15:00 (7:00 ص إلى 3:00 م)
+ * - EVENING: 15:00 – 23:00 (3:00 م إلى 11:00 م)
+ * - NIGHT:   23:00 – 07:00 (11:00 م إلى 7:00 ص اليوم التالي)
  */
 export const SHIFT_SCHEDULE: Record<
   'MORNING' | 'EVENING' | 'NIGHT',
@@ -38,12 +38,12 @@ export const SHIFT_SCHEDULE: Record<
     key: 'MORNING',
     name: 'الوردية الصباحية',
     nameEn: 'Morning Shift',
-    startHour: 8,
+    startHour: 7,
     startMinute: 0,
-    endHour: 17,
-    from: '08:00',
-    to: '17:00',
-    hoursLabel: '08:00 - 17:00',
+    endHour: 15,
+    from: '07:00',
+    to: '15:00',
+    hoursLabel: '07:00 - 15:00',
   },
   EVENING: {
     id: 'evening',
@@ -52,10 +52,10 @@ export const SHIFT_SCHEDULE: Record<
     nameEn: 'Evening Shift',
     startHour: 15,
     startMinute: 0,
-    endHour: 24,
+    endHour: 23,
     from: '15:00',
-    to: '00:00',
-    hoursLabel: '15:00 - 00:00',
+    to: '23:00',
+    hoursLabel: '15:00 - 23:00',
   },
   NIGHT: {
     id: 'night',
@@ -64,10 +64,10 @@ export const SHIFT_SCHEDULE: Record<
     nameEn: 'Night Shift',
     startHour: 23,
     startMinute: 0,
-    endHour: 8,
+    endHour: 7,
     from: '23:00',
-    to: '08:00',
-    hoursLabel: '23:00 - 08:00',
+    to: '07:00',
+    hoursLabel: '23:00 - 07:00',
   },
 };
 
@@ -112,9 +112,9 @@ export function getEmployeeAssignedShift(
  * falls within the valid auto-attendance window for `assignedShift`:
  * `[shiftStart - 120 minutes, shiftEnd + 60 minutes]`.
  *
- * - Morning (`08:00 – 17:00`): `06:00` through `18:00`
- * - Evening (`15:00 – 00:00`): `13:00` through `23:59` OR `00:00` through `01:00`
- * - Night   (`23:00 – 08:00`): `21:00` through `23:59` OR `00:00` through `09:00`
+ * - Morning (`07:00 – 15:00`): `05:00` through `16:00`
+ * - Evening (`15:00 – 23:00`): `13:00` through `23:59` (and `00:00` +60m grace)
+ * - Night   (`23:00 – 07:00`): `21:00` through `23:59` OR `00:00` through `08:00`
  */
 export function isWithinShiftWindow(
   nowDate: Date = new Date(),
@@ -128,7 +128,7 @@ export function isWithinShiftWindow(
   const startMinutes = schedule.startHour * 60 + schedule.startMinute;
   const endMinutes = schedule.endHour * 60;
 
-  // Overnight Night Shift (23:00 -> 08:00): valid from 21:00 (23:00 - 120m) through 09:00 (08:00 + 60m)
+  // Overnight Night Shift (23:00 -> 07:00): valid from 21:00 (23:00 - 120m) through 08:00 (07:00 + 60m)
   if (shiftType === 'night') {
     if (currentTimeInMinutes < 12 * 60) {
       return currentTimeInMinutes <= endMinutes + 60;
@@ -136,15 +136,15 @@ export function isWithinShiftWindow(
     return currentTimeInMinutes >= startMinutes - 120;
   }
 
-  // Evening Shift (15:00 -> 24:00): valid from 13:00 (15:00 - 120m) through 01:00 next day (24:00 + 60m)
+  // Evening Shift (15:00 -> 23:00): valid from 13:00 (15:00 - 120m) through 00:00 (23:00 + 60m)
   if (shiftType === 'evening') {
-    if (currentTimeInMinutes <= 60) {
+    if (currentTimeInMinutes === 0) {
       return true;
     }
     return currentTimeInMinutes >= startMinutes - 120;
   }
 
-  // Morning Shift (08:00 -> 17:00): valid from 06:00 (08:00 - 120m) through 18:00 (17:00 + 60m)
+  // Morning Shift (07:00 -> 15:00): valid from 05:00 (07:00 - 120m) through 16:00 (15:00 + 60m)
   return (
     currentTimeInMinutes >= startMinutes - 120 &&
     currentTimeInMinutes <= endMinutes + 60
@@ -606,10 +606,10 @@ export function isNightShiftExitWindow(
 }
 
 /**
- * Returns the unified standard 9-hour shift window (`from`, `to`) from `SHIFT_SCHEDULE`:
- * - Morning Shift: 08:00 – 17:00
- * - Evening Shift: 15:00 – 00:00
- * - Night Shift:   23:00 – 08:00
+ * Returns the unified standard 8-hour shift window (`from`, `to`) from `SHIFT_SCHEDULE`:
+ * - Morning Shift: 07:00 – 15:00
+ * - Evening Shift: 15:00 – 23:00
+ * - Night Shift:   23:00 – 07:00
  */
 export function getStandardShiftWindow(shift: ShiftType): {
   from: string;
@@ -617,6 +617,44 @@ export function getStandardShiftWindow(shift: ShiftType): {
 } {
   const def = SHIFT_SCHEDULE_BY_TYPE[shift] || SHIFT_SCHEDULE.MORNING;
   return { from: def.from, to: def.to };
+}
+
+/**
+ * Normalizes stale legacy saved shift hours (e.g., `15:00 - 00:00`, `08:00 - 17:00`, `23:00 - 08:00`)
+ * to the official unified shift windows at render time without mutating stored Firestore records.
+ */
+export function resolveUnifiedDisplayShiftHours(
+  shift?: ShiftType,
+  shiftFrom?: string,
+  shiftTo?: string
+): { from: string; to: string } {
+  const resolvedShift: ShiftType = shift || 'morning';
+  const std = getStandardShiftWindow(resolvedShift);
+  const rawFrom = String(shiftFrom || '').trim();
+  const rawTo = String(shiftTo || '').trim();
+
+  if (!rawFrom && !rawTo) return std;
+  if (
+    resolvedShift === 'evening' &&
+    (rawTo === '00:00' || rawTo === '24:00' || (rawFrom === '15:00' && !rawTo))
+  ) {
+    return { from: '15:00', to: '23:00' };
+  }
+  if (
+    resolvedShift === 'morning' &&
+    rawFrom === '08:00' &&
+    (rawTo === '17:00' || !rawTo)
+  ) {
+    return { from: '07:00', to: '15:00' };
+  }
+  if (
+    resolvedShift === 'night' &&
+    rawFrom === '23:00' &&
+    (rawTo === '08:00' || !rawTo)
+  ) {
+    return { from: '23:00', to: '07:00' };
+  }
+  return { from: rawFrom || std.from, to: rawTo || std.to };
 }
 
 

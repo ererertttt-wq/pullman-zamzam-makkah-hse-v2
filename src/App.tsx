@@ -374,6 +374,10 @@ import {
   type MonthlyArchiveDataset,
 } from './utils/monthlyArchiveExport';
 import {
+  getCurrentRiyadhMonthKey,
+  matchesMedicalCaseMonthScope,
+} from './utils/monthScope';
+import {
   buildShiftTeamKey,
   canAccessIncidentInvestigation,
   canAccessRouteForUser,
@@ -2450,18 +2454,30 @@ export default function App() {
     const pendingDailyReportsCount = isSystemAdmin(activeUser)
       ? pendingDailyForManagerCount
       : pendingDailyForSupervisorCount;
-    const medicalCasesCount = (state.medicalCases || []).length;
+    const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+    const medicalCasesCount = (state.medicalCases || []).filter((mc) =>
+      matchesMedicalCaseMonthScope(mc, 'current_month', currentRiyadhMonth)
+    ).length;
     const pendingMyHandoversCount = (state.shiftHandovers || []).filter((h) =>
       canConfirmHandoverReceipt(h, activeUser, state.shiftAttendances)
     ).length;
 
-    const openFieldReportsCount = state.reports.filter(
-      (r) =>
-        (r.category !== 'inspection' || Boolean(r.workflowTrack)) &&
+    const openFieldReportsCount = state.reports.filter((r) => {
+      if (r.status === 'cancelled' || Boolean(r.cancelledAt)) return false;
+      if (r.category === 'inspection' && !r.workflowTrack) return false;
+      if (
+        r.status === 'pending_supervisor' ||
+        r.status === 'pending_manager' ||
+        (r.status === 'approved_by_supervisor' && !r.managerApprovedAt)
+      ) {
+        return true;
+      }
+      return (
         r.actionStatus !== 'resolved' &&
         r.status !== 'approved' &&
         !r.managerApprovedAt
-    ).length;
+      );
+    }).length;
 
     if (isSystemAdmin(activeUser)) {
       return [
@@ -2628,8 +2644,10 @@ export default function App() {
     const officerOpenTasksCount = state.tasks.filter((tk) =>
       isTaskOpenForUser(tk, activeUser, state.users)
     ).length;
-    const officerMedicalCasesCount = (state.medicalCases || []).filter((mc) =>
-      matchesEmployeeIdentifier([mc.createdById], activeUser)
+    const officerMedicalCasesCount = (state.medicalCases || []).filter(
+      (mc) =>
+        matchesEmployeeIdentifier([mc.createdById], activeUser) &&
+        matchesMedicalCaseMonthScope(mc, 'current_month', currentRiyadhMonth)
     ).length;
 
     return [
@@ -5159,21 +5177,23 @@ export default function App() {
       activeUser,
       isPreviewMode
     );
-    // Routine field tasks NEVER escalate to Safety Manager:
+    // Task completion routing:
     // - Officer / Safety Monitor completion -> 'pending_supervisor'
-    // - Supervisor / Manager completion (when all assignees confirmed) -> directly 'approved'
-    const isSupervisorDirectClosure = baseCompletionStage === 'pending_manager';
+    // - Supervisor completion (self-assigned task) -> 'pending_manager' (awaits Safety Manager review/approval; never self-locked)
+    // - Safety Manager completion -> directly 'approved' with managerApprovedAt
+    const isSupervisorSelfCompletion = baseCompletionStage === 'pending_manager';
     const isManagerDirectClosure = baseCompletionStage === 'approved';
-    const effectiveCompletionStage: WorkflowStatus =
-      isSupervisorDirectClosure || isManagerDirectClosure
-        ? 'approved'
+    const effectiveCompletionStage: WorkflowStatus = isManagerDirectClosure
+      ? 'approved'
+      : isSupervisorSelfCompletion
+        ? 'pending_manager'
         : 'pending_supervisor';
     const issuerNameAr =
       getLocalizedUserName(activeUser, 'ar') || activeUser.name;
     const actorBadge = activeUser.loginId || activeUser.id;
     const makkahNowLabel = formatMakkahTimestamp(nowIso, true);
 
-    // Transition global task status to awaiting supervisor review (or approved for supervisor/manager)
+    // Transition global task status to awaiting supervisor/manager review (or approved for manager)
     // ONLY when ALL assignees have confirmed. Otherwise keep status = 'open'.
     const nextStatus: WorkflowStatus = progress.allConfirmed
       ? effectiveCompletionStage
@@ -5185,19 +5205,26 @@ export default function App() {
     );
     const isDirectApproved =
       progress.allConfirmed && effectiveCompletionStage === 'approved';
+    const isAwaitingManagerReview =
+      progress.allConfirmed && effectiveCompletionStage === 'pending_manager';
 
-    // Never send routine field task notifications to Safety Manager
     const completionRecipientIds = buildTargetedRecipientIds(
       stateRef.current.users,
-      [
-        activeUser,
-        ...assignedTaskIds,
-        ...resolveActiveShiftSupervisors(
-          stateRef.current.users,
-          stateRef.current.shiftAttendances,
-          targetTask.shift
-        ),
-      ]
+      isAwaitingManagerReview
+        ? [
+            activeUser,
+            ...assignedTaskIds,
+            ...resolveSafetyManagerRecipientTokens(stateRef.current.users),
+          ]
+        : [
+            activeUser,
+            ...assignedTaskIds,
+            ...resolveActiveShiftSupervisors(
+              stateRef.current.users,
+              stateRef.current.shiftAttendances,
+              targetTask.shift
+            ),
+          ]
     );
 
     const newNotifications: HseNotification[] = isDirectApproved
@@ -5205,23 +5232,31 @@ export default function App() {
       : [
           {
             id: `NTF-${Date.now()}-CMP-${Math.random().toString(36).slice(2, 5)}`,
-            targetRole: 'supervisor',
+            targetRole: isAwaitingManagerReview ? 'manager' : 'supervisor',
             recipientIds: completionRecipientIds,
             isGlobalEmergency: false,
-            targetRoute: 'supervisor_review',
+            targetRoute: isAwaitingManagerReview ? 'tasks' : 'supervisor_review',
             reportId: taskId,
-            titleAr: progress.allConfirmed
-              ? `اكتمال تنفيذ مهمة بانتظار اعتماد المشرف: ${taskId}`
-              : `تأكيد تنفيذ فردي (${progress.confirmedCount}/${progress.total}): ${taskId}`,
-            titleEn: progress.allConfirmed
-              ? `Task Completed — Awaiting Supervisor Approval: ${taskId}`
-              : `Individual Confirmation (${progress.confirmedCount}/${progress.total}): ${taskId}`,
-            bodyAr: progress.allConfirmed
-              ? `أكمل ${activeUser.name} تأكيد المهمة (${targetTask.title}) واكتمل تأكيد جميع المكلفين (${progress.confirmedCount}/${progress.total}) ورُفعت لمراجعة واعتماد المشرف.`
-              : `أكد ${activeUser.name} تنفيذه للمهمة (${targetTask.title}) بملاحظة: "${cleanNote}" — بانتظار تأكيد بقية المكلفين (${progress.confirmedCount}/${progress.total}).`,
-            bodyEn: progress.allConfirmed
-              ? `${activeUser.name} completed confirmation for (${targetTask.title}). All assignees confirmed (${progress.confirmedCount}/${progress.total}); awaiting Supervisor approval.`
-              : `${activeUser.name} confirmed their part of (${targetTask.title}) — awaiting remaining assignees (${progress.confirmedCount}/${progress.total}).`,
+            titleAr: isAwaitingManagerReview
+              ? `اكتمال تنفيذ مهمة مشرف بانتظار اعتماد مدير السلامة: ${taskId}`
+              : progress.allConfirmed
+                ? `اكتمال تنفيذ مهمة بانتظار اعتماد المشرف: ${taskId}`
+                : `تأكيد تنفيذ فردي (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+            titleEn: isAwaitingManagerReview
+              ? `Supervisor Task Completed — Awaiting Safety Manager Approval: ${taskId}`
+              : progress.allConfirmed
+                ? `Task Completed — Awaiting Supervisor Approval: ${taskId}`
+                : `Individual Confirmation (${progress.confirmedCount}/${progress.total}): ${taskId}`,
+            bodyAr: isAwaitingManagerReview
+              ? `أكمل المشرف ${issuerNameAr} (رقم ${actorBadge}) تنفيذ المهمة المسندة إليه (${targetTask.title}) بتاريخ ${makkahNowLabel} ورُفعت لمراجعة واعتماد مدير السلامة.`
+              : progress.allConfirmed
+                ? `أكمل ${activeUser.name} تأكيد المهمة (${targetTask.title}) واكتمل تأكيد جميع المكلفين (${progress.confirmedCount}/${progress.total}) ورُفعت لمراجعة واعتماد المشرف.`
+                : `أكد ${activeUser.name} تنفيذه للمهمة (${targetTask.title}) بملاحظة: "${cleanNote}" — بانتظار تأكيد بقية المكلفين (${progress.confirmedCount}/${progress.total}).`,
+            bodyEn: isAwaitingManagerReview
+              ? `Supervisor ${activeUser.name} (#${actorBadge}) submitted execution for (${targetTask.title}); awaiting Safety Manager approval.`
+              : progress.allConfirmed
+                ? `${activeUser.name} completed confirmation for (${targetTask.title}). All assignees confirmed (${progress.confirmedCount}/${progress.total}); awaiting Supervisor approval.`
+                : `${activeUser.name} confirmed their part of (${targetTask.title}) — awaiting remaining assignees (${progress.confirmedCount}/${progress.total}).`,
             read: false,
             createdAt: nowIso,
           },
@@ -5267,22 +5302,6 @@ export default function App() {
                 ...scopedRoomMapResults,
               },
             },
-          }
-        : {}),
-      ...(progress.allConfirmed && isSupervisorDirectClosure
-        ? {
-            supervisorNotes: `تم تنفيذ واعتماد وإغلاق المهمة مباشرة من المشرف: ${issuerNameAr} (رقم ${actorBadge}) — ${makkahNowLabel}.`,
-            reviewedById: activeUser.id,
-            reviewedByLoginId: actorBadge,
-            reviewedByName: activeUser.name,
-            reviewedAt: nowIso,
-            approvedAt: nowIso,
-            supervisorStamp: buildOfficialStamp(
-              activeUser,
-              'supervisor',
-              nowIso
-            ),
-            locked: true,
           }
         : {}),
       ...(progress.allConfirmed && isManagerDirectClosure
@@ -5630,8 +5649,8 @@ export default function App() {
           ? `تم الاعتماد المباشر للبلاغ الروتيني دون تصعيد — الموظف: ${target.createdByName} (رقم ${employeeBadge}) · المشرف: ${supervisorNameAr} (رقم ${supervisorBadge}).`
           : `Routine report directly approved without escalation — Officer: ${target.createdByName} (#${employeeBadge}) · Supervisor: ${activeUser.name} (#${supervisorBadge}).`
         : state.lang === 'ar'
-          ? 'تم تأكيد بلاغ الطوارئ / الاحتجاز من المشرف ورفعه للختم النهائي لمدير السلامة.'
-          : 'Emergency/entrapment report confirmed by Safety Supervisor and escalated for Safety Manager final seal.');
+          ? 'تم تأكيد البلاغ عالي الخطورة / الطوارئ من المشرف ورفعه للختم النهائي لمدير السلامة.'
+          : 'High-risk / emergency report confirmed by Safety Supervisor and escalated for Safety Manager final seal.');
 
     const appliedSupervisorStamp =
       supervisorStamp || buildOfficialStamp(activeUser, 'supervisor', nowIso);
@@ -5640,7 +5659,7 @@ export default function App() {
       id: `LOG-${Date.now()}-SUP-${Math.random().toString(36).slice(2, 5)}`,
       action: isRoutineDirect
         ? `اعتماد مباشر (بلاغ روتيني دون تصعيد) — الموظف: ${target.createdByName} (#${employeeBadge}) · المشرف: ${supervisorNameAr} (#${supervisorBadge})`
-        : 'تأكيد المشرف (طوارئ / احتجاز) — بانتظار الختم النهائي لمدير السلامة',
+        : 'تأكيد المشرف (عالي الخطورة / طوارئ) — بانتظار الختم النهائي لمدير السلامة',
       actorId: activeUser.id,
       actorName: supervisorNameAr,
       actorRoleAr: getRoleLabel('ar', activeUser.role),
@@ -5892,6 +5911,19 @@ export default function App() {
     if (!activeUser || (!isSystemAdmin(activeUser) && !hasSupervisorRole(activeUser))) return;
     const targetTask = stateRef.current.tasks.find((tk) => tk.id === taskId);
     if (!targetTask) return;
+    if (
+      !isSystemAdmin(activeUser) &&
+      hasSupervisorRole(activeUser) &&
+      isTaskAssignedToUser(targetTask, activeUser)
+    ) {
+      pushToast(
+        state.lang === 'ar'
+          ? 'لا يمكن للمشرف اعتماد وإغلاق مهمة مسندة إليه مباشرة — يرجى تنفيذ وإرسال المهمة أولاً لرفعها لمراجعة مدير السلامة.'
+          : 'Supervisors cannot directly approve tasks assigned to themselves — please submit execution first for Safety Manager review.',
+        'warning'
+      );
+      return;
+    }
     const nowIso = new Date().toISOString();
     const isManagerFinalApproval = isExclusiveSafetyManager(
       activeUser,
@@ -7603,21 +7635,21 @@ export default function App() {
           toShift === 'night'
             ? '23:00'
             : toShift === 'morning' &&
-                empFromRaw === '07:00' &&
-                empToRaw === '15:00'
-              ? '08:00'
+                empFromRaw === '08:00' &&
+                empToRaw === '17:00'
+              ? '07:00'
               : empFromRaw;
         const empTo =
           toShift === 'night'
-            ? '08:00'
+            ? '07:00'
             : toShift === 'evening' &&
                 empFromRaw === '15:00' &&
-                empToRaw === '23:00'
-              ? '00:00'
+                empToRaw === '00:00'
+              ? '23:00'
               : toShift === 'morning' &&
-                  empFromRaw === '07:00' &&
-                  empToRaw === '15:00'
-                ? '17:00'
+                  empFromRaw === '08:00' &&
+                  empToRaw === '17:00'
+                ? '15:00'
                 : empToRaw;
 
         seenSeedIds.add(emp.id);
@@ -12129,7 +12161,10 @@ export default function App() {
         <PrintShiftHandoverSheet handover={printingShiftHandover} />
       )}
       {printingShiftAttendance && (
-        <PrintShiftAttendanceSheet attendance={printingShiftAttendance} />
+        <PrintShiftAttendanceSheet
+          attendance={printingShiftAttendance}
+          activeWorksCount={openActiveWorks.length}
+        />
       )}
       {printingDailyReport && (
         <PrintDailyReportSheet
@@ -12930,6 +12965,7 @@ export default function App() {
                     openAdminDelete({ kind: 'shift_attendance', record: rec })
                   }
                   onPrintAttendance={handlePrintShiftAttendance}
+                  activeWorksCount={openActiveWorks.length}
                 />
               )}
 
@@ -13080,6 +13116,7 @@ export default function App() {
                   canAccessMonthlyArchive={canAccessMonthlyArchive}
                   medicalCases={state.medicalCases || []}
                   shiftAttendances={state.shiftAttendances || []}
+                  shiftHandovers={state.shiftHandovers || []}
                   adminMinutes={state.adminMinutes || []}
                   performanceAlerts={state.performanceAlerts || []}
                   users={state.users}

@@ -62,19 +62,19 @@ const SHIFT_CHOICES: Array<{
   {
     id: 'morning',
     label: 'الوردية الصباحية',
-    hours: '08:00 - 17:00',
+    hours: '07:00 - 15:00',
     icon: Sun,
   },
   {
     id: 'evening',
     label: 'الوردية المسائية',
-    hours: '15:00 - 00:00',
+    hours: '15:00 - 23:00',
     icon: Sunset,
   },
   {
     id: 'night',
     label: 'الوردية الليلية',
-    hours: '23:00 - 08:00',
+    hours: '23:00 - 07:00',
     icon: Moon,
   },
 ];

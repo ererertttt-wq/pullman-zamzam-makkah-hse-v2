@@ -8,14 +8,18 @@ import {
   localizeZoneLabel,
 } from '../i18n';
 import type {
+  ActiveWorkRecord,
   AdminViolationMinute,
   AttendanceStatus,
   DailyInspectionAxis,
+  EquipmentCustodyStatus,
   HseReport,
+  HseTask,
   MedicalCase,
   PerformanceAlert,
   RiskAssessmentRecord,
   ShiftAttendanceRecord,
+  ShiftHandoverRecord,
   SupervisorDailyReport,
   UnifiedActionStatus,
   UserAccount,
@@ -32,6 +36,7 @@ import {
   sanitizeCsvCell,
   sanitizeImageDataUrl,
 } from './security';
+import { buildUncompressedZipBlob } from './simpleZip';
 
 export interface MonthlyArchiveFileItem {
   key:
@@ -44,6 +49,10 @@ export interface MonthlyArchiveFileItem {
     | 'performance_alerts'
     | 'risk_assessments'
     | 'incident_investigations'
+    | 'shift_handovers'
+    | 'tasks'
+    | 'active_works'
+    | 'team_performance_summary'
     | 'summary_html';
   filename: string;
   labelAr: string;
@@ -52,7 +61,27 @@ export interface MonthlyArchiveFileItem {
   rowCount: number;
 }
 
-export const MONTHLY_ARCHIVE_EXPORT_FILE_COUNT = 10;
+export const MONTHLY_ARCHIVE_EXPORT_FILE_COUNT = 14;
+
+export interface MonthlyTeamPerformanceRow {
+  userId: string;
+  loginId: string;
+  name: string;
+  roleAr: string;
+  assignedTasks: number;
+  completedTasks: number;
+  remainingTasks: number;
+  completionPct: number | null;
+  fieldReportsCount: number;
+  inspectionsCount: number;
+  approvedInspectionsCount: number;
+  attendancePresentDays: number;
+  attendanceAbsentDays: number;
+  adminMinutesCount: number;
+  totalDeductions: number;
+  disciplineIndex: number;
+  performanceAlertsCount: number;
+}
 
 export interface MonthlyArchiveDataset {
   month: string; // YYYY-MM
@@ -66,7 +95,11 @@ export interface MonthlyArchiveDataset {
   performanceAlerts: PerformanceAlert[];
   riskAssessments: RiskAssessmentRecord[];
   incidentInvestigations: HseReport[];
-  // Strictly finalized/closed records eligible for Step-2 safe purge (ONLY the 5 original modules; NEVER includes the 4 export-only modules)
+  shiftHandovers: ShiftHandoverRecord[];
+  tasks: HseTask[];
+  activeWorks: ActiveWorkRecord[];
+  teamPerformanceSummary: MonthlyTeamPerformanceRow[];
+  // Strictly finalized/closed records eligible for Step-2 safe purge (ONLY the 5 original modules; NEVER includes export-only modules)
   purgeableFieldReports: HseReport[];
   purgeableInspections: HseReport[];
   purgeableMedicalCases: MedicalCase[];
@@ -346,6 +379,9 @@ export function buildMonthlyArchiveDataset(params: {
   adminMinutes?: AdminViolationMinute[];
   performanceAlerts?: PerformanceAlert[];
   riskAssessments?: RiskAssessmentRecord[];
+  shiftHandovers?: ShiftHandoverRecord[];
+  tasks?: HseTask[];
+  activeWorks?: ActiveWorkRecord[];
 }): MonthlyArchiveDataset {
   const {
     month,
@@ -357,10 +393,14 @@ export function buildMonthlyArchiveDataset(params: {
     adminMinutes = [],
     performanceAlerts = [],
     riskAssessments = [],
+    shiftHandovers = [],
+    tasks = [],
+    activeWorks = [],
   } = params;
 
   // Exclude hidden test/support accounts (`0000` and `9999`) from operational archive records
   // Incident Investigations (`INV-`) are separated into their own export-only module and strictly protected from purge.
+  // Elevator & entrapment reports (`elevator_reports`) are stored in `reports` and included inside `fieldReports`.
   const monthFieldReports = reports.filter(
     (r) =>
       r.category !== 'inspection' &&
@@ -400,7 +440,7 @@ export function buildMonthlyArchiveDataset(params: {
       !isHiddenActor(dr.supervisorId, dr.supervisorName, users)
   );
 
-  // 4 EXPORT-ONLY MODULES (strictly protected from purge/cleanup)
+  // EXPORT-ONLY MODULES (strictly protected from purge/cleanup)
   const monthAdminMinutes = adminMinutes.filter(
     (m) =>
       getRecordMonthKey(m.violationDate, m.createdAt) === month &&
@@ -433,6 +473,169 @@ export function buildMonthlyArchiveDataset(params: {
       !isHiddenActor(r.createdById, r.createdByName, users)
   );
 
+  const monthShiftHandovers = shiftHandovers.filter(
+    (h) =>
+      getRecordMonthKey(h.date, h.createdAt) === month &&
+      !isHiddenActor(h.senderUserId || h.senderId, h.senderName, users)
+  );
+
+  const monthTasks = tasks.filter(
+    (tk) =>
+      (getRecordMonthKey(tk.dueDate, tk.createdAt) === month ||
+        getRecordMonthKey(undefined, tk.createdAt) === month ||
+        (Boolean(tk.updatedAt) && getRecordMonthKey(undefined, tk.updatedAt) === month)) &&
+      !isHiddenActor(tk.assignedToId, tk.assignedToName, users)
+  );
+
+  const monthActiveWorks = activeWorks.filter(
+    (w) =>
+      (getRecordMonthKey(undefined, w.createdAt) === month ||
+        getRecordMonthKey(undefined, w.updatedAt) === month ||
+        (Boolean(w.completedAt) && getRecordMonthKey(undefined, w.completedAt) === month)) &&
+      !isHiddenActor(w.createdById, w.createdByName, users)
+  );
+
+  const matchesMemberId = (
+    candidates: Array<string | undefined | null>,
+    member: UserAccount
+  ): boolean => {
+    const targetIds = new Set(
+      [member.id, member.loginId]
+        .map((v) => String(v || '').trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return candidates.some((c) => {
+      const n = String(c || '').trim().toLowerCase();
+      return Boolean(n) && targetIds.has(n);
+    });
+  };
+
+  const isTaskForMember = (tk: HseTask, member: UserAccount): boolean => {
+    const allIds = [
+      tk.assignedToId,
+      ...(Array.isArray(tk.assignedToIds) ? tk.assignedToIds : []),
+    ];
+    return matchesMemberId(allIds, member);
+  };
+
+  const activeMonthTasks = monthTasks.filter((tk) => tk.status !== 'cancelled');
+  const activeMonthFieldReports = monthFieldReports.filter(
+    (r) => r.status !== 'cancelled' && !r.cancelledAt
+  );
+  const activeMonthInspections = monthInspections.filter(
+    (r) => r.status !== 'cancelled' && !r.cancelledAt
+  );
+  const activeMonthMinutes = monthAdminMinutes.filter(
+    (m) =>
+      m.status !== 'cancelled' &&
+      m.approvalStage !== 'cancelled' &&
+      !m.cancelledAt
+  );
+
+  const operationalMembers = users.filter(
+    (u) =>
+      (u.role === 'officer' ||
+        u.role === 'safety_monitor' ||
+        u.role === 'supervisor' ||
+        u.role === 'lead_supervisor') &&
+      !isHiddenSystemAccount(u) &&
+      !isSupportAccount(u) &&
+      !isQaTestAccount(u)
+  );
+
+  const teamPerformanceSummary: MonthlyTeamPerformanceRow[] = operationalMembers
+    .map((member) => {
+      const memberTasks = activeMonthTasks.filter((tk) =>
+        isTaskForMember(tk, member)
+      );
+      const completedTasks = memberTasks.filter(
+        (tk) =>
+          tk.status === 'approved' ||
+          tk.status === 'approved_by_supervisor' ||
+          tk.status === 'pending_manager'
+      ).length;
+      const remainingTasks = Math.max(0, memberTasks.length - completedTasks);
+
+      const fieldReportsCount = activeMonthFieldReports.filter((r) =>
+        matchesMemberId([r.createdById], member)
+      ).length;
+      const memberInspections = activeMonthInspections.filter((r) =>
+        matchesMemberId([r.createdById], member)
+      );
+      const approvedInspectionsCount = memberInspections.filter(
+        (r) =>
+          r.status === 'approved_by_supervisor' ||
+          r.status === 'approved' ||
+          r.status === 'pending_manager' ||
+          Boolean(r.managerApprovedAt)
+      ).length;
+
+      const denom = memberTasks.length + memberInspections.length;
+      const numer = completedTasks + approvedInspectionsCount;
+      const completionPct =
+        memberTasks.length > 0 && denom > 0
+          ? Math.round((numer / denom) * 100)
+          : null;
+
+      let attendancePresentDays = 0;
+      let attendanceAbsentDays = 0;
+      for (const sa of monthShiftAttendances) {
+        const entry = (sa.entries || []).find((e) =>
+          matchesMemberId([e.userId, e.loginId], member)
+        );
+        if (!entry) continue;
+        if (
+          entry.status === 'auto_present' ||
+          entry.status === 'manual_present' ||
+          entry.status === 'present' ||
+          entry.status === 'substitute'
+        ) {
+          attendancePresentDays += 1;
+        } else if (entry.status === 'absent') {
+          attendanceAbsentDays += 1;
+        }
+      }
+
+      const memberMinutes = activeMonthMinutes.filter((m) =>
+        matchesMemberId([m.employeeId, m.employeeLoginId], member)
+      );
+      const totalDeductions = memberMinutes.reduce(
+        (sum, m) =>
+          sum + (Number.isFinite(m.deductionPoints) ? m.deductionPoints : 0),
+        0
+      );
+      const disciplineIndex = Math.max(0, 100 - totalDeductions);
+      const performanceAlertsCount = monthPerformanceAlerts.filter((a) =>
+        matchesMemberId([a.targetUserId, a.targetLoginId], member)
+      ).length;
+
+      return {
+        userId: member.id,
+        loginId: member.loginId || member.id,
+        name: member.nameAr || member.name,
+        roleAr: getRoleLabel('ar', member.role),
+        assignedTasks: memberTasks.length,
+        completedTasks,
+        remainingTasks,
+        completionPct,
+        fieldReportsCount,
+        inspectionsCount: memberInspections.length,
+        approvedInspectionsCount,
+        attendancePresentDays,
+        attendanceAbsentDays,
+        adminMinutesCount: memberMinutes.length,
+        totalDeductions,
+        disciplineIndex,
+        performanceAlertsCount,
+      };
+    })
+    .sort((a, b) => {
+      if (a.roleAr !== b.roleAr) {
+        return a.roleAr.includes('مشرف') ? -1 : 1;
+      }
+      return (b.completionPct ?? -1) - (a.completionPct ?? -1);
+    });
+
   const purgeableFieldReports = monthFieldReports.filter(isFieldReportPurgeable);
   const purgeableInspections = monthInspections.filter(isInspectionPurgeable);
   const purgeableMedicalCases = monthMedicalCases.filter(isMedicalCasePurgeable);
@@ -450,11 +653,14 @@ export function buildMonthlyArchiveDataset(params: {
     monthAdminMinutes.length +
     monthPerformanceAlerts.length +
     monthRiskAssessments.length +
-    monthIncidentInvestigations.length;
+    monthIncidentInvestigations.length +
+    monthShiftHandovers.length +
+    monthTasks.length +
+    monthActiveWorks.length;
 
   // CRITICAL SAFETY: Only the 5 original purgeable lists count here.
-  // The 4 newly added modules (admin_minutes, performance_alerts, risk_assessments, incident_investigations)
-  // are strictly EXPORT-ONLY and NEVER eligible for purge.
+  // Export-only modules (admin_minutes, performance_alerts, risk_assessments, incident_investigations,
+  // shift_handovers, tasks, active_works, team_performance_summary) are STRICTLY protected from purge.
   const totalPurgeableCount =
     purgeableFieldReports.length +
     purgeableInspections.length +
@@ -507,6 +713,10 @@ export function buildMonthlyArchiveDataset(params: {
     performanceAlerts: monthPerformanceAlerts,
     riskAssessments: monthRiskAssessments,
     incidentInvestigations: monthIncidentInvestigations,
+    shiftHandovers: monthShiftHandovers,
+    tasks: monthTasks,
+    activeWorks: monthActiveWorks,
+    teamPerformanceSummary,
     purgeableFieldReports,
     purgeableInspections,
     purgeableMedicalCases,
@@ -602,10 +812,20 @@ function formatPhotoLinksForCsv(photos?: string[]): string {
   return httpLinks.length > 0 ? httpLinks.join(' | ') : '—';
 }
 
+/**
+ * Shared RFC-4180 CSV cell formatter:
+ * - Replaces embedded newlines (`\r\n`, `\r`, `\n`) with ` | ` (zero broken rows)
+ * - Neutralizes spreadsheet formula injection and wraps in RFC-4180 double quotes
+ */
+export function csvCell(value: unknown): string {
+  const flat = String(value ?? '').replace(/\r\n|\r|\n/g, ' | ');
+  return sanitizeCsvCell(flat);
+}
+
 function toUtf8BomCsv(headers: string[], rows: Array<Array<unknown>>): string {
   const lines = [
-    headers.map(sanitizeCsvCell).join(','),
-    ...rows.map((row) => row.map(sanitizeCsvCell).join(',')),
+    headers.map(csvCell).join(','),
+    ...rows.map((row) => row.map(csvCell).join(',')),
   ];
   return '\uFEFF' + lines.join('\r\n');
 }
@@ -1148,6 +1368,224 @@ function buildIncidentInvestigationsCsv(investigations: HseReport[]): string {
   return toUtf8BomCsv(headers, rows);
 }
 
+function getEquipmentCustodyStatusAr(status?: EquipmentCustodyStatus): string {
+  if (status === 'operational') return 'سليم وجاهز';
+  if (status === 'issue') return 'يوجد عطل / ملاحظة';
+  if (status === 'missing') return 'مفقود / غير متوفر';
+  return '—';
+}
+
+function getHandoverStatusAr(status?: ShiftHandoverRecord['status']): string {
+  if (status === 'confirmed') return 'تم الاستلام والتأكيد';
+  if (status === 'pending_receiver') return 'بانتظار تأكيد المستلم';
+  return status || '—';
+}
+
+function getActiveWorkStatusAr(
+  status?: ActiveWorkRecord['status'],
+  isCancelled?: boolean
+): string {
+  if (isCancelled) return 'ملغي';
+  if (status === 'completed') return 'مكتمل';
+  if (status === 'paused') return 'متوقف مؤقتاً';
+  if (status === 'in_progress') return 'قيد التنفيذ';
+  return '—';
+}
+
+function buildShiftHandoversCsv(handovers: ShiftHandoverRecord[]): string {
+  const headers = [
+    'رقم السجل',
+    'التاريخ',
+    'الوقت',
+    'الوردية المُسلِّمة',
+    'الوردية المُستلِمة',
+    'المُسلِّم',
+    'رقم المُسلِّم',
+    'المُستلِم المحدد',
+    'تأكيد الاستلام بواسطة',
+    'حالة الجوال الرسمي',
+    'حالة جهاز اللاسلكي',
+    'ملاحظات العهدة الأخرى',
+    'عدد الحالات الإسعافية',
+    'عدد المهام المكتملة',
+    'نسبة التزام الوردية %',
+    'ملخص الأعمال الجارية',
+    'الأحداث المعالجة',
+    'ملاحظات عامة',
+    'الحالة',
+    'وقت توقيع التسليم (الرياض)',
+    'وقت تأكيد الاستلام (الرياض)',
+  ];
+
+  const rows = handovers.map((h) => [
+    h.id,
+    h.date || getRecordRiyadhDateStr(undefined, h.createdAt) || '—',
+    h.time || '—',
+    getShiftLabel('ar', h.shift),
+    h.receivingShift ? getShiftLabel('ar', h.receivingShift) : '—',
+    h.senderName || '—',
+    h.senderId || '—',
+    h.receiverName || '—',
+    h.confirmedByName || (h.receiverConfirmedAt ? h.receiverName : '—'),
+    getEquipmentCustodyStatusAr(h.departmentMobileStatus),
+    getEquipmentCustodyStatusAr(h.radioDeviceStatus),
+    h.otherEquipmentNotes || '—',
+    h.medicalCasesCount ?? 0,
+    h.completedTasksCount ?? 0,
+    h.shiftComplianceRate != null ? `${h.shiftComplianceRate}%` : '—',
+    h.hotelOngoingWorkSummary || h.p11OngoingSummary || '—',
+    h.handledEvents || '—',
+    h.generalNotes || '—',
+    getHandoverStatusAr(h.status),
+    h.senderSignedAt ? formatMakkahTimestamp(h.senderSignedAt) : '—',
+    h.receiverConfirmedAt ? formatMakkahTimestamp(h.receiverConfirmedAt) : '—',
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildTasksCsv(tasks: HseTask[]): string {
+  const headers = [
+    'رقم المهمة',
+    'العنوان',
+    'الدورية',
+    'الطابق / الطوابق',
+    'الموقع / المنطقة',
+    'الأولوية',
+    'الوردية',
+    'تاريخ الاستحقاق',
+    'المُكلَّف / المُكلَّفون',
+    'الحالة',
+    'التعليمات والتوجيهات',
+    'ملاحظات الإنجاز',
+    'المشرف المراجع',
+    'ملاحظات المشرف',
+    'اعتماد مدير السلامة',
+    'ملاحظات المدير',
+    'تاريخ الإنشاء (الرياض)',
+    'آخر تحديث (الرياض)',
+    'روابط الصور',
+  ];
+
+  const freqLabel = (f?: HseTask['inspectionFrequency']) => {
+    if (f === 'daily') return 'يومي';
+    if (f === 'weekly') return 'أسبوعي';
+    if (f === 'monthly') return 'شهري';
+    return '—';
+  };
+
+  const rows = tasks.map((tk) => [
+    tk.id,
+    tk.title || '—',
+    freqLabel(tk.inspectionFrequency),
+    Array.isArray(tk.floors) && tk.floors.length > 0
+      ? tk.floors.join(' ، ')
+      : tk.floor || '—',
+    localizeAreaLabel('ar', tk.area),
+    getSeverityLabel('ar', tk.priority),
+    tk.shift ? getShiftLabel('ar', tk.shift) : '—',
+    tk.dueDate || '—',
+    Array.isArray(tk.assignedToNames) && tk.assignedToNames.length > 0
+      ? tk.assignedToNames.join(' ، ')
+      : tk.assignedToName || '—',
+    getStatusLabel('ar', tk.status),
+    tk.instructions || '—',
+    tk.completionNotes || '—',
+    tk.reviewedByName || '—',
+    tk.supervisorNotes || '—',
+    tk.managerApprovedBy || '—',
+    tk.managerNotes || '—',
+    formatMakkahTimestamp(tk.createdAt),
+    tk.updatedAt ? formatMakkahTimestamp(tk.updatedAt) : '—',
+    formatPhotoLinksForCsv(tk.photos),
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildActiveWorksCsv(records: ActiveWorkRecord[]): string {
+  const headers = [
+    'رقم العمل',
+    'الطابق',
+    'المنطقة / الموقع',
+    'نوع العمل',
+    'التفاصيل',
+    'الحالة',
+    'أُنشئ بواسطة',
+    'تاريخ الإنشاء (الرياض)',
+    'آخر تحديث بواسطة',
+    'تاريخ آخر تحديث (الرياض)',
+    'تاريخ الإغلاق / الإنجاز (الرياض)',
+    'سبب الإلغاء (إن وجد)',
+    'عدد التحديثات في السجل',
+  ];
+
+  const rows = records.map((w) => [
+    w.id,
+    w.floor || '—',
+    w.zone ? localizeZoneLabel('ar', w.zone) : '—',
+    w.workType || '—',
+    w.workDetail || '—',
+    getActiveWorkStatusAr(w.status, w.isCancelled),
+    w.createdByName || '—',
+    formatMakkahTimestamp(w.createdAt),
+    w.lastUpdatedByName || '—',
+    formatMakkahTimestamp(w.updatedAt),
+    w.completedAt ? formatMakkahTimestamp(w.completedAt) : '—',
+    w.cancelReason || '—',
+    Array.isArray(w.timeline) ? w.timeline.length : 0,
+  ]);
+
+  return toUtf8BomCsv(headers, rows);
+}
+
+function buildTeamPerformanceSummaryCsv(
+  rows: MonthlyTeamPerformanceRow[],
+  month: string
+): string {
+  const headers = [
+    'الشهر',
+    'الرقم الوظيفي',
+    'الاسم',
+    'الدور',
+    'المهام المسندة',
+    'المهام المكتملة',
+    'المهام المتبقية',
+    'نسبة الإنجاز %',
+    'البلاغات الميدانية',
+    'جولات التفتيش',
+    'الجولات المعتمدة',
+    'أيام الحضور المسجلة',
+    'أيام الغياب المسجلة',
+    'عدد المحاضر الإدارية',
+    'إجمالي نقاط الخصم',
+    'مؤشر الانضباط %',
+    'عدد تنبيهات الأداء',
+  ];
+
+  const dataRows = rows.map((r) => [
+    month,
+    r.loginId,
+    r.name,
+    r.roleAr,
+    r.assignedTasks,
+    r.completedTasks,
+    r.remainingTasks,
+    r.completionPct != null ? `${r.completionPct}%` : '—',
+    r.fieldReportsCount,
+    r.inspectionsCount,
+    r.approvedInspectionsCount,
+    r.attendancePresentDays,
+    r.attendanceAbsentDays,
+    r.adminMinutesCount,
+    r.totalDeductions,
+    `${r.disciplineIndex}%`,
+    r.performanceAlertsCount,
+  ]);
+
+  return toUtf8BomCsv(headers, dataRows);
+}
+
 function renderHtmlPhotoLinks(photos?: string[]): string {
   if (!Array.isArray(photos) || photos.length === 0) {
     return '<span class="muted">لا توجد صور</span>';
@@ -1374,16 +1812,73 @@ function buildMonthlySummaryHtml(
           )
           .join('');
 
-  const totalRecordsCount =
-    dataset.fieldReports.length +
-    dataset.inspections.length +
-    dataset.medicalCases.length +
-    dataset.shiftAttendances.length +
-    dataset.dailyReports.length +
-    dataset.adminMinutes.length +
-    dataset.performanceAlerts.length +
-    dataset.riskAssessments.length +
-    dataset.incidentInvestigations.length;
+  const handoverRows =
+    dataset.shiftHandovers.length === 0
+      ? `<tr><td colspan="6" class="empty">لا توجد سجلات تسليم عهدة ووردية خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.shiftHandovers
+          .map(
+            (h) => `<tr>
+              <td class="mono">${escapeHtml(h.id)}</td>
+              <td class="mono">${escapeHtml(h.date || getRecordRiyadhDateStr(undefined, h.createdAt) || '—')}</td>
+              <td>${escapeHtml(getShiftLabel('ar', h.shift))}</td>
+              <td><strong>${escapeHtml(h.senderName || '—')}</strong><div class="sub">إلى: ${escapeHtml(h.receiverName || '—')}</div></td>
+              <td>${escapeHtml((h.handledEvents || h.generalNotes || '—').slice(0, 180))}</td>
+              <td><span class="badge ${h.status === 'confirmed' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getHandoverStatusAr(h.status))}</span></td>
+            </tr>`
+          )
+          .join('');
+
+  const taskRows =
+    dataset.tasks.length === 0
+      ? `<tr><td colspan="6" class="empty">لا توجد مهام أو توجيهات مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.tasks
+          .map(
+            (tk) => `<tr>
+              <td class="mono">${escapeHtml(tk.id)}</td>
+              <td><strong>${escapeHtml(tk.title || '—')}</strong><div class="sub">${escapeHtml((tk.instructions || '').slice(0, 160))}</div></td>
+              <td>${escapeHtml(Array.isArray(tk.floors) && tk.floors.length > 0 ? tk.floors.join(' ، ') : tk.floor || '—')} — ${escapeHtml(localizeAreaLabel('ar', tk.area))}</td>
+              <td>${escapeHtml(Array.isArray(tk.assignedToNames) && tk.assignedToNames.length > 0 ? tk.assignedToNames.join(' ، ') : tk.assignedToName || '—')}</td>
+              <td class="mono">${escapeHtml(tk.dueDate || '—')}</td>
+              <td><span class="badge ${tk.status === 'approved' || tk.status === 'approved_by_supervisor' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getStatusLabel('ar', tk.status))}</span></td>
+            </tr>`
+          )
+          .join('');
+
+  const activeWorkRows =
+    dataset.activeWorks.length === 0
+      ? `<tr><td colspan="6" class="empty">لا توجد أعمال جارية مسجلة خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.activeWorks
+          .map(
+            (w) => `<tr>
+              <td class="mono">${escapeHtml(w.id)}</td>
+              <td>${escapeHtml(w.floor || '—')}${w.zone ? ` — ${escapeHtml(localizeZoneLabel('ar', w.zone))}` : ''}</td>
+              <td><strong>${escapeHtml(w.workType || '—')}</strong><div class="sub">${escapeHtml((w.workDetail || '').slice(0, 180))}</div></td>
+              <td><span class="badge ${w.status === 'completed' ? 'badge-green' : 'badge-amber'}">${escapeHtml(getActiveWorkStatusAr(w.status, w.isCancelled))}</span></td>
+              <td>${escapeHtml(w.createdByName || '—')}</td>
+              <td class="mono">${escapeHtml(formatMakkahTimestamp(w.updatedAt))}</td>
+            </tr>`
+          )
+          .join('');
+
+  const teamPerfRows =
+    dataset.teamPerformanceSummary.length === 0
+      ? `<tr><td colspan="8" class="empty">لا توجد بيانات أداء للفريق خلال شهر ${escapeHtml(dataset.month)}.</td></tr>`
+      : dataset.teamPerformanceSummary
+          .map(
+            (row) => `<tr>
+              <td><strong>${escapeHtml(row.name)}</strong><div class="sub mono">#${escapeHtml(row.loginId)}</div></td>
+              <td>${escapeHtml(row.roleAr)}</td>
+              <td class="mono">${row.completedTasks} / ${row.assignedTasks}</td>
+              <td class="mono">${row.completionPct != null ? `${row.completionPct}%` : '—'}</td>
+              <td class="mono">${row.fieldReportsCount} بلاغ / ${row.inspectionsCount} جولة</td>
+              <td class="mono">حضور: ${row.attendancePresentDays} | غياب: ${row.attendanceAbsentDays}</td>
+              <td class="mono">${row.adminMinutesCount} (-${row.totalDeductions})</td>
+              <td><span class="badge ${row.disciplineIndex >= 90 ? 'badge-green' : 'badge-amber'}">${row.disciplineIndex}%</span></td>
+            </tr>`
+          )
+          .join('');
+
+  const totalRecordsCount = dataset.totalMonthRecordsCount;
   const pullmanMarkSvg = getPullmanBrandSvgMarkup(40);
 
   return `<!DOCTYPE html>
@@ -1734,10 +2229,27 @@ function buildMonthlySummaryHtml(
           <div class="kpi-label">تقارير التحقيق في الحوادث</div>
           <div class="kpi-value">${dataset.incidentInvestigations.length}</div>
         </div>
+        <div class="kpi-card">
+          <div class="kpi-label">تسليم العهدة والوردية</div>
+          <div class="kpi-value">${dataset.shiftHandovers.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">المهام والتوجيهات</div>
+          <div class="kpi-value">${dataset.tasks.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">الأعمال الجارية</div>
+          <div class="kpi-value">${dataset.activeWorks.length}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">ملخص أداء الفريق الشهري</div>
+          <div class="kpi-value">${dataset.teamPerformanceSummary.length}</div>
+          <div class="sub">عضو فريق تشغيلي</div>
+        </div>
       </div>
 
       <div class="section">
-        <h2 class="section-title">1. البلاغات الميدانية وصيانة أنظمة الحريق (${dataset.fieldReports.length})</h2>
+        <h2 class="section-title">1. البلاغات الميدانية وصيانة أنظمة الحريق والمصاعد (${dataset.fieldReports.length})</h2>
         <table>
           <thead>
             <tr>
@@ -1899,6 +2411,76 @@ function buildMonthlySummaryHtml(
         </table>
       </div>
 
+      <div class="section">
+        <h2 class="section-title">10. تسليم العهدة والوردية (${dataset.shiftHandovers.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>التاريخ</th>
+              <th>الوردية</th>
+              <th>المُسلِّم والمُستلِم</th>
+              <th>الأحداث والملاحظات</th>
+              <th>الحالة</th>
+            </tr>
+          </thead>
+          <tbody>${handoverRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">11. المهام والتوجيهات (${dataset.tasks.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>العنوان والتوجيهات</th>
+              <th>الطابق والمنطقة</th>
+              <th>المُكلَّف</th>
+              <th>الاستحقاق</th>
+              <th>الحالة</th>
+            </tr>
+          </thead>
+          <tbody>${taskRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">12. الأعمال الجارية (${dataset.activeWorks.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الرقم</th>
+              <th>الطابق والمنطقة</th>
+              <th>نوع العمل والتفاصيل</th>
+              <th>الحالة</th>
+              <th>أُنشئ بواسطة</th>
+              <th>آخر تحديث</th>
+            </tr>
+          </thead>
+          <tbody>${activeWorkRows}</tbody>
+        </table>
+      </div>
+
+      <div class="section">
+        <h2 class="section-title">13. ملخص أداء الفريق الشهري (${dataset.teamPerformanceSummary.length}) — تصدير فقط</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>الموظف</th>
+              <th>الدور</th>
+              <th>المهام (مكتمل/مسند)</th>
+              <th>الإنجاز</th>
+              <th>البلاغات والجولات</th>
+              <th>التحضير</th>
+              <th>المحاضر (الخصم)</th>
+              <th>الانضباط</th>
+            </tr>
+          </thead>
+          <tbody>${teamPerfRows}</tbody>
+        </table>
+      </div>
+
       <div class="footer">
         <div>فندق بولمان زمزم مكة — نظام إدارة الصحة والسلامة والبيئة (HSE)</div>
         <div>تم توليد هذا الأرشيف محلياً 100% داخل المتصفح دون نقل سحابي خارجي</div>
@@ -1997,9 +2579,44 @@ export function buildMonthlyArchiveFiles(params: {
       rowCount: dataset.incidentInvestigations.length,
     },
     {
+      key: 'shift_handovers',
+      filename: `أرشيف_تسليم_العهدة_والوردية_${month}.csv`,
+      labelAr: 'أرشيف تسليم العهدة والوردية (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildShiftHandoversCsv(dataset.shiftHandovers),
+      rowCount: dataset.shiftHandovers.length,
+    },
+    {
+      key: 'tasks',
+      filename: `أرشيف_المهام_والتوجيهات_${month}.csv`,
+      labelAr: 'أرشيف المهام والتوجيهات (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildTasksCsv(dataset.tasks),
+      rowCount: dataset.tasks.length,
+    },
+    {
+      key: 'active_works',
+      filename: `أرشيف_الأعمال_الجارية_${month}.csv`,
+      labelAr: 'أرشيف الأعمال الجارية (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildActiveWorksCsv(dataset.activeWorks),
+      rowCount: dataset.activeWorks.length,
+    },
+    {
+      key: 'team_performance_summary',
+      filename: `ملخص_أداء_الفريق_الشهري_${month}.csv`,
+      labelAr: 'ملخص أداء الفريق الشهري (CSV)',
+      mimeType: 'text/csv;charset=utf-8;',
+      content: buildTeamPerformanceSummaryCsv(
+        dataset.teamPerformanceSummary,
+        month
+      ),
+      rowCount: dataset.teamPerformanceSummary.length,
+    },
+    {
       key: 'summary_html',
       filename: `التقرير_الشهري_المجمع_${month}.html`,
-      labelAr: 'التقرير الشهري المجمع القابل للطباعة (HTML)',
+      labelAr: 'التقرير الشهري المصوّر القابل للطباعة (HTML)',
       mimeType: 'text/html;charset=utf-8;',
       content: buildMonthlySummaryHtml(
         dataset,
@@ -2027,9 +2644,42 @@ export function triggerLocalBlobDownload(file: MonthlyArchiveFileItem): void {
   }, 6000);
 }
 
+export function getMonthlyArchiveZipFilename(month: string): string {
+  return `Pullman_HSE_Archive_${month}.zip`;
+}
+
 /**
- * Triggers 100% local browser downloads for all 6 monthly archive files sequentially
- * with a short delay between files so browsers never throttle or drop downloads.
+ * Bundles all monthly archive CSVs and printable HTML summary into a single
+ * uncompressed ZIP file (`Pullman_HSE_Archive_YYYY-MM.zip`) and triggers ONE
+ * single browser download so iPad Safari never blocks or drops files.
+ */
+export function downloadMonthlyArchiveZip(
+  month: string,
+  files: MonthlyArchiveFileItem[]
+): string {
+  const zipFilename = getMonthlyArchiveZipFilename(month);
+  const blob = buildUncompressedZipBlob(
+    files.map((file) => ({
+      filename: file.filename,
+      content: file.content,
+    }))
+  );
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = zipFilename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 8000);
+  return zipFilename;
+}
+
+/**
+ * Legacy helper retained for compatibility: triggers sequential downloads.
  */
 export async function downloadAllMonthlyArchiveFiles(
   files: MonthlyArchiveFileItem[],

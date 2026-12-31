@@ -45,6 +45,7 @@ import {
   ManagerRowCheckbox,
   ManagerSealedBadge,
 } from '../components/ManagerBatchApprovalControls';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   PullmanLogTablePrintPortal,
   type PrintLogRow,
@@ -63,6 +64,11 @@ import type {
   UserAccount,
 } from '../types';
 import {
+  getCurrentRiyadhMonthKey,
+  matchesReportMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
+import {
   type StructuredHotelLocationValue,
   formatStructuredHotelLocation,
   getDefaultLocationForTourTemplate,
@@ -74,6 +80,7 @@ import {
 import { getDefaultInspectionTemplatesConfig } from '../utils/inspectionTemplatesConfig';
 import { isRecordLockedAfterApproval } from '../utils/permissions';
 import { downloadReportCardPng } from '../utils/reportExport';
+import { isDirectSupervisorApprovedRoutineReport } from '../utils/supervisorReview';
 
 const DEFAULT_INSPECTION_QUICK_ACTIONS_AR: string[] = [
   'تمت إزالة الخطر وتأمين الموقع فوراً',
@@ -406,7 +413,11 @@ export function InspectionsView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<
-    'all' | 'pending_supervisor' | 'approved_by_supervisor' | 'approved'
+    | 'all'
+    | 'pending_supervisor'
+    | 'approved_by_supervisor'
+    | 'supervisor_approved'
+    | 'approved'
   >('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
@@ -812,23 +823,47 @@ export function InspectionsView({
     }
   };
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
+  const nonCancelledInspections = useMemo(
+    () => inspections.filter((item) => !item.cancelledAt),
+    [inspections]
+  );
+
+  const currentMonthInspectionsCount = useMemo(
+    () =>
+      nonCancelledInspections.filter((item) =>
+        matchesReportMonthScope(item, 'current_month', currentRiyadhMonth)
+      ).length,
+    [nonCancelledInspections, currentRiyadhMonth]
+  );
+
   const filtered = useMemo(() => {
-    const matched = inspections.filter((item) => {
-      if (item.cancelledAt) return false;
+    const matched = nonCancelledInspections.filter((item) => {
+      if (!matchesReportMonthScope(item, monthScope, currentRiyadhMonth)) {
+        return false;
+      }
       if (statusFilter !== 'all') {
-        const isManagerFinal =
-          item.status === 'approved' || Boolean(item.managerApprovedAt);
+        const isManagerFinal = Boolean(item.managerApprovedAt);
+        const isSupervisorDirect =
+          !isManagerFinal &&
+          (isDirectSupervisorApprovedRoutineReport(item) ||
+            item.status === 'approved');
         const isAwaitingManager =
           (item.status === 'approved_by_supervisor' ||
             item.status === 'pending_manager') &&
           !isManagerFinal;
         if (statusFilter === 'approved' && !isManagerFinal) return false;
+        if (statusFilter === 'supervisor_approved' && !isSupervisorDirect) {
+          return false;
+        }
         if (statusFilter === 'approved_by_supervisor' && !isAwaitingManager) {
           return false;
         }
         if (
           statusFilter === 'pending_supervisor' &&
-          (isManagerFinal || isAwaitingManager)
+          (isManagerFinal || isSupervisorDirect || isAwaitingManager)
         ) {
           return false;
         }
@@ -849,7 +884,13 @@ export function InspectionsView({
       const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
       return tb - ta;
     });
-  }, [inspections, statusFilter, searchQuery]);
+  }, [
+    nonCancelledInspections,
+    monthScope,
+    currentRiyadhMonth,
+    statusFilter,
+    searchQuery,
+  ]);
 
   const selectableInspections = useMemo(
     () =>
@@ -1711,6 +1752,12 @@ export function InspectionsView({
           </h3>
 
           <div className="flex flex-wrap items-center gap-2">
+            <MonthScopeToggle
+              value={monthScope}
+              onChange={setMonthScope}
+              currentMonthCount={currentMonthInspectionsCount}
+              allCount={nonCancelledInspections.length}
+            />
             <div className="relative flex-1 sm:flex-initial">
               <Search className="w-4 h-4 text-[#5A655A] absolute top-1/2 -translate-y-1/2 start-3" />
               <input
@@ -1730,6 +1777,7 @@ export function InspectionsView({
                     | 'all'
                     | 'pending_supervisor'
                     | 'approved_by_supervisor'
+                    | 'supervisor_approved'
                     | 'approved'
                 )
               }
@@ -1738,6 +1786,7 @@ export function InspectionsView({
               <option value="all">جميع الحالات</option>
               <option value="pending_supervisor">بانتظار مراجعة المشرف</option>
               <option value="approved_by_supervisor">معتمد من المشرف — بانتظار المدير</option>
+              <option value="supervisor_approved">معتمد من المشرف</option>
               <option value="approved">معتمد نهائياً من مدير السلامة</option>
             </select>
 
@@ -1830,7 +1879,11 @@ export function InspectionsView({
                   </thead>
                   <tbody className="divide-y divide-[#E8EEE9]">
                     {filtered.map((item, idx) => {
-                      const isManagerFinal = item.status === 'approved';
+                      const isManagerFinal = Boolean(item.managerApprovedAt);
+                      const isSupervisorDirect =
+                        !isManagerFinal &&
+                        (isDirectSupervisorApprovedRoutineReport(item) ||
+                          item.status === 'approved');
                       const locked =
                         isManagerFinal || isRecordLockedAfterApproval(item);
                       const isSupervisorApproved =
@@ -1862,7 +1915,7 @@ export function InspectionsView({
                               className="px-3 py-3 align-top text-center"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {!isManagerFinal ? (
+                              {!isManagerFinal && !isSupervisorDirect ? (
                                 <ManagerRowCheckbox
                                   checked={isSelected}
                                   onToggle={() => toggleSelectInspection(item.id)}
@@ -1956,6 +2009,11 @@ export function InspectionsView({
                                 </span>
                                 <ManagerSealedBadge lang="ar" compact />
                               </div>
+                            ) : isSupervisorDirect ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEFBF2] text-[#166534] border border-[#BBF7D0] text-[11px] font-extrabold">
+                                <Check className="w-3 h-3 shrink-0" />
+                                <span>معتمد من المشرف</span>
+                              </span>
                             ) : isSupervisorApproved ? (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-extrabold">
                                 <Check className="w-3 h-3 shrink-0" />
@@ -2048,7 +2106,11 @@ export function InspectionsView({
             {/* عرض البطاقات المنظمة للجوال */}
             <div className="grid grid-cols-1 gap-3 lg:hidden">
               {filtered.map((item) => {
-                const isManagerFinal = item.status === 'approved';
+                const isManagerFinal = Boolean(item.managerApprovedAt);
+                const isSupervisorDirect =
+                  !isManagerFinal &&
+                  (isDirectSupervisorApprovedRoutineReport(item) ||
+                    item.status === 'approved');
                 const locked =
                   isManagerFinal || isRecordLockedAfterApproval(item);
                 const isSupervisorApproved =
@@ -2075,7 +2137,7 @@ export function InspectionsView({
                   >
                     <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#E8EEE9]">
                       <div className="flex items-center gap-2 text-xs font-mono-tabular">
-                        {canUseBatch && !isManagerFinal && (
+                        {canUseBatch && !isManagerFinal && !isSupervisorDirect && (
                           <span onClick={(e) => e.stopPropagation()}>
                             <ManagerRowCheckbox
                               checked={isSelected}
@@ -2101,6 +2163,11 @@ export function InspectionsView({
                           <>
                             <ManagerSealedBadge lang="ar" compact />
                           </>
+                        ) : isSupervisorDirect ? (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EEFBF2] text-[#166534] border border-[#BBF7D0] text-[11px] font-extrabold">
+                            <Check className="w-3 h-3" />
+                            <span>معتمد من المشرف</span>
+                          </span>
                         ) : isSupervisorApproved ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-extrabold">
                             <Check className="w-3 h-3" />
@@ -2224,10 +2291,17 @@ export function InspectionsView({
           stats={[
             { label: 'إجمالي الجولات', value: filtered.length },
             {
-              label: 'معتمد نهائياً من المدير',
+              label: 'معتمد من المشرف',
               value: filtered.filter(
-                (i) => i.status === 'approved' || Boolean(i.managerApprovedAt)
+                (i) =>
+                  !i.managerApprovedAt &&
+                  (isDirectSupervisorApprovedRoutineReport(i) ||
+                    i.status === 'approved')
               ).length,
+            },
+            {
+              label: 'معتمد نهائياً من المدير',
+              value: filtered.filter((i) => Boolean(i.managerApprovedAt)).length,
               tone: 'green',
             },
             {
@@ -2236,13 +2310,6 @@ export function InspectionsView({
                 (i) => i.status !== 'approved' && !i.managerApprovedAt
               ).length,
               tone: 'amber',
-            },
-            {
-              label: 'جولات بها ملاحظات',
-              value: filtered.filter(
-                (i) => i.severity === 'high' || i.severity === 'medium'
-              ).length,
-              tone: 'red',
             },
           ]}
           columns={[
@@ -2255,7 +2322,11 @@ export function InspectionsView({
           rows={filtered.map<PrintLogRow>((item) => {
             const { nonCompCount: nonComp } =
               extractInspectionComplianceCounts(item);
-            const isManagerFinal = item.status === 'approved';
+            const isManagerFinal = Boolean(item.managerApprovedAt);
+            const isSupervisorDirect =
+              !isManagerFinal &&
+              (isDirectSupervisorApprovedRoutineReport(item) ||
+                item.status === 'approved');
             const isSupervisorApproved =
               (item.status === 'approved_by_supervisor' ||
                 item.status === 'pending_manager') &&
@@ -2269,9 +2340,11 @@ export function InspectionsView({
                 compliance: nonComp > 0 ? `${nonComp} ملاحظة` : 'سليم بالكامل',
                 status: isManagerFinal
                   ? 'معتمد نهائياً من مدير السلامة'
-                  : isSupervisorApproved
-                    ? 'معتمد من المشرف — بانتظار اعتماد المدير'
-                    : 'بانتظار مراجعة المشرف',
+                  : isSupervisorDirect
+                    ? 'معتمد من المشرف'
+                    : isSupervisorApproved
+                      ? 'معتمد من المشرف — بانتظار اعتماد المدير'
+                      : 'بانتظار مراجعة المشرف',
               },
             };
           })}

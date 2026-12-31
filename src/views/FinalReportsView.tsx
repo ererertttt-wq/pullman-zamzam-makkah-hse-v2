@@ -30,6 +30,7 @@ import {
   ReportUpdateHistorySection,
 } from '../components/ManagerBatchApprovalControls';
 import { MonthlyArchivePurgeCard } from '../components/MonthlyArchivePurgeCard';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   buildOfficialStamp,
   OfficialApprovalStampsRow,
@@ -52,12 +53,18 @@ import {
   type PerformanceAlert,
   type ReportUpdateLogEntry,
   type ShiftAttendanceRecord,
+  type ShiftHandoverRecord,
   type SupervisorDailyReport,
   type UserAccount,
   type UserRole,
 } from '../types';
 import { downloadReportsCsv } from '../utils/csvExport';
 import type { MonthlyArchiveDataset } from '../utils/monthlyArchiveExport';
+import {
+  getCurrentRiyadhMonthKey,
+  matchesReportMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
 import {
   canUnlockApprovedRecord,
   isRecordLockedAfterApproval,
@@ -125,6 +132,7 @@ interface FinalReportsViewProps {
   canAccessMonthlyArchive?: boolean;
   medicalCases?: MedicalCase[];
   shiftAttendances?: ShiftAttendanceRecord[];
+  shiftHandovers?: ShiftHandoverRecord[];
   adminMinutes?: AdminViolationMinute[];
   performanceAlerts?: PerformanceAlert[];
   users?: UserAccount[];
@@ -172,6 +180,7 @@ export function FinalReportsView({
   canAccessMonthlyArchive = false,
   medicalCases = [],
   shiftAttendances = [],
+  shiftHandovers = [],
   adminMinutes = [],
   performanceAlerts = [],
   users = [],
@@ -218,16 +227,27 @@ export function FinalReportsView({
     Record<string, string>
   >({});
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
   // Include ALL records awaiting Manager approval/stamp/signature (emergencies, entrapments,
   // incident investigations, escalated/high-risk/pending-manager field reports & inspections)
   // as well as records stamped/approved by the Safety Manager.
-  const confirmedList = [...reports]
+  const allConfirmedList = [...reports]
     .filter((r) => isReportInManagerFinalQueue(r))
     .sort((a, b) => {
       const ta = new Date(a.createdAt || a.updatedAt || 0).getTime();
       const tb = new Date(b.createdAt || b.updatedAt || 0).getTime();
       return tb - ta;
     });
+
+  const currentMonthConfirmedCount = allConfirmedList.filter((r) =>
+    matchesReportMonthScope(r, 'current_month', currentRiyadhMonth)
+  ).length;
+
+  const confirmedList = allConfirmedList.filter((r) =>
+    matchesReportMonthScope(r, monthScope, currentRiyadhMonth)
+  );
 
   const filtered = confirmedList.filter((r) => {
     const isAwaitingManager = isReportAwaitingManagerFinalSeal(r);
@@ -408,6 +428,8 @@ export function FinalReportsView({
           reports={reports}
           medicalCases={medicalCases}
           shiftAttendances={shiftAttendances}
+          shiftHandovers={shiftHandovers}
+          tasks={tasks}
           dailyReports={dailyReports}
           adminMinutes={adminMinutes}
           performanceAlerts={performanceAlerts}
@@ -454,6 +476,12 @@ export function FinalReportsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <MonthScopeToggle
+            value={monthScope}
+            onChange={setMonthScope}
+            currentMonthCount={currentMonthConfirmedCount}
+            allCount={allConfirmedList.length}
+          />
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 absolute top-1/2 -translate-y-1/2 start-3" />
             <input

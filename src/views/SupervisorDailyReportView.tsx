@@ -30,6 +30,7 @@ import {
 } from 'react';
 import { getDailyAxisIcon } from '../components/DailyInspectionAxesModal';
 import { DailyOperationalDigestCards } from '../components/DailyOperationalDigestCards';
+import { MonthScopeToggle } from '../components/MonthScopeToggle';
 import {
   buildOfficialStamp,
   OfficialApprovalStampsRow,
@@ -58,6 +59,11 @@ import {
   computeAttendanceSummary,
   getDeduplicatedShiftEntries,
 } from '../utils/attendanceHelpers';
+import {
+  getCurrentRiyadhMonthKey,
+  matchesDailyReportMonthScope,
+  type MonthScopeMode,
+} from '../utils/monthScope';
 import {
   canManageDailyAxes,
   canUnlockApprovedRecord,
@@ -501,13 +507,32 @@ export function SupervisorDailyReportView({
     }
   }, [reports, viewingReport]);
 
+  const [monthScope, setMonthScope] = useState<MonthScopeMode>('current_month');
+  const currentRiyadhMonth = getCurrentRiyadhMonthKey();
+
+  const currentMonthReportsCount = useMemo(
+    () =>
+      reports.filter((r) =>
+        matchesDailyReportMonthScope(r, 'current_month', currentRiyadhMonth)
+      ).length,
+    [reports, currentRiyadhMonth]
+  );
+
+  const monthScopedReports = useMemo(
+    () =>
+      reports.filter((r) =>
+        matchesDailyReportMonthScope(r, monthScope, currentRiyadhMonth)
+      ),
+    [reports, monthScope, currentRiyadhMonth]
+  );
+
   const stageCounts = useMemo(() => {
     let collecting = 0;
     let pendingSupervisor = 0;
     let pendingManager = 0;
     let returned = 0;
     let approved = 0;
-    for (const r of reports) {
+    for (const r of monthScopedReports) {
       const stage = getDailyReportEffectiveStage(r);
       if (isDailyReportPendingSupervisorReview(r)) {
         pendingSupervisor += 1;
@@ -518,22 +543,22 @@ export function SupervisorDailyReportView({
       else if (stage === 'approved') approved += 1;
     }
     return {
-      all: reports.length,
+      all: monthScopedReports.length,
       collecting,
       pending_supervisor: pendingSupervisor,
       pending_manager: pendingManager,
       returned,
       approved,
     };
-  }, [reports]);
+  }, [monthScopedReports]);
 
   const filteredReports = useMemo(() => {
     const list =
       queueFilter === 'all'
-        ? reports
+        ? monthScopedReports
         : queueFilter === 'pending_supervisor'
-          ? reports.filter(isDailyReportPendingSupervisorReview)
-          : reports.filter(
+          ? monthScopedReports.filter(isDailyReportPendingSupervisorReview)
+          : monthScopedReports.filter(
               (r) => getDailyReportEffectiveStage(r) === queueFilter
             );
     return [...list].sort((a, b) => {
@@ -545,7 +570,7 @@ export function SupervisorDailyReportView({
       if (tsCmp !== 0) return tsCmp;
       return String(b.id || '').localeCompare(String(a.id || ''));
     });
-  }, [reports, queueFilter]);
+  }, [monthScopedReports, queueFilter]);
 
   const updateSectionStatus = (
     key: string,
@@ -1552,14 +1577,22 @@ export function SupervisorDailyReportView({
       {/* Previously Submitted Daily Reports & Stage Filter Tabs */}
       <section className="space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-            <FileCheck className="w-5 h-5 text-[#3B443B] shrink-0" />
-            <span>
-              {lang === 'ar'
-                ? `سجل التقارير اليومية الموحدة (${filteredReports.length})`
-                : `Consolidated Daily HSE Reports (${filteredReports.length})`}
-            </span>
-          </h3>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <FileCheck className="w-5 h-5 text-[#3B443B] shrink-0" />
+              <span>
+                {lang === 'ar'
+                  ? `سجل التقارير اليومية الموحدة (${filteredReports.length})`
+                  : `Consolidated Daily HSE Reports (${filteredReports.length})`}
+              </span>
+            </h3>
+            <MonthScopeToggle
+              value={monthScope}
+              onChange={setMonthScope}
+              currentMonthCount={currentMonthReportsCount}
+              allCount={reports.length}
+            />
+          </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {(
